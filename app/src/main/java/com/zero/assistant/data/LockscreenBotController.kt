@@ -35,6 +35,14 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.CallContact,
             is AssistantIntent.SendWhatsAppMessage,
             is AssistantIntent.OpenApp -> queueAfterUnlock(intent)
+
+            AssistantIntent.CallNumberOnScreen,
+            AssistantIntent.PayUpiOnScreen -> queueAfterUnlock(intent)
+
+            AssistantIntent.SaveScreenNote,
+            is AssistantIntent.SummarizeScreen,
+            is AssistantIntent.DraftScreenReply,
+            is AssistantIntent.ScreenContextQuery -> Unit
         }
     }
 
@@ -60,6 +68,8 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.CallContact -> PendingUnlockAction.Call(intent.name)
             AssistantIntent.OpenUpiScanner -> PendingUnlockAction.UpiScanner
             is AssistantIntent.OpenVault -> PendingUnlockAction.Vault
+            AssistantIntent.CallNumberOnScreen -> PendingUnlockAction.CallNumberOnScreen
+            AssistantIntent.PayUpiOnScreen -> PendingUnlockAction.PayUpiOnScreen
             else -> return
         }
         queue.enqueue(queued)

@@ -120,6 +120,7 @@ internal fun BotBubbleOverlay(
             RadialActionButton("UPI", 0, 86f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
             RadialActionButton("TORCH", 1, 86f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
             RadialActionButton("SLEEP", 2, 86f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
+            RadialActionButton("SCAN SCREEN", 3, 92f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
         }
 
         if (!caption.isNullOrBlank()) {
@@ -147,7 +148,7 @@ internal fun BotBubbleOverlay(
     }
 }
 
-internal enum class RadialBubbleAction { UPI_SCANNER, FLASHLIGHT, SLEEP_SETTINGS }
+internal enum class RadialBubbleAction { UPI_SCANNER, FLASHLIGHT, SLEEP_SETTINGS, SCAN_SCREEN }
 
 @Composable
 private fun RadialActionButton(
@@ -163,17 +164,18 @@ private fun RadialActionButton(
     val action = when (index) {
         0 -> RadialBubbleAction.UPI_SCANNER
         1 -> RadialBubbleAction.FLASHLIGHT
-        else -> RadialBubbleAction.SLEEP_SETTINGS
+        2 -> RadialBubbleAction.SLEEP_SETTINGS
+        else -> RadialBubbleAction.SCAN_SCREEN
     }
     Box(
         modifier
             .offset(x.dp, y.dp)
-            .size(36.dp)
+            .size(if (action == RadialBubbleAction.SCAN_SCREEN) 54.dp else 36.dp)
             .background(Color(0xF20D0F14), CircleShape)
             .border(BorderStroke(1.dp, Color(0xFF00E5FF)), CircleShape)
             .pointerInput(action) {
                 detectTapGestures(onTap = { hoverAction.value = action })
             },
         contentAlignment = Alignment.Center,
-    ) { Text(label, fontSize = 8.sp, maxLines = 1) }
+    ) { Text(label, fontSize = if (action == RadialBubbleAction.SCAN_SCREEN) 6.sp else 8.sp, maxLines = 1) }
 }

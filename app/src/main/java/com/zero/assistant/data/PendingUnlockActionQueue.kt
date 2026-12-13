@@ -9,6 +9,8 @@ sealed interface PendingUnlockAction {
     data class Call(val recipientName: String) : PendingUnlockAction
     data object UpiScanner : PendingUnlockAction
     data object Vault : PendingUnlockAction
+    data object CallNumberOnScreen : PendingUnlockAction
+    data object PayUpiOnScreen : PendingUnlockAction
 }
 
 class PendingUnlockActionQueue(context: Context) {
@@ -34,6 +36,8 @@ class PendingUnlockActionQueue(context: Context) {
                 "call" -> PendingUnlockAction.Call(item.optString("recipient"))
                 "upi" -> PendingUnlockAction.UpiScanner
                 "vault" -> PendingUnlockAction.Vault
+                "call_number_on_screen" -> PendingUnlockAction.CallNumberOnScreen
+                "pay_upi_on_screen" -> PendingUnlockAction.PayUpiOnScreen
                 else -> null
             }
             if (action != null) valid += QueuedUnlockAction(action, expires)
@@ -62,6 +66,8 @@ class PendingUnlockActionQueue(context: Context) {
                 is PendingUnlockAction.Call -> item.put("type", "call").put("recipient", action.recipientName)
                 PendingUnlockAction.UpiScanner -> item.put("type", "upi")
                 PendingUnlockAction.Vault -> item.put("type", "vault")
+                PendingUnlockAction.CallNumberOnScreen -> item.put("type", "call_number_on_screen")
+                PendingUnlockAction.PayUpiOnScreen -> item.put("type", "pay_upi_on_screen")
             }
             array.put(item)
         }

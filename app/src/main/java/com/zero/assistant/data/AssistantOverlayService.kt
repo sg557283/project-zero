@@ -325,6 +325,21 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                 com.zero.assistant.RadialBubbleAction.SLEEP_SETTINGS -> {
                                     dismiss()
                                 }
+                                com.zero.assistant.RadialBubbleAction.SCAN_SCREEN -> {
+                                    when (val result = com.zero.assistant.data.IntentActionExecutor(service).execute(
+                                        com.zero.assistant.core.AssistantIntent.SummarizeScreen(),
+                                    )) {
+                                        is com.zero.assistant.data.IntentActionResult.Completed ->
+                                            WakeWordSettings.updateAssistantPanel(service, result.message)
+                                        is com.zero.assistant.data.IntentActionResult.NeedsUserAction ->
+                                            WakeWordSettings.updateAssistantPanel(
+                                                service,
+                                                result.message,
+                                                faceMode = com.zero.assistant.BotFaceMode.Idle.name,
+                                            )
+                                        is com.zero.assistant.data.IntentActionResult.ScreenRequestStarted -> Unit
+                                    }
+                                }
                             }
                         },
                     )

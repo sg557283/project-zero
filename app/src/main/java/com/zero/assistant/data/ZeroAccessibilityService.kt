@@ -11,17 +11,34 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import com.zero.assistant.core.HardwareActivationDebouncer
 import com.zero.assistant.core.OnScreenAction
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.core.AssistantTrigger
 import com.zero.assistant.BotFaceMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 open class ZeroAccessibilityService : AccessibilityService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val screenAiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val screenAiRunning = AtomicBoolean(false)
     private lateinit var edgePanel: AssistantOverlayService
     private var volumeUpPressed = false
     private var volumeDownPressed = false
@@ -32,12 +49,27 @@ open class ZeroAccessibilityService : AccessibilityService() {
     private var pendingSensitiveFieldId: String? = null
     private var screenReaderTts: TextToSpeech? = null
     private var screenReaderReady = false
+    private var screenAiJob: Job? = null
+    private var activeScreenAiRequestId: String? = null
+    private var screenAiPendingUtterances = 0
+    private var screenAiStreamFinished = false
     private val assistantPanelReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!::edgePanel.isInitialized) return
             val receivedIntent = intent ?: return
             if (receivedIntent.action == WakeWordSettings.ACTION_ON_SCREEN_ACTION) {
                 handleOnScreenAction(receivedIntent.getStringExtra(WakeWordSettings.EXTRA_ON_SCREEN_ACTION).orEmpty())
+                return
+            }
+            if (receivedIntent.action == WakeWordSettings.ACTION_BARGE_IN) {
+                if (screenAiRunning.get()) {
+                    screenReaderTts?.stop()
+                    activeScreenAiRequestId = null
+                    screenAiPendingUtterances = 0
+                    screenAiStreamFinished = false
+                    screenAiRunning.set(false)
+                    screenAiJob?.cancel()
+                }
                 return
             }
             if (receivedIntent.getBooleanExtra(WakeWordSettings.EXTRA_PANEL_SIGNAL_ONLY, false)) {
@@ -78,6 +110,20 @@ open class ZeroAccessibilityService : AccessibilityService() {
                 ?: engine.voices.orEmpty().firstOrNull { !it.isNetworkConnectionRequired }
             screenReaderReady = status == TextToSpeech.SUCCESS &&
                 voice != null && runCatching { engine.voice = voice }.isSuccess
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) = Unit
+                override fun onDone(utteranceId: String?) {
+                    if (utteranceId?.startsWith(SCREEN_AI_UTTERANCE_PREFIX) == true) {
+                        mainHandler.post(::screenAiUtteranceCompleted)
+                    }
+                }
+                @Suppress("OVERRIDE_DEPRECATION")
+                override fun onError(utteranceId: String?) {
+                    if (utteranceId?.startsWith(SCREEN_AI_UTTERANCE_PREFIX) == true) {
+                        mainHandler.post(::screenAiUtteranceCompleted)
+                    }
+                }
+            })
         }
         edgePanel = AssistantOverlayService(this)
         ContextCompat.registerReceiver(
@@ -86,6 +132,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
             IntentFilter().apply {
                 addAction(WakeWordSettings.ACTION_ASSISTANT_PANEL)
                 addAction(WakeWordSettings.ACTION_ON_SCREEN_ACTION)
+                addAction(WakeWordSettings.ACTION_BARGE_IN)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -93,6 +140,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeService = WeakReference(this)
         serviceInfo = serviceInfo?.apply {
             flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             eventTypes = 0
@@ -101,6 +149,187 @@ open class ZeroAccessibilityService : AccessibilityService() {
             flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
         }
+    }
+
+    internal fun captureActiveScreenSnapshot(): ScreenSnapshot? {
+        if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
+            throw IllegalStateException("Unlock your phone before using screen actions.")
+        }
+        val root = rootInActiveWindow ?: return null
+        val packageName = root.packageName?.toString().orEmpty()
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val focusedFieldId = try {
+            focused?.takeIf { it.isVisibleToUser && it.isEditable && !it.isPassword }?.viewIdResourceName
+        } finally {
+            focused?.recycle()
+        }
+        val text = StringBuilder()
+        val seen = LinkedHashSet<String>()
+        val pending = ArrayDeque<AccessibilityNodeInfo>()
+        pending.add(root)
+        var visited = 0
+        try {
+            while (pending.isNotEmpty() && text.length < MAX_CONTEXT_CHARS && visited < MAX_CONTEXT_NODES) {
+                val node = pending.removeFirst()
+                visited++
+                try {
+                    if (!node.isVisibleToUser || node.isPassword) continue
+                    sequenceOf(node.text, node.contentDescription)
+                        .mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
+                        .filter(seen::add)
+                        .forEach { value ->
+                            if (text.isNotEmpty()) text.append('\n')
+                            text.append(value.take(MAX_CONTEXT_CHARS - text.length))
+                        }
+                    for (index in 0 until node.childCount) {
+                        node.getChild(index)?.let(pending::addLast)
+                    }
+                } finally {
+                    node.recycle()
+                }
+            }
+        } finally {
+            pending.forEach { it.recycle() }
+        }
+        val screenText = text.toString().trim()
+        return screenText.takeIf(String::isNotBlank)?.let {
+            ScreenSnapshot(it, packageName, focusedFieldId)
+        }
+    }
+
+    internal fun insertDraftIntoActiveField(
+        text: String,
+        expectedPackageName: String,
+        expectedFieldId: String?,
+    ): String {
+        if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
+            return "Unlock your phone before inserting the reply."
+        }
+        val root = rootInActiveWindow ?: return "The active screen is no longer available; the reply was not inserted."
+        if (root.packageName?.toString() != expectedPackageName) {
+            root.recycle()
+            return "The active app changed; the reply was not inserted."
+        }
+        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (field == null || !field.isEditable || field.isPassword ||
+            (expectedFieldId != null && field.viewIdResourceName != expectedFieldId)
+        ) {
+            field?.recycle()
+            root.recycle()
+            return "The active text field changed or is protected; the reply was not inserted."
+        }
+        val succeeded = field.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) },
+        )
+        field.recycle()
+        root.recycle()
+        val message = if (succeeded) {
+            "The reply was inserted in the active text field. It was not sent."
+        } else {
+            "The active text field rejected the reply."
+        }
+        return message
+    }
+
+    private fun startScreenAiRequest(request: ScreenAiRequest) {
+        activeScreenAiRequestId = request.id
+        screenAiPendingUtterances = 0
+        screenAiStreamFinished = false
+        WakeWordSettings.updateAssistantPanel(
+            this,
+            "Reading the screen…",
+            faceMode = BotFaceMode.Thinking.name,
+        )
+        WakeWordSettings.notifyScreenAiStarted(this)
+        screenAiJob = screenAiScope.launch {
+            try {
+                val gemini = GeminiRouterRepository(applicationContext)
+                check(gemini.isEnabled() && gemini.apiKeyIds().isNotEmpty()) {
+                    "Enable Gemini and add an API key in ZERO settings to use screen AI."
+                }
+                val response = gemini.streamScreenAnswer(request.prompt()) { sentence ->
+                    withContext(Dispatchers.Main.immediate) {
+                        WakeWordSettings.updateAssistantPanel(
+                            this@ZeroAccessibilityService,
+                            sentence,
+                            faceMode = BotFaceMode.Speaking.name,
+                        )
+                        queueScreenAiSpeech(request.id, sentence)
+                    }
+                }
+                if (request.task == ScreenAiTask.DRAFT_REPLY) {
+                    val insertionMessage = ScreenContextReader().insertDraft(
+                        text = response,
+                        packageName = request.packageName,
+                        focusedFieldId = request.focusedFieldId,
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        WakeWordSettings.updateAssistantPanel(
+                            this@ZeroAccessibilityService,
+                            insertionMessage,
+                            faceMode = if (insertionMessage.startsWith("The reply was inserted")) {
+                                BotFaceMode.Success.name
+                            } else {
+                                BotFaceMode.Idle.name
+                            },
+                        )
+                    }
+                } else {
+                    withContext(Dispatchers.Main.immediate) {
+                        WakeWordSettings.updateAssistantPanel(
+                            this@ZeroAccessibilityService,
+                            response,
+                            faceMode = if (screenAiPendingUtterances > 0) BotFaceMode.Speaking.name else BotFaceMode.Success.name,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val message = "I couldn't use Gemini for this screen request: ${failure.message ?: "request failed"}"
+                withContext(Dispatchers.Main.immediate) {
+                    WakeWordSettings.updateAssistantPanel(
+                        this@ZeroAccessibilityService,
+                        message,
+                        faceMode = BotFaceMode.Idle.name,
+                    )
+                    queueScreenAiSpeech(request.id, message)
+                }
+            } finally {
+                request.close()
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    screenAiStreamFinished = true
+                    screenAiJob = null
+                    finishScreenAiIfReady()
+                }
+            }
+        }
+    }
+
+    private fun queueScreenAiSpeech(requestId: String, text: String) {
+        if (!screenReaderReady || text.isBlank() || requestId != activeScreenAiRequestId) return
+        val utteranceId = "$SCREEN_AI_UTTERANCE_PREFIX$requestId-${screenAiPendingUtterances}"
+        screenAiPendingUtterances++
+        val result = screenReaderTts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        if (result != TextToSpeech.SUCCESS) {
+            screenAiPendingUtterances--
+        }
+    }
+
+    private fun screenAiUtteranceCompleted() {
+        screenAiPendingUtterances = (screenAiPendingUtterances - 1).coerceAtLeast(0)
+        finishScreenAiIfReady()
+    }
+
+    private fun finishScreenAiIfReady() {
+        if (!screenAiStreamFinished || screenAiPendingUtterances > 0) return
+        if (activeScreenAiRequestId == null) return
+        activeScreenAiRequestId = null
+        screenAiRunning.set(false)
+        sendBroadcast(
+            Intent(WakeWordSettings.ACTION_SCREEN_AI_FINISHED).setPackage(packageName),
+        )
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
@@ -229,15 +458,12 @@ open class ZeroAccessibilityService : AccessibilityService() {
     }
 
     private fun readActiveScreen(summarize: Boolean): String {
-        val visibleText = findNodes(rootInActiveWindow)
-            .asSequence()
-            .filter { it.isVisibleToUser }
-            .flatMap { sequenceOf(it.text, it.contentDescription) }
-            .mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
-            .distinct()
-            .take(if (summarize) 6 else 12)
-            .joinToString(". ")
-            .take(MAX_SCREEN_READING_CHARS)
+        val snapshot = captureActiveScreenSnapshot()
+        val visibleText = try {
+            snapshot?.text().orEmpty().take(MAX_SCREEN_READING_CHARS)
+        } finally {
+            snapshot?.close()
+        }
         if (visibleText.isBlank()) return "There is no readable text on the active screen."
         val spoken = if (summarize) visibleText.substringBeforeLast(". ", visibleText) else visibleText
         if (screenReaderReady) {
@@ -308,7 +534,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
             WakeWordSettings.updateAssistantPanel(this, "The text field changed. Text was not inserted.", 6_000L)
             return
         }
-        val succeeded = field != null && field.isEditable && field.performAction(
+        val succeeded = field != null && field.isEditable && !field.isPassword && field.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) },
         )
@@ -382,6 +608,14 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         unregisterReceiver(assistantPanelReceiver)
+        if (activeInstance() === this) activeService = null
+        screenAiJob?.cancel()
+        screenAiScope.cancel()
+        activeScreenAiRequestId?.let {
+            sendBroadcast(Intent(WakeWordSettings.ACTION_SCREEN_AI_FINISHED).setPackage(packageName))
+        }
+        activeScreenAiRequestId = null
+        screenAiRunning.set(false)
         edgePanel.destroy()
         screenReaderTts?.stop()
         screenReaderTts?.shutdown()
@@ -390,7 +624,12 @@ open class ZeroAccessibilityService : AccessibilityService() {
     }
 
     private companion object {
+        @Volatile
+        private var activeService: WeakReference<ZeroAccessibilityService>? = null
+        const val SCREEN_AI_UTTERANCE_PREFIX = "zero-screen-ai:"
         const val MAX_SCREEN_READING_CHARS = 600
+        const val MAX_CONTEXT_CHARS = 6_000
+        const val MAX_CONTEXT_NODES = 400
         val SENSITIVE_MESSAGE_PACKAGES = setOf(
             "com.whatsapp",
             "com.whatsapp.w4b",
@@ -404,5 +643,28 @@ open class ZeroAccessibilityService : AccessibilityService() {
             "com.snapchat.android",
             "com.skype.raider",
         )
+
+        internal fun activeInstance(): ZeroAccessibilityService? = activeService?.get()
+
+        internal fun submitScreenAiRequest(request: ScreenAiRequest): Boolean {
+            val service = activeInstance() ?: return false
+            if (!service.screenAiRunning.compareAndSet(false, true)) return false
+            val submit = Runnable {
+                if (activeInstance() !== service) {
+                    request.close()
+                    service.screenAiRunning.set(false)
+                    return@Runnable
+                }
+                service.startScreenAiRequest(request)
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                submit.run()
+            } else if (!service.mainHandler.post(submit)) {
+                request.close()
+                service.screenAiRunning.set(false)
+                return false
+            }
+            return true
+        }
     }
 }

@@ -105,22 +105,35 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
     override suspend fun streamAnswer(prompt: String, onSentence: suspend (String) -> Unit): String =
         route(prompt, onSentence)
 
+    internal suspend fun streamScreenAnswer(
+        prompt: String,
+        onSentence: suspend (String) -> Unit,
+    ): String = route(prompt, onSentence, rememberConversation = false)
+
     private suspend fun route(
         prompt: String,
         onSentence: (suspend (String) -> Unit)?,
         spokenResponse: Boolean = true,
+        rememberConversation: Boolean = true,
     ): String {
         require(prompt.isNotBlank()) { "Ask a question before sending." }
         val keys = synchronized(this) { loadKeys() }
         require(keys.isNotEmpty()) { "Add a Gemini API key in ZERO settings before asking an online question." }
-        val searchGrounded = LIVE_INFO_PATTERN.containsMatchIn(prompt)
+        val searchGrounded = rememberConversation && LIVE_INFO_PATTERN.containsMatchIn(prompt)
         val startAt = preferences.getInt(NEXT_KEY, 0).mod(keys.size)
         var lastFailure: IOException? = null
         for (offset in keys.indices) {
             val index = (startAt + offset) % keys.size
             try {
-                val response = request(keys[index], prompt, searchGrounded, onSentence, spokenResponse)
-                memory.remember(prompt.trim(), response)
+                val response = request(
+                    keys[index],
+                    prompt,
+                    searchGrounded,
+                    onSentence,
+                    spokenResponse,
+                    includeConversation = rememberConversation,
+                )
+                if (rememberConversation) memory.remember(prompt.trim(), response)
                 preferences.edit().putInt(NEXT_KEY, (index + 1) % keys.size).apply()
                 return response
             } catch (failure: KeyQuotaException) {
@@ -139,6 +152,7 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
         searchGrounded: Boolean,
         onSentence: (suspend (String) -> Unit)?,
         spokenResponse: Boolean,
+        includeConversation: Boolean,
     ): String {
         val connectionRef = AtomicReference<HttpURLConnection?>()
         val job = currentCoroutineContext()[Job]
@@ -162,16 +176,18 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
                 connectionRef.set(connection)
                 try {
                     val requestContents = JSONArray()
-                    memory.snapshot().forEach { message ->
-                        requestContents.put(
-                            JSONObject().put(
-                                "role",
-                                message.role,
-                            ).put(
-                                "parts",
-                                JSONArray().put(JSONObject().put("text", message.text)),
-                            ),
-                        )
+                    if (includeConversation) {
+                        memory.snapshot().forEach { message ->
+                            requestContents.put(
+                                JSONObject().put(
+                                    "role",
+                                    message.role,
+                                ).put(
+                                    "parts",
+                                    JSONArray().put(JSONObject().put("text", message.text)),
+                                ),
+                            )
+                        }
                     }
                     requestContents.put(
                         JSONObject().put(

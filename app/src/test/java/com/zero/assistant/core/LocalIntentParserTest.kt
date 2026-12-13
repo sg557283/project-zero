@@ -38,6 +38,30 @@ class LocalIntentParserTest {
     }
 
     @Test
+    fun routesScreenActionsBeforeGenericUpiAndCloudIntents() {
+        assertEquals(AssistantIntent.CallNumberOnScreen, parser.parse("Screen wale number par call karo"))
+        assertEquals(AssistantIntent.CallNumberOnScreen, parser.parse("Call number on screen"))
+        assertEquals(AssistantIntent.PayUpiOnScreen, parser.parse("Is UPI par pay karo"))
+        assertEquals(AssistantIntent.PayUpiOnScreen, parser.parse("Pay UPI on screen"))
+        assertEquals(AssistantIntent.SaveScreenNote, parser.parse("Isko note mein save karo"))
+        assertEquals(AssistantIntent.SaveScreenNote, parser.parse("Save this screen"))
+        assertEquals(AssistantIntent.SummarizeScreen("Hindi"), parser.parse("Isko Hindi mein samjhao"))
+        assertEquals(AssistantIntent.SummarizeScreen(), parser.parse("Summarize this screen"))
+        assertEquals(AssistantIntent.DraftScreenReply("Iska reply likh do"), parser.parse("Iska reply likh do"))
+        assertEquals(AssistantIntent.DraftScreenReply("Draft a reply"), parser.parse("Draft a reply"))
+        assertEquals(
+            AssistantIntent.ScreenContextQuery("What does this say?"),
+            parser.parse("What does this say?"),
+        )
+        assertEquals(
+            AssistantIntent.ScreenContextQuery("Isme price kya likha hai?"),
+            parser.parse("Isme price kya likha hai?"),
+        )
+        assertEquals(AssistantIntent.OpenUpiScanner, parser.parse("Open the UPI scanner"))
+        assertEquals(AssistantIntent.OpenUpiScanner, parser.parse("Pay UPI"))
+    }
+
+    @Test
     fun parsesConnectivityAndBatterySaverIntents() {
         assertEquals(
             AssistantIntent.ToggleConnectivity(ConnectivityType.WIFI, false),

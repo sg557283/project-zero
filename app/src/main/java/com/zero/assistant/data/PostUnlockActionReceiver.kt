@@ -46,6 +46,10 @@ class PostUnlockActionReceiver : BroadcastReceiver() {
                         context.startActivity(launch)
                         "Opening ZERO Vault."
                     }
+                    PendingUnlockAction.CallNumberOnScreen ->
+                        executeScreenIntent(context, com.zero.assistant.core.AssistantIntent.CallNumberOnScreen)
+                    PendingUnlockAction.PayUpiOnScreen ->
+                        executeScreenIntent(context, com.zero.assistant.core.AssistantIntent.PayUpiOnScreen)
                 }
             } catch (failure: Exception) {
                 message = failure.message ?: "The queued action could not be completed."
@@ -65,4 +69,11 @@ class PostUnlockActionReceiver : BroadcastReceiver() {
     private companion object {
         const val TAG = "ZERO-PostUnlock"
     }
+
+    private fun executeScreenIntent(context: Context, intent: com.zero.assistant.core.AssistantIntent): String =
+        when (val result = IntentActionExecutor(context).execute(intent)) {
+            is IntentActionResult.Completed -> result.message
+            is IntentActionResult.NeedsUserAction -> result.message
+            is IntentActionResult.ScreenRequestStarted -> result.message
+        }
 }

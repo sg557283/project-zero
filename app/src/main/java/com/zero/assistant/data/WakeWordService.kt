@@ -89,6 +89,21 @@ class WakeWordService : Service() {
     private var ttsFirstAudioByteRecorded = false
     private val phraseChangedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == WakeWordSettings.ACTION_SCREEN_AI_STARTED) {
+                handler.post { monitorScreenAiSpeech() }
+                return
+            }
+            if (intent?.action == WakeWordSettings.ACTION_SCREEN_AI_FINISHED) {
+                handler.post {
+                    if (serviceRunning && transitioningFromWake && !awaitingCommand) {
+                        audioCapture?.setBargeInDetectionEnabled(false)
+                        speaking = false
+                        transitioningFromWake = false
+                        startCapture(commandMode = false)
+                    }
+                }
+                return
+            }
             if (intent?.action == WakeWordSettings.ACTION_BARGE_IN) {
                 handler.post { handleBargeIn() }
                 return
@@ -166,6 +181,8 @@ class WakeWordService : Service() {
                 addAction(WakeWordSettings.ACTION_WAKE_SENSITIVITY_CHANGED)
                 addAction(WakeWordSettings.ACTION_WAKE_ENGINE_CHANGED)
                 addAction(WakeWordSettings.ACTION_BARGE_IN)
+                addAction(WakeWordSettings.ACTION_SCREEN_AI_STARTED)
+                addAction(WakeWordSettings.ACTION_SCREEN_AI_FINISHED)
                 addAction(WakeWordSettings.ACTION_WAKE_WORDS_CHANGED)
                 addAction(WakeWordSettings.ACTION_UNIFIED_WAKE_WORD_CHANGED)
             },
@@ -455,6 +472,18 @@ class WakeWordService : Service() {
             startCapture(commandMode = false)
             return
         }
+        val parsedIntent = LocalIntentParser().parse(text)
+        if (parsedIntent.isScreenContextIntent()) {
+            when (val result = IntentActionExecutor(this).execute(parsedIntent)) {
+                is IntentActionResult.Completed -> respondAndResume(result.message)
+                is IntentActionResult.NeedsUserAction -> requestForegroundReview(text, result.message)
+                is IntentActionResult.ScreenRequestStarted -> {
+                    transitioningFromWake = true
+                    updateNotification(result.message)
+                }
+            }
+            return
+        }
         if (OnScreenActionParser.parse(text) != null) {
             if (!getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
                     .getBoolean("assistant_edge_panel", false)
@@ -488,7 +517,6 @@ class WakeWordService : Service() {
             return
         }
         val routingStartedAt = SystemClock.elapsedRealtime()
-        val parsedIntent = LocalIntentParser().parse(text)
         if (parsedIntent !is AssistantIntent.CloudQuery) {
             AssistantDiagnostics.recordIntentRouting(SystemClock.elapsedRealtime() - routingStartedAt, "Offline")
             WakeWordSettings.updateAssistantPanel(
@@ -500,6 +528,10 @@ class WakeWordService : Service() {
             when (val result = IntentActionExecutor(this).execute(parsedIntent)) {
                 is IntentActionResult.Completed -> respondAndResume(result.message)
                 is IntentActionResult.NeedsUserAction -> requestForegroundReview(text, result.message)
+                is IntentActionResult.ScreenRequestStarted -> {
+                    transitioningFromWake = true
+                    updateNotification(result.message)
+                }
             }
             return
         }
@@ -595,7 +627,23 @@ class WakeWordService : Service() {
         is AssistantIntent.OpenApp -> "Offline action · Open ${intent.name}"
         is AssistantIntent.SendWhatsAppMessage -> "Unlock required · WhatsApp to ${intent.recipientName}"
         is AssistantIntent.OpenVault -> "Offline action · Vault"
+        AssistantIntent.CallNumberOnScreen -> "Screen action · Call number"
+        AssistantIntent.PayUpiOnScreen -> "Screen action · UPI payment app"
+        AssistantIntent.SaveScreenNote -> "Offline action · Save screen note"
+        is AssistantIntent.SummarizeScreen -> "Online screen summary"
+        is AssistantIntent.DraftScreenReply -> "Online screen reply"
+        is AssistantIntent.ScreenContextQuery -> "Online screen question"
         is AssistantIntent.CloudQuery -> "Online question"
+    }
+
+    private fun AssistantIntent.isScreenContextIntent(): Boolean = when (this) {
+        AssistantIntent.CallNumberOnScreen,
+        AssistantIntent.PayUpiOnScreen,
+        AssistantIntent.SaveScreenNote,
+        is AssistantIntent.SummarizeScreen,
+        is AssistantIntent.DraftScreenReply,
+        is AssistantIntent.ScreenContextQuery -> true
+        else -> false
     }
 
     private fun requestForegroundReview(command: String, message: String) {
@@ -719,8 +767,24 @@ class WakeWordService : Service() {
         handler.removeCallbacks(commandCaptureTimeout)
         localTts?.stop()
         audioCapture?.setBargeInDetectionEnabled(false)
+        WakeWordSettings.requestBargeIn(this)
         scheduleCommandCaptureTimeout()
         WakeWordSettings.updateAssistantPanel(this, "I'm listening. Say your command.")
+    }
+
+    private fun monitorScreenAiSpeech() {
+        if (!serviceRunning || !WakeWordSettings.enabled(this) || activeModel == null) return
+        if (speaking) return
+        transitioningFromWake = true
+        awaitingCommand = false
+        speaking = true
+        if (!captureActive || !commandCapture) {
+            if (!startCapture(commandMode = true)) {
+                speaking = false
+                return
+            }
+        }
+        audioCapture?.setBargeInDetectionEnabled(true)
     }
 
     private fun scheduleCommandCaptureTimeout() {

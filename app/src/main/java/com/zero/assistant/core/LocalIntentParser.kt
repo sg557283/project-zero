@@ -19,6 +19,12 @@ sealed interface AssistantIntent {
     data class OpenApp(val name: String) : AssistantIntent
     data class SendWhatsAppMessage(val recipientName: String, val messageBody: String, val sendImmediately: Boolean = true) : AssistantIntent
     data class OpenVault(val locked: Boolean = true) : AssistantIntent
+    data object CallNumberOnScreen : AssistantIntent
+    data object PayUpiOnScreen : AssistantIntent
+    data object SaveScreenNote : AssistantIntent
+    data class SummarizeScreen(val targetLanguage: String = "auto") : AssistantIntent
+    data class DraftScreenReply(val toneOrInstruction: String) : AssistantIntent
+    data class ScreenContextQuery(val userQuestion: String) : AssistantIntent
     data class CloudQuery(val rawPrompt: String) : AssistantIntent
 }
 
@@ -37,6 +43,7 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
         val hinglishCallMatch = hinglishCallPattern.matchEntire(trimmedText)
         val appMatch = appPattern.matchEntire(trimmedText)
         parseWhatsAppMessage(rawText)?.let { return it }
+        parseScreenIntent(rawText, text)?.let { return it }
 
         return when {
             text.containsAny("upi", "scan", "scanner", "qr", "pay") ->
@@ -96,6 +103,40 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
 
             else -> AssistantIntent.CloudQuery(rawText)
         }
+    }
+
+    private fun parseScreenIntent(rawText: String, normalizedText: String): AssistantIntent? {
+        val screenReference = normalizedText.containsAny(
+            "screen", "on screen", "this screen", "this", "isme", "is mein", "is par", "ispe",
+            "iska", "iski", "isko", "yeh", "ye",
+        )
+        return when {
+            callNumberOnScreenPattern.containsMatchIn(normalizedText) ->
+                AssistantIntent.CallNumberOnScreen
+
+            payUpiOnScreenPattern.containsMatchIn(normalizedText) ->
+                AssistantIntent.PayUpiOnScreen
+
+            saveScreenNotePattern.containsMatchIn(normalizedText) ->
+                AssistantIntent.SaveScreenNote
+
+            screenReference && summarizeScreenPattern.containsMatchIn(normalizedText) ->
+                AssistantIntent.SummarizeScreen(screenLanguage(normalizedText))
+
+            draftScreenReplyPattern.containsMatchIn(normalizedText) ->
+                AssistantIntent.DraftScreenReply(rawText.trim())
+
+            screenReference && screenQuestionPattern.containsMatchIn(normalizedText) ->
+                AssistantIntent.ScreenContextQuery(rawText.trim())
+
+            else -> null
+        }
+    }
+
+    private fun screenLanguage(text: String): String = when {
+        text.containsAny("hindi", "हिंदी") -> "Hindi"
+        text.containsAny("english", "अंग्रेज़ी", "अंग्रेजी") -> "English"
+        else -> "auto"
     }
 
     private fun parseWhatsAppMessage(rawText: String): AssistantIntent.SendWhatsAppMessage? {
@@ -209,6 +250,31 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
 
     private companion object {
         const val DEFAULT_BRIGHTNESS_STEP = 10
+        val callNumberOnScreenPattern = Regex(
+            "(?:call|phone|dial)\\s+(?:(?:the|this)\\s+)?(?:number\\s+)?(?:on\\s+(?:the\\s+)?screen)|" +
+                "screen\\s+(?:wale\\s+)?number\\s+(?:par\\s+)?(?:call|phone|dial)(?:\\s+(?:karo|karo\\s+na|lagao))?",
+            RegexOption.IGNORE_CASE,
+        )
+        val payUpiOnScreenPattern = Regex(
+            "(?:pay\\s+(?:the\\s+)?upi(?:\\s+(?:id|address))?\\s+on\\s+(?:the\\s+)?screen|is\\s+upi\\s+par\\s+pay\\s+karo)",
+            RegexOption.IGNORE_CASE,
+        )
+        val saveScreenNotePattern = Regex(
+            "(?:save\\s+(?:this\\s+screen|the\\s+screen|this)(?:\\s+(?:to|in)\\s+(?:my\\s+)?notes?)?|save\\s+(?:this\\s+)?(?:in|to)\\s+(?:my\\s+)?notes?|isko\\s+note\\s+mein\\s+save\\s+karo)",
+            RegexOption.IGNORE_CASE,
+        )
+        val summarizeScreenPattern = Regex(
+            "(?:summari[sz]e|explain|describe|samjhao|samjha[o]?|saar\\s+batao|summary|translate)",
+            RegexOption.IGNORE_CASE,
+        )
+        val draftScreenReplyPattern = Regex(
+            "(?:draft\\s+(?:a\\s+)?reply|write\\s+(?:a\\s+)?reply|reply\\s+likh\\s+do|iska\\s+reply\\s+likh\\s+do)",
+            RegexOption.IGNORE_CASE,
+        )
+        val screenQuestionPattern = Regex(
+            "(?:\\bwhat\\b|\\bwhere\\b|\\bwhich\\b|\\bhow\\b|\\bwho\\b|\\bdoes\\b|\\bcan\\b|\\bprice\\b|\\bmeaning\\b|\\bsay\\b|\\bread\\b|\\bshow\\b|\\bisme\\b|\\bis\\s+mein\\b|\\biska\\b|\\bisko\\b|\\byeh\\b|\\bye\\b)",
+            RegexOption.IGNORE_CASE,
+        )
         val callContactPattern = Regex("(?:call|phone|dial|कॉल)\\s+([\\p{L}\\p{M}][\\p{L}\\p{M}\\s.'-]{0,78})", RegexOption.IGNORE_CASE)
         val hinglishCallPattern = Regex("([\\p{L}\\p{M}][\\p{L}\\p{M}\\s.'-]{0,78}?)\\s+ko\\s+call\\s+(?:lagao|karo)", RegexOption.IGNORE_CASE)
         val appPattern = Regex("(?:open|launch|start|kholo|खोलो)\\s+(?!.*\\b(?:and|then)\\b)([\\p{L}\\p{M}\\p{N}][\\p{L}\\p{M}\\p{N} .'-]{0,48})", RegexOption.IGNORE_CASE)

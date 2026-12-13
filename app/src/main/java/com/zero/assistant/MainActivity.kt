@@ -926,6 +926,7 @@ private fun ZeroApp(
                     val message = when (result) {
                         is IntentActionResult.Completed -> result.message
                         is IntentActionResult.NeedsUserAction -> result.message
+                        is IntentActionResult.ScreenRequestStarted -> result.message
                     }
                     showResult(command, message)
                     onComplete?.invoke()
@@ -941,8 +942,9 @@ private fun ZeroApp(
             val message = when (result) {
                 is IntentActionResult.Completed -> result.message
                 is IntentActionResult.NeedsUserAction -> result.message
+                is IntentActionResult.ScreenRequestStarted -> result.message
             }
-            showResult(command, message)
+            showResult(command, message, speakResponse = result !is IntentActionResult.ScreenRequestStarted)
             onComplete?.invoke()
             return@commandDispatch
         }

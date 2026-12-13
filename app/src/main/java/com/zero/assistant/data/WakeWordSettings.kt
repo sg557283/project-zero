@@ -32,6 +32,8 @@ object WakeWordSettings {
     const val ACTION_ASSISTANT_PANEL = "com.zero.assistant.action.ASSISTANT_PANEL"
     const val ACTION_ON_SCREEN_ACTION = "com.zero.assistant.action.ON_SCREEN_ACTION"
     const val ACTION_BARGE_IN = "com.zero.assistant.action.BARGE_IN"
+    const val ACTION_SCREEN_AI_STARTED = "com.zero.assistant.action.SCREEN_AI_STARTED"
+    const val ACTION_SCREEN_AI_FINISHED = "com.zero.assistant.action.SCREEN_AI_FINISHED"
     const val ACTION_SPEECH_MODEL_CHANGED = "com.zero.assistant.action.SPEECH_MODEL_CHANGED"
     const val ACTION_WAKE_SENSITIVITY_CHANGED = "com.zero.assistant.action.WAKE_SENSITIVITY_CHANGED"
     const val EXTRA_ON_SCREEN_ACTION = "com.zero.assistant.extra.ON_SCREEN_ACTION"
@@ -220,6 +222,10 @@ object WakeWordSettings {
 
     fun requestBargeIn(context: Context) {
         context.sendBroadcast(android.content.Intent(ACTION_BARGE_IN).setPackage(context.packageName))
+    }
+
+    fun notifyScreenAiStarted(context: Context) {
+        context.sendBroadcast(android.content.Intent(ACTION_SCREEN_AI_STARTED).setPackage(context.packageName))
     }
 
     fun notifySpeechModelChanged(context: Context) {
