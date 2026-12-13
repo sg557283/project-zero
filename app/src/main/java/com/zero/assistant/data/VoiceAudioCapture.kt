@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.SystemClock
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
@@ -16,8 +17,9 @@ import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import org.vosk.Recognizer
 import java.io.IOException
-import java.util.ArrayDeque
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 import kotlin.math.tanh
 
 internal object VoiceAudioProcessing {
@@ -29,13 +31,16 @@ internal object VoiceAudioProcessing {
 }
 
 internal class VoiceAudioCapture(
-    context: Context,
+    private val appContext: Context,
     private val recognizer: Recognizer,
     private val sensitivity: WakeWordSettings.Sensitivity,
     enableKeywordSpotter: Boolean,
     private val onRecognition: (String) -> Unit,
     private val onKeyword: (String) -> Unit,
     private val onFailure: (Exception) -> Unit,
+    private val onBargeIn: () -> Unit = {},
+    private val onPartialRecognition: (String) -> Unit = {},
+    private val onAmplitude: (Float) -> Unit = {},
 ) {
     val audioSessionId: Int
         get() = audioRecord.audioSessionId
@@ -51,13 +56,22 @@ internal class VoiceAudioCapture(
 
     private val running = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
-    private val warnings = mutableListOf<String>()
+    private val warnings = CopyOnWriteArrayList<String>()
     private val audioRecord: AudioRecord
-    private var vad: Vad? = createVad(context, sensitivity)
+    private var vad: Vad? = createVad(appContext, sensitivity)
     private var keywordSpotter: KeywordSpotter? =
-        if (enableKeywordSpotter) createKeywordSpotter(context, sensitivity) else null
+        if (enableKeywordSpotter) createKeywordSpotter(appContext, sensitivity) else null
     private var keywordStream: OnlineStream? = createKeywordStream()
     private var worker: Thread? = null
+    @Volatile private var bargeInDetectionEnabled = false
+    private var lastPartialText = ""
+    private var lastPartialAt = 0L
+    private var lastAmplitudeAt = 0L
+    private val keywordReloadLock = Any()
+
+    fun setBargeInDetectionEnabled(enabled: Boolean) {
+        bargeInDetectionEnabled = enabled
+    }
 
     init {
         val minimumBufferBytes = AudioRecord.getMinBufferSize(
@@ -95,6 +109,7 @@ internal class VoiceAudioCapture(
     }
 
     fun start() {
+        check(!released.get()) { "Microphone capture has already been released." }
         check(running.compareAndSet(false, true)) { "Microphone capture is already running." }
         try {
             audioRecord.startRecording()
@@ -138,9 +153,10 @@ internal class VoiceAudioCapture(
         val samples = ShortArray(FRAME_SAMPLES)
         val boostedSamples = FloatArray(FRAME_SAMPLES)
         val pcm = ByteArray(FRAME_SAMPLES * BYTES_PER_SAMPLE)
-        val preRoll = ArrayDeque<ByteArray>()
+        val preRoll = PcmFrameRingBuffer(PRE_ROLL_FRAMES)
+        val silenceDetector = VadSilenceDetector(sensitivity.vadThreshold)
         var speechGateOpen = false
-        var speechUntilMillis = 0L
+        var bargeInFrames = 0
 
         try {
             while (running.get()) {
@@ -168,38 +184,63 @@ internal class VoiceAudioCapture(
                     pcm[index * BYTES_PER_SAMPLE] = pcmSample.toByte()
                     pcm[index * BYTES_PER_SAMPLE + 1] = (pcmSample shr 8).toByte()
                 }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (nowElapsed - lastAmplitudeAt >= AMPLITUDE_UPDATE_INTERVAL_MS) {
+                    val meanSquare = boostedSamples.sumOf { (it * it).toDouble() } / boostedSamples.size
+                    onAmplitude(sqrt(meanSquare).toFloat().coerceIn(0f, 1f))
+                    lastAmplitudeAt = nowElapsed
+                }
 
-                val currentSpotter = keywordSpotter
-                val currentStream = keywordStream
-                if (currentSpotter != null && currentStream != null) {
-                    currentStream.acceptWaveform(boostedSamples, SAMPLE_RATE_HZ)
-                    while (currentSpotter.isReady(currentStream)) {
-                        currentSpotter.decode(currentStream)
-                        val keyword = currentSpotter.getResult(currentStream).keyword
-                        if (keyword.isNotBlank()) {
-                            onKeyword(keyword)
-                            currentSpotter.reset(currentStream)
+                synchronized(keywordReloadLock) {
+                    val currentSpotter = keywordSpotter
+                    val currentStream = keywordStream
+                    if (currentSpotter != null && currentStream != null) {
+                        currentStream.acceptWaveform(boostedSamples, SAMPLE_RATE_HZ)
+                        while (currentSpotter.isReady(currentStream)) {
+                            val keywordDecodeStartedAt = SystemClock.elapsedRealtime()
+                            currentSpotter.decode(currentStream)
+                            val keyword = currentSpotter.getResult(currentStream).keyword
+                            if (keyword.isNotBlank()) {
+                                AssistantDiagnostics.recordWakeWordTrigger(SystemClock.elapsedRealtime() - keywordDecodeStartedAt)
+                                onKeyword(keyword)
+                                currentSpotter.reset(currentStream)
+                            }
                         }
                     }
                 }
 
-                val now = System.currentTimeMillis()
                 val speechProbability = vad?.compute(boostedSamples)
-                val speechDetected = speechProbability == null || speechProbability >= sensitivity.vadThreshold
+                val now = System.nanoTime() / NANOS_PER_MILLI
+                val speechDetected = speechProbability?.let { silenceDetector.update(it, now) } ?: true
+                if (bargeInDetectionEnabled) {
+                    if (speechProbability != null && speechProbability >= BARGE_IN_VAD_THRESHOLD) {
+                        bargeInFrames += 1
+                        if (bargeInFrames >= BARGE_IN_CONFIRMATION_FRAMES) {
+                            bargeInDetectionEnabled = false
+                            onBargeIn()
+                        }
+                    } else {
+                        bargeInFrames = 0
+                    }
+                } else {
+                    bargeInFrames = 0
+                }
                 if (speechDetected) {
-                    speechUntilMillis = now + SPEECH_HANGOVER_MS
                     if (!speechGateOpen) {
-                        preRoll.forEach { acceptSpeech(it) }
-                        preRoll.clear()
+                        preRoll.add(pcm)
+                        preRoll.drain().forEach(::acceptSpeech)
+                    } else {
+                        acceptSpeech(pcm)
+                        preRoll.add(pcm)
                     }
                     speechGateOpen = true
-                }
-                if (speechGateOpen && now <= speechUntilMillis) {
-                    acceptSpeech(pcm)
                 } else {
+                    if (speechGateOpen) {
+                        acceptSpeech(pcm)
+                        preRoll.clear()
+                    }
                     speechGateOpen = false
-                    preRoll.addLast(pcm.copyOf())
-                    while (preRoll.size > PRE_ROLL_FRAMES) preRoll.removeFirst()
+                    preRoll.add(pcm)
                 }
             }
         } catch (failure: Exception) {
@@ -217,6 +258,16 @@ internal class VoiceAudioCapture(
         if (recognizer.acceptWaveForm(pcm, pcm.size)) {
             val result = recognizer.result
             if (result.isNotBlank()) onRecognition(result)
+            lastPartialText = ""
+        } else {
+            val partialResult = recognizer.partialResult
+            val partialText = runCatching { org.json.JSONObject(partialResult).optString("partial").trim() }.getOrDefault("")
+            val now = SystemClock.elapsedRealtime()
+            if (partialText.isNotBlank() && partialText != lastPartialText && now - lastPartialAt >= PARTIAL_UPDATE_INTERVAL_MS) {
+                lastPartialText = partialText
+                lastPartialAt = now
+                onPartialRecognition(partialResult)
+            }
         }
     }
 
@@ -249,8 +300,23 @@ internal class VoiceAudioCapture(
         }
     }
 
-    private fun createKeywordSpotter(context: Context, sensitivity: WakeWordSettings.Sensitivity): KeywordSpotter? {
+    fun hotReloadKeywords(): Boolean = synchronized(keywordReloadLock) {
+        if (released.get()) return@synchronized false
+        runCatching {
+            Thread.sleep(HOT_RELOAD_PAUSE_MS)
+            keywordStream?.release()
+            keywordStream = null
+            keywordSpotter?.release()
+            keywordSpotter = null
+            keywordSpotter = createKeywordSpotter(appContext, sensitivity, fromHotReload = true)
+            keywordStream = createKeywordStream()
+            keywordSpotter != null && keywordStream != null
+        }.getOrElse { false }
+    }
+
+    private fun createKeywordSpotter(context: Context, sensitivity: WakeWordSettings.Sensitivity, fromHotReload: Boolean = false): KeywordSpotter? {
         return try {
+            WakeWordFileManager(context).ensureWritableFiles()
             KeywordSpotter(
                 context.assets,
                 KeywordSpotterConfig(
@@ -268,7 +334,7 @@ internal class VoiceAudioCapture(
                         bpeVocab = KWS_BPE_ASSET,
                     ),
                     maxActivePaths = KWS_MAX_ACTIVE_PATHS,
-                    keywordsFile = KWS_KEYWORDS_ASSET,
+                    keywordsFile = WakeWordFileManager(context).keywordsFile.absolutePath,
                     keywordsScore = sensitivity.keywordBoost,
                     keywordsThreshold = sensitivity.keywordThreshold,
                     numTrailingBlanks = KWS_TRAILING_BLANKS,
@@ -304,7 +370,7 @@ internal class VoiceAudioCapture(
         }
     }
 
-    private fun releaseModels() {
+    private fun releaseModels() = synchronized(keywordReloadLock) {
         keywordStream?.release()
         keywordStream = null
         keywordSpotter?.release()
@@ -316,7 +382,8 @@ internal class VoiceAudioCapture(
     private fun releaseResources() {
         if (!released.compareAndSet(false, true)) return
         releaseModels()
-        audioRecord.release()
+        runCatching { audioRecord.release() }
+            .onFailure { Log.w(TAG, "Microphone could not be fully released.", it) }
     }
 
     private companion object {
@@ -325,14 +392,21 @@ internal class VoiceAudioCapture(
         const val FRAME_SAMPLES = 512
         const val BYTES_PER_SAMPLE = 2
         const val AUDIO_BUFFER_MULTIPLIER = 4
-        const val PRE_ROLL_FRAMES = 6
-        const val SPEECH_HANGOVER_MS = 850L
+        const val PRE_ROLL_FRAMES =
+            (SAMPLE_RATE_HZ * PRE_ROLL_DURATION_MS / 1_000 + FRAME_SAMPLES - 1) / FRAME_SAMPLES
+        const val PRE_ROLL_DURATION_MS = 1_200
         const val STOP_JOIN_TIMEOUT_MS = 1_000L
+        const val NANOS_PER_MILLI = 1_000_000L
+        const val BARGE_IN_VAD_THRESHOLD = 0.65f
+        const val BARGE_IN_CONFIRMATION_FRAMES = 3
         const val PCM_SCALE = 32_768.0
+        const val AMPLITUDE_UPDATE_INTERVAL_MS = 100L
+        const val HOT_RELOAD_PAUSE_MS = 50L
+        const val PARTIAL_UPDATE_INTERVAL_MS = 140L
         const val KWS_FEATURE_DIM = 80
         const val KWS_MAX_ACTIVE_PATHS = 4
         const val KWS_TRAILING_BLANKS = 1
-        const val VAD_MIN_SILENCE_SECONDS = 0.25f
+        const val VAD_MIN_SILENCE_SECONDS = 0.45f
         const val VAD_MIN_SPEECH_SECONDS = 0.1f
         const val VAD_MAX_SPEECH_SECONDS = 20f
         const val CPU_PROVIDER = "cpu"
@@ -342,7 +416,6 @@ internal class VoiceAudioCapture(
         const val KWS_JOINER_ASSET = "voice-models/sherpa-kws/joiner.int8.onnx"
         const val KWS_TOKENS_ASSET = "voice-models/sherpa-kws/tokens.txt"
         const val KWS_BPE_ASSET = "voice-models/sherpa-kws/bpe.model"
-        const val KWS_KEYWORDS_ASSET = "voice-models/sherpa-kws/keywords.txt"
         const val VAD_MODEL_ASSET = "voice-models/vad/silero_vad.onnx"
     }
 }

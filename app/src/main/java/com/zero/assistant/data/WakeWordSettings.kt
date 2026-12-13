@@ -7,8 +7,12 @@ import com.zero.assistant.core.WakeServiceHeartbeat
 import com.zero.assistant.core.WakeWord
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 object WakeWordSettings {
+    enum class Engine { SherpaOnnx, Vosk }
     enum class Sensitivity(
         val vadThreshold: Float,
         val keywordThreshold: Float,
@@ -27,6 +31,7 @@ object WakeWordSettings {
     const val ACTION_PHRASES_CHANGED = "com.zero.assistant.action.WAKE_WORD_PHRASES_CHANGED"
     const val ACTION_ASSISTANT_PANEL = "com.zero.assistant.action.ASSISTANT_PANEL"
     const val ACTION_ON_SCREEN_ACTION = "com.zero.assistant.action.ON_SCREEN_ACTION"
+    const val ACTION_BARGE_IN = "com.zero.assistant.action.BARGE_IN"
     const val ACTION_SPEECH_MODEL_CHANGED = "com.zero.assistant.action.SPEECH_MODEL_CHANGED"
     const val ACTION_WAKE_SENSITIVITY_CHANGED = "com.zero.assistant.action.WAKE_SENSITIVITY_CHANGED"
     const val EXTRA_ON_SCREEN_ACTION = "com.zero.assistant.extra.ON_SCREEN_ACTION"
@@ -36,6 +41,9 @@ object WakeWordSettings {
     const val EXTRA_PANEL_PREVIEW = "com.zero.assistant.extra.PANEL_PREVIEW"
     const val EXTRA_PANEL_FACE_MODE = "com.zero.assistant.extra.PANEL_FACE_MODE"
     const val EXTRA_PANEL_PENDING_TEXT = "com.zero.assistant.extra.PANEL_PENDING_TEXT"
+    const val EXTRA_PANEL_TRANSCRIPTION = "com.zero.assistant.extra.PANEL_TRANSCRIPTION"
+    const val EXTRA_PANEL_AMPLITUDE = "com.zero.assistant.extra.PANEL_AMPLITUDE"
+    const val EXTRA_PANEL_SIGNAL_ONLY = "com.zero.assistant.extra.PANEL_SIGNAL_ONLY"
     const val CHANNEL_ID = "zero_background_voice"
     const val NOTIFICATION_ID = 7101
 
@@ -48,12 +56,25 @@ object WakeWordSettings {
     private const val KEY_LAST_DETECTION = "last_detection"
     private const val KEY_HEARTBEAT = "service_heartbeat"
     private const val KEY_SENSITIVITY = "sensitivity"
+    private const val KEY_ENGINE = "engine"
 
     fun enabled(context: Context): Boolean = preferences(context).getBoolean(KEY_ENABLED, false)
 
     fun sensitivity(context: Context): Sensitivity =
         runCatching { Sensitivity.valueOf(preferences(context).getString(KEY_SENSITIVITY, null) ?: Sensitivity.Normal.name) }
             .getOrDefault(Sensitivity.Normal)
+
+    fun engine(context: Context): Engine =
+        runCatching { Engine.valueOf(preferences(context).getString(KEY_ENGINE, null) ?: Engine.SherpaOnnx.name) }
+            .getOrDefault(Engine.SherpaOnnx)
+
+    fun setEngine(context: Context, engine: Engine) {
+        preferences(context).edit().putString(KEY_ENGINE, engine.name).apply()
+        context.sendBroadcast(android.content.Intent(ACTION_WAKE_ENGINE_CHANGED).setPackage(context.packageName))
+    }
+    const val ACTION_WAKE_ENGINE_CHANGED = "com.zero.assistant.action.WAKE_ENGINE_CHANGED"
+    const val ACTION_WAKE_WORDS_CHANGED = "com.zero.assistant.action.WAKE_WORDS_CHANGED"
+    const val ACTION_UNIFIED_WAKE_WORD_CHANGED = "com.zero.assistant.action.UNIFIED_WAKE_WORD_CHANGED"
 
     fun setSensitivity(context: Context, sensitivity: Sensitivity) {
         preferences(context).edit().putString(KEY_SENSITIVITY, sensitivity.name).apply()
@@ -102,6 +123,21 @@ object WakeWordSettings {
         }
         preferences(context).edit().putString(KEY_PHRASES, json.toString()).apply()
         context.sendBroadcast(android.content.Intent(ACTION_PHRASES_CHANGED).setPackage(context.packageName))
+        CoroutineScope(Dispatchers.IO).launch {
+            val repository = WakeWordRepository(context.applicationContext)
+            val desired = canonical.filterNot { it.isDefault }.filter { it.enabled }
+            val existing = repository.entries().filter { it.custom }
+            existing.forEach { entry ->
+                if (desired.none { WakeWord.normalizePhrase(it.phrase) == WakeWord.normalizePhrase(entry.rawPhrase) }) {
+                    repository.removeWakeWord(entry.tag)
+                }
+            }
+            desired.forEach { phrase ->
+                if (existing.none { WakeWord.normalizePhrase(it.rawPhrase) == WakeWord.normalizePhrase(phrase.phrase) }) {
+                    repository.addCustomWakeWord(phrase.phrase)
+                }
+            }
+        }
     }
 
     fun error(context: Context): String? = preferences(context).getString(KEY_ERROR, null)
@@ -148,6 +184,8 @@ object WakeWordSettings {
         preview: Boolean = false,
         faceMode: String? = null,
         pendingText: String? = null,
+        transcription: String? = null,
+        amplitude: Float = 0f,
     ) {
         context.sendBroadcast(
             android.content.Intent(ACTION_ASSISTANT_PANEL)
@@ -156,7 +194,9 @@ object WakeWordSettings {
                 .putExtra(EXTRA_PANEL_DISMISS_AFTER_MS, dismissAfterMillis)
                 .putExtra(EXTRA_PANEL_PREVIEW, preview)
                 .putExtra(EXTRA_PANEL_FACE_MODE, faceMode)
-                .putExtra(EXTRA_PANEL_PENDING_TEXT, pendingText),
+                .putExtra(EXTRA_PANEL_PENDING_TEXT, pendingText)
+                .putExtra(EXTRA_PANEL_TRANSCRIPTION, transcription)
+                .putExtra(EXTRA_PANEL_AMPLITUDE, amplitude.coerceIn(0f, 1f)),
         )
     }
 
@@ -166,6 +206,20 @@ object WakeWordSettings {
                 .setPackage(context.packageName)
                 .putExtra(EXTRA_ON_SCREEN_ACTION, command),
         )
+    }
+
+    fun updateAssistantPanelSignal(context: Context, transcription: String? = null, amplitude: Float = 0f) {
+        context.sendBroadcast(
+            android.content.Intent(ACTION_ASSISTANT_PANEL)
+                .setPackage(context.packageName)
+                .putExtra(EXTRA_PANEL_SIGNAL_ONLY, true)
+                .putExtra(EXTRA_PANEL_TRANSCRIPTION, transcription)
+                .putExtra(EXTRA_PANEL_AMPLITUDE, amplitude.coerceIn(0f, 1f)),
+        )
+    }
+
+    fun requestBargeIn(context: Context) {
+        context.sendBroadcast(android.content.Intent(ACTION_BARGE_IN).setPackage(context.packageName))
     }
 
     fun notifySpeechModelChanged(context: Context) {

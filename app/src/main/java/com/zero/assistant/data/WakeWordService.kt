@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -26,10 +27,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
+import com.zero.assistant.BotFaceMode
 import com.zero.assistant.R
 import com.zero.assistant.core.AssistantCommand
 import com.zero.assistant.core.CommandParser
 import com.zero.assistant.core.AssistantIdentity
+import com.zero.assistant.core.AssistantIntent
+import com.zero.assistant.core.LocalIntentParser
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.core.WakeWord
 import com.zero.assistant.data.TorchController
@@ -72,6 +76,7 @@ class WakeWordService : Service() {
     private var activeModel: Model? = null
     private var activeModelId: String? = null
     private var localTts: TextToSpeech? = null
+    private var feedbackPlayer: AssistantFeedbackPlayer? = null
     private var smartAudioFocus: SmartAudioFocusManager? = null
     private var microphoneAvailable = true
     private var cpuWakeLock: PowerManager.WakeLock? = null
@@ -79,15 +84,45 @@ class WakeWordService : Service() {
     private var localTtsUnavailable = false
     private var pendingSpeech: Pair<String, () -> Unit>? = null
     private var speechContinuation: (() -> Unit)? = null
+    private var commandCaptureStartedAt = 0L
+    private var ttsStartedAt = 0L
+    private var ttsFirstAudioByteRecorded = false
     private val phraseChangedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == WakeWordSettings.ACTION_BARGE_IN) {
+                handler.post { handleBargeIn() }
+                return
+            }
             if (intent?.action == WakeWordSettings.ACTION_SPEECH_MODEL_CHANGED) {
                 reloadActiveModel()
                 return
             }
+            if (intent?.action == WakeWordSettings.ACTION_UNIFIED_WAKE_WORD_CHANGED) {
+                val engineName = intent.getStringExtra("engine_type")
+                handler.post {
+                    val engineType = runCatching { com.zero.assistant.data.WakeWordEngineType.valueOf(engineName.orEmpty()) }
+                        .getOrNull()
+                    if (engineType == com.zero.assistant.data.WakeWordEngineType.SHERPA_ONNX) {
+                        val reloaded = audioCapture?.hotReloadKeywords() == true
+                        updateNotification(if (reloaded) "Unified wake words reloaded." else "Sherpa wake-word reload failed.")
+                    } else {
+                        updateNotification("Imported ${engineType?.name ?: "wake-word"} model registered. Native runtime support is not bundled.")
+                    }
+                }
+                return
+            }
+            if (intent?.action == WakeWordSettings.ACTION_WAKE_WORDS_CHANGED) {
+                handler.post {
+                    val reloaded = audioCapture?.hotReloadKeywords() == true
+                    updateNotification(if (reloaded) "Custom wake words reloaded." else "Wake words changed; restart listening if recognition was unavailable.")
+                }
+                return
+            }
             if (serviceRunning && !awaitingCommand && !commandCapture && activeModel != null &&
                 (intent?.action == WakeWordSettings.ACTION_PHRASES_CHANGED ||
-                    intent?.action == WakeWordSettings.ACTION_WAKE_SENSITIVITY_CHANGED)
+                    intent?.action == WakeWordSettings.ACTION_WAKE_SENSITIVITY_CHANGED ||
+                    intent?.action == WakeWordSettings.ACTION_WAKE_ENGINE_CHANGED ||
+                    intent?.action == WakeWordSettings.ACTION_WAKE_WORDS_CHANGED)
             ) {
                 startCapture(commandMode = false)
             }
@@ -106,6 +141,8 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AssistantDiagnostics.initialize(applicationContext)
+        feedbackPlayer = AssistantFeedbackPlayer(applicationContext)
         smartAudioFocus = SmartAudioFocusManager(this) { available ->
             handler.post {
                 if (microphoneAvailable == available) return@post
@@ -127,6 +164,10 @@ class WakeWordService : Service() {
                 addAction(WakeWordSettings.ACTION_PHRASES_CHANGED)
                 addAction(WakeWordSettings.ACTION_SPEECH_MODEL_CHANGED)
                 addAction(WakeWordSettings.ACTION_WAKE_SENSITIVITY_CHANGED)
+                addAction(WakeWordSettings.ACTION_WAKE_ENGINE_CHANGED)
+                addAction(WakeWordSettings.ACTION_BARGE_IN)
+                addAction(WakeWordSettings.ACTION_WAKE_WORDS_CHANGED)
+                addAction(WakeWordSettings.ACTION_UNIFIED_WAKE_WORD_CHANGED)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -135,6 +176,8 @@ class WakeWordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == WakeWordSettings.ACTION_ACTIVATE) {
             WakeWordSettings.setEnabled(this, true)
+            feedbackPlayer?.playWakeChime()
+            WakeWordSettings.updateAssistantPanel(this, "ZERO is listening for its wake phrase.", faceMode = BotFaceMode.Listening.name)
         }
         if (intent?.action == WakeWordSettings.ACTION_STOP) {
             WakeWordSettings.setEnabled(this, false)
@@ -158,7 +201,6 @@ class WakeWordService : Service() {
         }
 
         serviceRunning = true
-        acquireCpuWakeLock()
         startForegroundCompat(buildNotification("Wake listening is active. Microphone access is in use."))
         if (activeModel != null && audioCapture == null && !awaitingCommand) {
             startCapture(commandMode = false)
@@ -225,7 +267,8 @@ class WakeWordService : Service() {
     private fun startCapture(commandMode: Boolean): Boolean {
         if (!serviceRunning || !WakeWordSettings.enabled(this)) return false
         if (!microphoneAvailable) return false
-        if (!commandMode) smartAudioFocus?.releaseCommandFocus()
+        if (commandMode) smartAudioFocus?.requestCommandFocus()
+        else smartAudioFocus?.releaseCommandFocus()
         val model = activeModel ?: return false
         stopCapture()
         return try {
@@ -241,18 +284,30 @@ class WakeWordService : Service() {
                 val grammar = JSONArray().apply { enabledPhrases.forEach { put(WakeWord.normalizePhrase(it.phrase)) } }.toString()
                 Recognizer(model, SAMPLE_RATE_HZ, grammar)
             }
+            currentRecognizer.setEndpointerDelays(
+                ENDPOINTER_START_TIMEOUT_SECONDS,
+                VadSilenceDetector.DEFAULT_ENDPOINT_SILENCE_MS / MILLIS_PER_SECOND,
+                ENDPOINTER_MAX_UTTERANCE_SECONDS,
+            )
             recognizer = currentRecognizer
             commandCapture = commandMode
             commandHandled = false
             val sensitivity = WakeWordSettings.sensitivity(this)
             val capture = VoiceAudioCapture(
-                context = this,
+                appContext = this,
                 recognizer = currentRecognizer,
                 sensitivity = sensitivity,
-                enableKeywordSpotter = !commandMode,
+                enableKeywordSpotter = !commandMode && WakeWordSettings.engine(this) == WakeWordSettings.Engine.SherpaOnnx,
                 onRecognition = { hypothesis -> handler.post { handleHypothesis(hypothesis) } },
                 onKeyword = { keyword -> handler.post { handleWakeKeyword(keyword) } },
                 onFailure = { failure -> handler.post { handleCaptureFailure(failure) } },
+                onBargeIn = { handler.post { handleBargeIn() } },
+                onPartialRecognition = { hypothesis -> handler.post { publishPartialTranscript(hypothesis) } },
+                onAmplitude = { amplitude -> handler.post {
+                    if (getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE).getBoolean("assistant_edge_panel", false)) {
+                        WakeWordSettings.updateAssistantPanelSignal(this, amplitude = amplitude)
+                    }
+                } },
             )
             audioCapture = capture
             smartAudioFocus?.setOwnAudioSessionId(capture.audioSessionId)
@@ -262,7 +317,9 @@ class WakeWordService : Service() {
             )
             captureActive = true
             capture.start()
-            if (commandMode) handler.postDelayed(commandCaptureTimeout, COMMAND_CAPTURE_TIMEOUT_MS.toLong())
+            acquireCpuWakeLock()
+            if (commandMode && speaking) capture.setBargeInDetectionEnabled(true)
+            if (commandMode && !speaking) scheduleCommandCaptureTimeout()
             val initializationWarning = capture.initializationWarnings.joinToString(". ")
             if (initializationWarning.isNotBlank()) {
                 Log.w(TAG, initializationWarning)
@@ -274,7 +331,6 @@ class WakeWordService : Service() {
                 )
                 WakeWordSettings.updateAssistantPanel(this, "Listening. Say your command now.")
             } else {
-                acquireCpuWakeLock()
                 WakeWordSettings.setActive(this, true, initializationWarning.takeIf { it.isNotBlank() })
                 handler.removeCallbacks(heartbeatRunnable)
                 handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
@@ -308,6 +364,7 @@ class WakeWordService : Service() {
         if (now - lastWakeAt < WAKE_DEBOUNCE_MS) return
         lastWakeAt = now
         WakeWordSettings.recordDetection(this)
+        feedbackPlayer?.playWakeChime()
         smartAudioFocus?.requestCommandFocus()
         WakeWordSettings.updateAssistantPanel(this, "Wake phrase recognized. ZERO is getting ready.")
         beginCommandSession(match.second.command)
@@ -346,6 +403,7 @@ class WakeWordService : Service() {
         if (now - lastWakeAt < WAKE_DEBOUNCE_MS) return
         lastWakeAt = now
         WakeWordSettings.recordDetection(this)
+        feedbackPlayer?.playWakeChime()
         smartAudioFocus?.requestCommandFocus()
         WakeWordSettings.updateAssistantPanel(this, "Wake phrase recognized. ZERO is getting ready.")
         beginCommandSession(match.second.command)
@@ -360,19 +418,43 @@ class WakeWordService : Service() {
         speakThen("Yes boss.") {
             transitioningFromWake = false
             if (commandAfterWake.isNotBlank()) handleCapturedCommand(commandAfterWake)
-            else if (!startCapture(commandMode = true)) handleCommandTimeout()
+            else {
+                commandCaptureStartedAt = SystemClock.elapsedRealtime()
+                if (!captureActive && !startCapture(commandMode = true)) handleCommandTimeout()
+                else scheduleCommandCaptureTimeout()
+            }
+        }
+    }
+
+    private fun publishPartialTranscript(hypothesis: String) {
+        if (!serviceRunning || !captureActive || !commandCapture || !awaitingCommand || speaking) return
+        val partial = runCatching { JSONObject(hypothesis).optString("partial").trim() }.getOrDefault("")
+        if (partial.isNotBlank() && getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
+                .getBoolean("assistant_edge_panel", false)
+        ) {
+            WakeWordSettings.updateAssistantPanelSignal(this, transcription = partial)
         }
     }
 
     private fun handleCapturedCommand(text: String) {
         if (!serviceRunning || !awaitingCommand) return
+        if (commandCaptureStartedAt > 0L) {
+            AssistantDiagnostics.recordSttTranscription(SystemClock.elapsedRealtime() - commandCaptureStartedAt)
+            commandCaptureStartedAt = 0L
+        }
         awaitingCommand = false
         stopCapture()
         WakeWordSettings.updateAssistantPanel(
             this,
             "Thinking about your command…",
             faceMode = com.zero.assistant.BotFaceMode.Thinking.name,
+            transcription = text,
         )
+        if (isStopPhrase(text)) {
+            WakeWordSettings.updateAssistantPanel(this, "Stopped. Listening for the wake phrase.")
+            startCapture(commandMode = false)
+            return
+        }
         if (OnScreenActionParser.parse(text) != null) {
             if (!getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
                     .getBoolean("assistant_edge_panel", false)
@@ -405,7 +487,39 @@ class WakeWordService : Service() {
             }
             return
         }
-        when (val command = CommandParser.parse(text)) {
+        val routingStartedAt = SystemClock.elapsedRealtime()
+        val parsedIntent = LocalIntentParser().parse(text)
+        if (parsedIntent !is AssistantIntent.CloudQuery) {
+            AssistantDiagnostics.recordIntentRouting(SystemClock.elapsedRealtime() - routingStartedAt, "Offline")
+            WakeWordSettings.updateAssistantPanel(
+                this,
+                offlineIntentLabel(parsedIntent),
+                faceMode = BotFaceMode.ActingOnScreen.name,
+                transcription = text,
+            )
+            when (val result = IntentActionExecutor(this).execute(parsedIntent)) {
+                is IntentActionResult.Completed -> respondAndResume(result.message)
+                is IntentActionResult.NeedsUserAction -> requestForegroundReview(text, result.message)
+            }
+            return
+        }
+        AssistantDiagnostics.recordIntentRouting(SystemClock.elapsedRealtime() - routingStartedAt, "Online / legacy")
+        val routedText = when (val intent = LocalIntentParser().parse(text)) {
+            is AssistantIntent.ToggleFlashlight -> if (intent.turnOn) "torch on" else "torch off"
+            AssistantIntent.OpenCamera -> "open camera"
+            AssistantIntent.OpenUpiScanner -> if (hasScannerKeyword(text)) "open scanner" else text
+            is AssistantIntent.OpenVault -> "open vault"
+            is AssistantIntent.SetReminder -> "remind me to ${intent.task}"
+            is AssistantIntent.ToggleConnectivity -> when (intent.type) {
+                com.zero.assistant.core.ConnectivityType.WIFI -> "wifi"
+                com.zero.assistant.core.ConnectivityType.HOTSPOT -> "hotspot"
+                com.zero.assistant.core.ConnectivityType.BLUETOOTH -> "bluetooth"
+                com.zero.assistant.core.ConnectivityType.MOBILE_DATA -> text
+            }
+            AssistantIntent.EnableBatterySaver -> "battery saver"
+            else -> text
+        }
+        when (val command = CommandParser.parse(routedText)) {
             AssistantCommand.Identity -> respondAndResume(AssistantIdentity.RESPONSE)
             AssistantCommand.TellTime -> respondAndResume("It is ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())}.")
             AssistantCommand.BatteryStatus -> respondAndResume(readBatteryStatus())
@@ -431,7 +545,7 @@ class WakeWordService : Service() {
                     requestForegroundReview(text, "Camera permission is needed. Tap the ZERO notification to review this command.")
                 } else respondAndResume(setFlashlight(command.enabled))
             }
-            else -> requestForegroundReview(text, "Command captured. Tap the ZERO notification to review and continue.")
+            else -> requestForegroundReview(routedText, "Command captured. Tap the ZERO notification to review and continue.")
         }
     }
 
@@ -459,8 +573,29 @@ class WakeWordService : Service() {
         transitioningFromWake = true
         speakThen("Done boss. $message") {
             transitioningFromWake = false
+            WakeWordSettings.updateAssistantPanel(
+                this,
+                "Done boss. $message",
+                dismissAfterMillis = OVERLAY_COMPLETION_DISMISS_MS,
+                faceMode = BotFaceMode.Success.name,
+            )
             startCapture(commandMode = false)
         }
+    }
+
+    private fun offlineIntentLabel(intent: AssistantIntent): String = when (intent) {
+        is AssistantIntent.ToggleFlashlight -> "Offline action · Torch ${if (intent.turnOn) "on" else "off"}"
+        is AssistantIntent.AdjustBrightness -> "Offline action · Screen brightness"
+        is AssistantIntent.ToggleConnectivity -> "Offline action · ${intent.type.name.lowercase(Locale.ROOT)} settings"
+        AssistantIntent.EnableBatterySaver -> "Offline action · Battery saver settings"
+        AssistantIntent.OpenUpiScanner -> "Offline action · UPI scanner"
+        AssistantIntent.OpenCamera -> "Offline action · Camera"
+        is AssistantIntent.SetReminder -> "Offline action · Reminder"
+        is AssistantIntent.CallContact -> "Offline action · Call ${intent.name}"
+        is AssistantIntent.OpenApp -> "Offline action · Open ${intent.name}"
+        is AssistantIntent.SendWhatsAppMessage -> "Unlock required · WhatsApp to ${intent.recipientName}"
+        is AssistantIntent.OpenVault -> "Offline action · Vault"
+        is AssistantIntent.CloudQuery -> "Online question"
     }
 
     private fun requestForegroundReview(command: String, message: String) {
@@ -488,6 +623,14 @@ class WakeWordService : Service() {
             ) {
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) = Unit
+                    override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
+                        if (audio.isNullOrEmpty() || utteranceId != TTS_UTTERANCE_ID) return
+                        if (!ttsFirstAudioByteRecorded && ttsStartedAt > 0L) {
+                            ttsFirstAudioByteRecorded = true
+                            AssistantDiagnostics.recordTtsFirstAudioByte(SystemClock.elapsedRealtime() - ttsStartedAt)
+                        }
+                        WakeWordSettings.updateAssistantPanelSignal(this@WakeWordService, amplitude = pcmAmplitude(audio))
+                    }
                     override fun onDone(utteranceId: String?) = completeSpeech()
                     @Suppress("OVERRIDE_DEPRECATION")
                     override fun onError(utteranceId: String?) = completeSpeech()
@@ -521,8 +664,13 @@ class WakeWordService : Service() {
             pendingSpeech = text to continuation
             return
         }
+        smartAudioFocus?.requestCommandFocus()
         speaking = true
         speechContinuation = continuation
+        ttsStartedAt = SystemClock.elapsedRealtime()
+        ttsFirstAudioByteRecorded = false
+        if (!captureActive) startCapture(commandMode = true)
+        audioCapture?.setBargeInDetectionEnabled(true)
         val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, TTS_UTTERANCE_ID)
         if (result != TextToSpeech.SUCCESS) {
             completeSpeech()
@@ -539,11 +687,62 @@ class WakeWordService : Service() {
         handler.post {
             if (!serviceRunning) return@post
             speaking = false
+            audioCapture?.setBargeInDetectionEnabled(false)
             val continuation = speechContinuation
             speechContinuation = null
             continuation?.invoke()
         }
     }
+
+    private fun pcmAmplitude(audio: ByteArray): Float {
+        if (audio.size < 2) return 0f
+        var sumSquares = 0.0
+        var sampleCount = 0
+        var index = 0
+        while (index + 1 < audio.size) {
+            val sample = ((audio[index + 1].toInt() shl 8) or (audio[index].toInt() and 0xFF)).toShort().toInt()
+            val normalized = sample / 32_768.0
+            sumSquares += normalized * normalized
+            sampleCount++
+            index += 2
+        }
+        return if (sampleCount == 0) 0f else kotlin.math.sqrt(sumSquares / sampleCount).toFloat().coerceIn(0f, 1f)
+    }
+
+    private fun handleBargeIn() {
+        if (!serviceRunning || !speaking || !captureActive || !commandCapture) return
+        speaking = false
+        awaitingCommand = true
+        transitioningFromWake = false
+        speechContinuation = null
+        handler.removeCallbacks(speechWatchdog)
+        handler.removeCallbacks(commandCaptureTimeout)
+        localTts?.stop()
+        audioCapture?.setBargeInDetectionEnabled(false)
+        scheduleCommandCaptureTimeout()
+        WakeWordSettings.updateAssistantPanel(this, "I'm listening. Say your command.")
+    }
+
+    private fun scheduleCommandCaptureTimeout() {
+        handler.removeCallbacks(commandCaptureTimeout)
+        if (captureActive && commandCapture && awaitingCommand) {
+            handler.postDelayed(commandCaptureTimeout, COMMAND_CAPTURE_TIMEOUT_MS.toLong())
+        }
+    }
+
+    private fun isStopPhrase(text: String): Boolean =
+        text.trim().lowercase(Locale.ROOT) in setOf(
+            "stop",
+            "stop speaking",
+            "quiet",
+            "cancel",
+            "bas karo",
+            "रुको",
+            "चुप",
+        )
+
+    private fun hasScannerKeyword(text: String): Boolean =
+        Regex("(?:upi|scanner|scan|qr|स्कैन)", RegexOption.IGNORE_CASE).containsMatchIn(text)
 
     private fun stopCapture() {
         captureActive = false
@@ -739,6 +938,8 @@ class WakeWordService : Service() {
         localTts?.stop()
         localTts?.shutdown()
         localTts = null
+        feedbackPlayer?.close()
+        feedbackPlayer = null
         releaseCpuWakeLock()
         smartAudioFocus?.close()
         smartAudioFocus = null
@@ -760,6 +961,8 @@ class WakeWordService : Service() {
             localTts?.stop()
             localTts?.shutdown()
             localTts = null
+            feedbackPlayer?.close()
+            feedbackPlayer = null
             releaseCpuWakeLock()
             WakeWordSettings.setActive(this, false)
             WakeWordSettings.dismissAssistantPanel(this)
@@ -775,10 +978,14 @@ class WakeWordService : Service() {
         const val RESTART_DELAY_MS = 1_500L
         const val MODEL_LOAD_TIMEOUT_MS = 15_000L
         const val SPEECH_WATCHDOG_MS = 8_000L
+        const val OVERLAY_COMPLETION_DISMISS_MS = 2_000L
         const val COMMAND_CAPTURE_TIMEOUT_MS = 10_000
         const val WAKE_DEBOUNCE_MS = 2_500L
         const val DUPLICATE_WINDOW_MS = 1_500L
         const val HEARTBEAT_INTERVAL_MS = 8_000L
+        const val ENDPOINTER_START_TIMEOUT_SECONDS = 5f
+        const val ENDPOINTER_MAX_UTTERANCE_SECONDS = 20f
+        const val MILLIS_PER_SECOND = 1_000f
         const val CONTENT_REQUEST_CODE = 7103
         const val STOP_REQUEST_CODE = 7104
         const val REVIEW_REQUEST_CODE = 7105

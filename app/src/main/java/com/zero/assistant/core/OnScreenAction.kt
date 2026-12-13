@@ -9,6 +9,9 @@ internal sealed interface OnScreenAction {
     data object ScrollBackward : OnScreenAction
     data object Back : OnScreenAction
     data object Home : OnScreenAction
+    data object TakeScreenshot : OnScreenAction
+    data object LockScreen : OnScreenAction
+    data object ShowNotifications : OnScreenAction
     data object PlayPause : OnScreenAction
     data object NextTrack : OnScreenAction
     data object PreviousTrack : OnScreenAction
@@ -28,6 +31,12 @@ internal object OnScreenActionParser {
             lower in setOf("scroll up", "scroll backward", "page up", "upar scroll karo", "upar scroll") -> OnScreenAction.ScrollBackward
             lower in setOf("go back", "back", "navigate back") -> OnScreenAction.Back
             lower in setOf("go home", "home screen", "home") -> OnScreenAction.Home
+            lower in setOf("screenshot", "take screenshot", "screen shot", "screenshot lo", "screenshot le lo", "स्क्रीनशॉट लो") ->
+                OnScreenAction.TakeScreenshot
+            lower in setOf("lock screen", "lock the screen", "screen lock karo", "screen lock kar do", "स्क्रीन लॉक करो") ->
+                OnScreenAction.LockScreen
+            lower in setOf("show notifications", "open notifications", "notification panel", "notifications kholo", "सूचनाएं दिखाओ") ->
+                OnScreenAction.ShowNotifications
             lower in setOf("play pause", "play or pause", "pause music", "resume music", "toggle music") -> OnScreenAction.PlayPause
             lower in setOf("next track", "next song", "skip track") -> OnScreenAction.NextTrack
             lower in setOf("previous track", "previous song", "go to previous track") -> OnScreenAction.PreviousTrack

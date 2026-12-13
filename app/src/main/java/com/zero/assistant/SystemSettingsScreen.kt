@@ -53,6 +53,7 @@ import com.zero.assistant.core.WakePhrase
 import com.zero.assistant.core.WakePhraseConfiguration
 import com.zero.assistant.core.AiProviderContract
 import com.zero.assistant.data.AiProviderSettings
+import com.zero.assistant.data.GeminiRouterRepository
 import com.zero.assistant.data.HardwareActivationSettings
 import com.zero.assistant.data.AssistantActionSettings
 import com.zero.assistant.data.OverlayDesignStyle
@@ -109,6 +110,9 @@ internal fun CapsuleSettingsScreen(
     }
     var overlayDesignStyle by remember { mutableStateOf(OverlayPreferencesRepository.style(context)) }
     var wakeSensitivity by remember { mutableStateOf(WakeWordSettings.sensitivity(context)) }
+        var wakeEngine by remember { mutableStateOf(WakeWordSettings.engine(context)) }
+                    "Voice & Wake Word",
+                        SettingsSection.WakePhrases -> "Voice & Wake Word"
     var shakeSensitivity by remember { mutableStateOf(HardwareActivationSettings.shakeSensitivity(context)) }
     var editingPhraseId by remember { mutableStateOf<String?>(null) }
     var phraseDraft by remember { mutableStateOf("") }
@@ -120,10 +124,28 @@ internal fun CapsuleSettingsScreen(
     var aiModel by remember { mutableStateOf(aiConfiguration.model) }
     var apiKeyDraft by remember { mutableStateOf("") }
     var aiSettingsMessage by remember { mutableStateOf<String?>(null) }
+    var accessibilityDisclosureVisible by remember { mutableStateOf(false) }
+    var accessibilitySettingsAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val geminiRouter = remember { GeminiRouterRepository(context.applicationContext) }
+    var geminiEnabled by remember { mutableStateOf(geminiRouter.isEnabled()) }
+    var geminiKeyIds by remember { mutableStateOf(geminiRouter.apiKeyIds()) }
+    var geminiKeyDraft by remember { mutableStateOf("") }
+    var geminiSettingsMessage by remember { mutableStateOf<String?>(null) }
     var systemActionError by remember { mutableStateOf<String?>(null) }
+    var floatingBotMode by remember { mutableStateOf(com.zero.assistant.data.OverlayVisibilityMode.ON_DEMAND) }
+    val floatingBotPreferences = remember { com.zero.assistant.data.OverlayVisibilityPreferences(context) }
+    val floatingBotModeFlow = floatingBotPreferences.mode.collectAsState(initial = com.zero.assistant.data.OverlayVisibilityMode.ON_DEMAND)
+    floatingBotMode = floatingBotModeFlow.value
     val speechOutputReady =
         speechOutputStatus is SpeechOutputStatus.Ready || speechOutputStatus is SpeechOutputStatus.ReadyWithVoice
     val speechEngineReady = speechOutputReady || speechOutputStatus is SpeechOutputStatus.LanguageUnavailable
+
+    fun requireAccessibilityDisclosure(action: (() -> Unit)? = null) {
+        accessibilitySettingsAction = action ?: {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        accessibilityDisclosureVisible = true
+    }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -246,6 +268,23 @@ internal fun CapsuleSettingsScreen(
                 }
                 SettingsSection.WakePhrases -> {
                     SettingsPanel {
+                        Text("Wake-word engine", fontWeight = FontWeight.Bold)
+                        Text("Choose one of the installed on-device engines. Porcupine and OpenWakeWord are not installed in this build.", style = MaterialTheme.typography.bodySmall)
+                        ActionPillRow(
+                            listOf(
+                                Triple("Sherpa-ONNX", wakeEngine == WakeWordSettings.Engine.SherpaOnnx, {
+                                    wakeEngine = WakeWordSettings.Engine.SherpaOnnx
+                                    WakeWordSettings.setEngine(context, wakeEngine)
+                                }),
+                                Triple("Vosk", wakeEngine == WakeWordSettings.Engine.Vosk, {
+                                    wakeEngine = WakeWordSettings.Engine.Vosk
+                                    WakeWordSettings.setEngine(context, wakeEngine)
+                                }),
+                            ),
+                        )
+                        Text("Active selection: ${wakeEngine.name}. Start listening to test it.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    SettingsPanel {
                         Text("Microphone, call & location privacy", fontWeight = FontWeight.Bold)
                         Text(
                             "Speech recognition runs on-device. ZERO pauses wake listening while another app records or a phone call is active.",
@@ -341,6 +380,12 @@ internal fun CapsuleSettingsScreen(
                     val customCount = wakeWordPhrases.count { !it.isDefault }
                     val activeCustomCount = wakeWordPhrases.count { !it.isDefault && it.enabled }
                     SettingsFeatureCard(
+                        "Custom Wake Words",
+                        "Edit BPE keyword entries and test detection live",
+                        "OPEN",
+                        onClick = { onNavigate(Page.CustomWakeWords) },
+                    )
+                    SettingsFeatureCard(
                         "Custom Wake Phrases",
                         "$activeCustomCount of ${WakePhraseConfiguration.MAX_CUSTOM_PHRASES} active · Tap to add",
                         "ADD",
@@ -404,6 +449,26 @@ internal fun CapsuleSettingsScreen(
                     SettingsFeatureCard("Battery Alerts", "Configure low and high battery notices", "OPEN", onClick = { onNavigate(Page.BatteryAlerts) })
                 }
                 SettingsSection.HardwareEdge -> {
+                    SettingsPanel {
+                        Text("Floating Bot Display Mode", fontWeight = FontWeight.Bold)
+                        Text("Choose whether ZERO appears only for triggers or stays visible across apps.", style = MaterialTheme.typography.bodySmall)
+                        ActionPillRow(
+                            listOf(
+                                Triple("On-Demand", floatingBotMode == com.zero.assistant.data.OverlayVisibilityMode.ON_DEMAND, {
+                                    floatingBotMode = com.zero.assistant.data.OverlayVisibilityMode.ON_DEMAND
+                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                        floatingBotPreferences.setMode(com.zero.assistant.data.OverlayVisibilityMode.ON_DEMAND)
+                                    }
+                                }),
+                                Triple("Permanent", floatingBotMode == com.zero.assistant.data.OverlayVisibilityMode.PERMANENT, {
+                                    floatingBotMode = com.zero.assistant.data.OverlayVisibilityMode.PERMANENT
+                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                        floatingBotPreferences.setMode(com.zero.assistant.data.OverlayVisibilityMode.PERMANENT)
+                                    }
+                                }),
+                            ),
+                        )
+                    }
                     SettingsToggle(
                         "Volume Up + Down Shortcut",
                         "Enabled here, then select ZERO as Android's Accessibility shortcut. Volume keys are never consumed.",
@@ -411,9 +476,7 @@ internal fun CapsuleSettingsScreen(
                         onCheckedChange = { enabled ->
                             volumeShortcut = enabled
                             HardwareActivationSettings.setVolumePairEnabled(context, enabled)
-                            if (enabled) runCatching {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }.onFailure { systemActionError = it.message ?: "Android accessibility settings could not be opened." }
+                            if (enabled) requireAccessibilityDisclosure()
                         },
                     )
                     SettingsToggle(
@@ -438,12 +501,19 @@ internal fun CapsuleSettingsScreen(
                         "Show the interactive overlay after a wake phrase over other apps.",
                         assistantEdgePanelEnabled,
                         onCheckedChange = { enabled ->
-                            assistantEdgePanelEnabled = enabled
-                            accessibilityPreferences.edit().putBoolean("assistant_edge_panel", enabled).apply()
-                            if (enabled) runCatching {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }.onFailure { systemActionError = it.message ?: "Android accessibility settings could not be opened." }
-                            else com.zero.assistant.data.WakeWordSettings.dismissAssistantPanel(context)
+                            if (enabled) {
+                                requireAccessibilityDisclosure {
+                                    assistantEdgePanelEnabled = true
+                                    accessibilityPreferences.edit().putBoolean("assistant_edge_panel", true).apply()
+                                    if (!isZeroAccessibilityServiceEnabled(context)) {
+                                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                }
+                            } else {
+                                assistantEdgePanelEnabled = false
+                                accessibilityPreferences.edit().putBoolean("assistant_edge_panel", false).apply()
+                                com.zero.assistant.data.WakeWordSettings.dismissAssistantPanel(context)
+                            }
                         },
                     )
                     SettingsPanel {
@@ -480,12 +550,7 @@ internal fun CapsuleSettingsScreen(
                                         systemActionError = null
                                     } else {
                                         systemActionError = "Enable ZERO Accessibility service to preview the overlay."
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                            )
-                                        }.onFailure { systemActionError = it.message ?: "Android accessibility settings could not be opened." }
+                                        requireAccessibilityDisclosure()
                                     }
                                 }),
                             ),
@@ -525,6 +590,45 @@ internal fun CapsuleSettingsScreen(
 
                 }
                 SettingsSection.OnlineSystem -> {
+                    Text("Gemini key pool", fontWeight = FontWeight.Bold)
+                    Text("Keys are encrypted with Android Keystore. ZERO rotates keys after quota or rate-limit responses.", style = MaterialTheme.typography.bodySmall)
+                    SettingsToggle(
+                        "Enable Gemini API routing",
+                        "Sends confirmed text questions to Gemini. Audio and local history are not uploaded.",
+                        geminiEnabled,
+                        onCheckedChange = {
+                            geminiEnabled = it
+                            geminiRouter.setEnabled(it)
+                        },
+                    )
+                    OutlinedTextField(
+                        value = geminiKeyDraft,
+                        onValueChange = { geminiKeyDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Gemini API key", maxLines = 1, softWrap = false) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(18.dp),
+                        singleLine = true,
+                    )
+                    OutlinedButton(onClick = {
+                        geminiRouter.addApiKey(geminiKeyDraft).onSuccess {
+                            geminiKeyDraft = ""
+                            geminiKeyIds = geminiRouter.apiKeyIds()
+                            geminiSettingsMessage = "Gemini key saved on this device."
+                        }.onFailure { geminiSettingsMessage = it.message ?: "Gemini key could not be saved." }
+                    }, enabled = geminiKeyDraft.isNotBlank()) { Text("Add key") }
+                    geminiKeyIds.forEach { id ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Saved key · $id", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = {
+                                if (geminiRouter.removeApiKey(id)) {
+                                    geminiKeyIds = geminiRouter.apiKeyIds()
+                                    geminiSettingsMessage = "Gemini key removed from this device."
+                                } else geminiSettingsMessage = "Gemini key could not be removed."
+                            }) { Text("Remove") }
+                        }
+                    }
+                    geminiSettingsMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     SettingsToggle(
                         "Enable Online AI (BYOK)",
                         "Sends only text after confirmation; microphone audio is never sent.",
@@ -594,17 +698,34 @@ internal fun CapsuleSettingsScreen(
                     ActionPillRow(
                         listOf(
                             Triple("Help", false, { onNavigate(Page.Help) }),
-                            Triple("Privacy", false, { onNavigate(Page.Privacy) }),
+                            Triple("Privacy policy", false, { onNavigate(Page.Privacy) }),
+                            Triple("About", false, { onNavigate(Page.About) }),
                             Triple("Terms", false, { onNavigate(Page.Terms) }),
                         ),
                     )
                     SettingsPanel {
                         Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
                         Text("Version 17.07.2007 · Made by @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { onNavigate(Page.About) }) { Text("About, privacy and diagnostics") }
                     }
                 }
             }
         }
+    }
+
+    if (accessibilityDisclosureVisible) {
+        AccessibilityDisclosureDialog(
+            onAccept = {
+                accessibilityDisclosureVisible = false
+                runCatching { accessibilitySettingsAction?.invoke() }
+                    .onFailure { systemActionError = it.message ?: "Android accessibility settings could not be opened." }
+                accessibilitySettingsAction = null
+            },
+            onDismiss = {
+                accessibilityDisclosureVisible = false
+                accessibilitySettingsAction = null
+            },
+        )
     }
 
     if (phraseEditorVisible) {

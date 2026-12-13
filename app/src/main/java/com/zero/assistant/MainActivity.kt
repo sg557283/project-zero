@@ -14,6 +14,7 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import android.content.IntentFilter
 import android.provider.MediaStore
@@ -119,6 +120,8 @@ import com.zero.assistant.core.CommandHistory
 import com.zero.assistant.core.CommandParser
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.core.AssistantIdentity
+import com.zero.assistant.core.AssistantIntent
+import com.zero.assistant.core.LocalIntentParser
 import com.zero.assistant.core.HistoryEntry
 import com.zero.assistant.core.HomeSuggestion
 import com.zero.assistant.core.OfflineRecognitionState
@@ -146,6 +149,11 @@ import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.VoiceCaptureEffects
 import com.zero.assistant.data.VoiceAudioCapture
 import com.zero.assistant.data.AiProviderSettings
+import com.zero.assistant.data.GeminiRouterRepository
+import com.zero.assistant.data.AssistantDiagnostics
+import com.zero.assistant.data.IntentActionExecutor
+import com.zero.assistant.data.IntentActionResult
+import com.zero.assistant.data.OnboardingPreferences
 import com.zero.assistant.data.OpenAiCompatibleProvider
 import com.zero.assistant.data.VaultManager
 import com.zero.assistant.data.HardwareActivationSettings
@@ -156,6 +164,8 @@ import com.zero.assistant.data.DoubleShakeService
 import com.zero.assistant.data.TorchController
 import com.zero.assistant.core.ShakeSensitivity
 import com.zero.assistant.data.AssistantAiProvider
+import com.zero.assistant.data.AssistantFeedbackPlayer
+import com.zero.assistant.data.SmartAudioFocusManager
 import com.zero.assistant.core.ReminderRepository
 import com.zero.assistant.ui.GlassCard
 import com.zero.assistant.ui.CradledCapsuleShape
@@ -194,6 +204,8 @@ class MainActivity : FragmentActivity() {
     private var recognizer: Recognizer? = null
     private var audioCapture: VoiceAudioCapture? = null
     private val voiceCaptureEffects = VoiceCaptureEffects()
+    private var smartAudioFocus: SmartAudioFocusManager? = null
+    private var speechFocusActive = false
     private var recognitionActive = false
     private var recognitionResult: ((String) -> Unit)? = null
     private var recognitionStateChanged: ((Boolean) -> Unit)? = null
@@ -207,6 +219,7 @@ class MainActivity : FragmentActivity() {
         recognitionStateMachine = OfflineRecognitionStateMachine { state ->
             runOnUiThread { offlineRecognitionState.value = state }
         }
+        smartAudioFocus = SmartAudioFocusManager(applicationContext) {}.also(SmartAudioFocusManager::start)
         val initialLanguage = if (Locale.getDefault().language == "hi") SpeechLanguage.Hindi else SpeechLanguage.English
         voiceModelManager = ModelDownloadManager(this)
         actionBrainEngine = com.zero.assistant.data.MobileActionBrainEngine(this)
@@ -214,6 +227,12 @@ class MainActivity : FragmentActivity() {
             KokoroSpeechOutputEngine(AndroidTextToSpeechEngine(applicationContext), voiceModelManager),
         ) { status ->
             runOnUiThread {
+                if (status == SpeechOutputStatus.Speaking) {
+                    if (smartAudioFocus?.requestCommandFocus() == true) speechFocusActive = true
+                } else if (speechFocusActive) {
+                    speechFocusActive = false
+                    smartAudioFocus?.releaseCommandFocus()
+                }
                 speechOutputStatus.value = status
                 offlineTtsVoices.value = speechOutputController?.availableOfflineVoices().orEmpty()
             }
@@ -288,6 +307,7 @@ class MainActivity : FragmentActivity() {
             return
         }
         recognitionActive = true
+        smartAudioFocus?.requestCommandFocus()
         recognitionStateMachine.begin(speechModelManager.activeModelId.value)
         recognitionResult = onResult
         recognitionStateChanged = onStateChanged
@@ -300,9 +320,14 @@ class MainActivity : FragmentActivity() {
                         val activeModelId = speechModelManager.activeModelId.value
                             ?: throw IllegalStateException("No speech model is installed")
                         val nextRecognizer = Recognizer(model, SAMPLE_RATE_HZ)
+                        nextRecognizer.setEndpointerDelays(
+                            5f,
+                            com.zero.assistant.data.VadSilenceDetector.DEFAULT_ENDPOINT_SILENCE_MS / 1_000f,
+                            20f,
+                        )
                         recognizer = nextRecognizer
                         val capture = VoiceAudioCapture(
-                            context = this,
+                            appContext = this,
                             recognizer = nextRecognizer,
                             sensitivity = WakeWordSettings.sensitivity(this),
                             enableKeywordSpotter = false,
@@ -317,6 +342,7 @@ class MainActivity : FragmentActivity() {
                             },
                         )
                         audioCapture = capture
+                        smartAudioFocus?.setOwnAudioSessionId(capture.audioSessionId)
                         voiceCaptureEffects.attach(capture.audioSessionId, enabled = true)
                         recognitionStateMachine.listening(activeModelId)
                         capture.start()
@@ -356,6 +382,8 @@ class MainActivity : FragmentActivity() {
         val currentCapture = audioCapture
         audioCapture = null
         currentCapture?.stop()
+        smartAudioFocus?.setOwnAudioSessionId(0)
+        if (!speechFocusActive) smartAudioFocus?.releaseCommandFocus()
         voiceCaptureEffects.release()
         recognizer?.close()
         recognizer = null
@@ -381,6 +409,8 @@ class MainActivity : FragmentActivity() {
         recognizer?.close()
         speechOutputController?.close()
         speechOutputController = null
+        smartAudioFocus?.close()
+        smartAudioFocus = null
         voiceModelManager.close()
         actionBrainEngine.close()
         speechModelManager.close()
@@ -518,7 +548,7 @@ private class AndroidTextToSpeechEngine(context: Context) : SpeechOutputEngine {
 }
 
 private data class ChatLine(val fromZero: Boolean, val text: String)
-internal enum class Page { Home, History, Settings, SpeechModels, VoiceStudio, Scanner, Planner, BatteryAlerts, Notes, MyShortcuts, LocalUtilities, Dashboard, Help, Privacy, Terms, Vault, Emergency, Diagnostics, TriggerTest }
+internal enum class Page { Onboarding, Home, History, Settings, SpeechModels, VoiceStudio, CustomWakeWords, Scanner, Planner, BatteryAlerts, Notes, MyShortcuts, LocalUtilities, Dashboard, Help, Privacy, About, Terms, Vault, Emergency, Diagnostics, TriggerTest }
 
 
 private fun isSpeechError(message: String): Boolean =
@@ -566,6 +596,8 @@ private fun ZeroApp(
     onPageRequestConsumed: () -> Unit,
 ) {
     val context = LocalContext.current
+    val onboardingPreferences = remember { OnboardingPreferences(context.applicationContext) }
+    val onboardingComplete by onboardingPreferences.completed.collectAsState(initial = null)
     val history = remember { CommandHistory(PreferencesHistoryStorage(context.applicationContext)) }
     val conversationMemory = remember { com.zero.assistant.core.ConversationContextMemory() }
     val reminderRepository = remember { ReminderRepository(PlannerPreferences(context.applicationContext)) }
@@ -577,14 +609,20 @@ private fun ZeroApp(
     val themePreferences = remember { ZeroThemePreferences(context) }
     var themeMode by remember { mutableStateOf(themePreferences.mode()) }
     val aiProviderSettings = remember { AiProviderSettings(context) }
+    val geminiRouter = remember { GeminiRouterRepository(context.applicationContext) }
+    val feedbackPlayer = remember(context) { AssistantFeedbackPlayer(context.applicationContext) }
     val vaultManager = remember { VaultManager(context) }
     val aiRequestScope = rememberCoroutineScope()
     val noteRepository = remember { NoteRepository(productivityPreferences) }
     val shortcutRepository = remember { ShortcutRepository(productivityPreferences) }
     val activeModelId by modelManager.activeModelId.collectAsState()
+    DisposableEffect(feedbackPlayer) {
+        onDispose { feedbackPlayer.close() }
+    }
     LaunchedEffect(reminderScheduler) { reminderScheduler.rescheduleAll() }
-    var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var page by rememberSaveable { mutableStateOf(Page.Onboarding) }
     var backDestination by rememberSaveable { mutableStateOf(Page.Home) }
+    var showCommandGuide by rememberSaveable { mutableStateOf(false) }
     var settingsSection by rememberSaveable { mutableStateOf(SettingsSection.Hub) }
     val privacyPreferences = remember { context.getSharedPreferences(VaultVisibility.PREF_FILE, Context.MODE_PRIVATE) }
     var vaultVisible by remember { mutableStateOf(privacyPreferences.getBoolean(VaultVisibility.PREF_VISIBLE, true)) }
@@ -600,7 +638,11 @@ private fun ZeroApp(
         page = backDestination
         backDestination = Page.Home
     }
-    BackHandler(enabled = page != Page.Home) {
+    LaunchedEffect(onboardingComplete) {
+        if (onboardingComplete == true && page == Page.Onboarding) page = Page.Home
+        else if (onboardingComplete == false) page = Page.Onboarding
+    }
+    BackHandler(enabled = page != Page.Home && page != Page.Onboarding) {
         if (page == Page.Settings && settingsSection != SettingsSection.Hub) settingsSection = SettingsSection.Hub
         else navigateBack()
     }
@@ -635,6 +677,14 @@ private fun ZeroApp(
     var pendingWakeStart by remember { mutableStateOf(false) }
     var pendingOnlineQuestion by remember { mutableStateOf<String?>(null) }
     var pendingOnlineContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var accessibilityDisclosureVisible by remember { mutableStateOf(false) }
+    var pendingAccessibilitySettingsAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun requireAccessibilityDisclosure(action: (() -> Unit)? = null) {
+        pendingAccessibilitySettingsAction = action ?: {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        accessibilityDisclosureVisible = true
+    }
     var onlineRequestRunning by remember { mutableStateOf(false) }
     var onlineRequestJob by remember { mutableStateOf<Job?>(null) }
     val lines = rememberSaveable(saver = chatSaver) { mutableStateListOf(ChatLine(true, "Hi, I'm ZERO. What can I do for you?")) }
@@ -743,29 +793,52 @@ private fun ZeroApp(
             notice = "Microphone permission was denied. Wake-word listening remains off."
         }
     }
-    fun showResult(command: String, response: String) {
+    fun showResult(command: String, response: String, speakResponse: Boolean = true) {
         lines.add(ChatLine(false, command))
         lines.add(ChatLine(true, response))
         history.add(command, response)
-        if (speechOutput) speak(response)
+        if (speechResponse && speechOutput) speak(response)
     }
 
     fun answerOnlineQuestion(query: String) {
         val config = aiProviderSettings.configuration()
         val apiKey = aiProviderSettings.apiKey()
-        if (!config.enabled || apiKey.isNullOrBlank() || !hasValidatedInternet(context)) {
+        val hasGeminiKeys = geminiRouter.isEnabled() && geminiRouter.apiKeyIds().isNotEmpty()
+        if ((!hasGeminiKeys && (!config.enabled || apiKey.isNullOrBlank())) || !hasValidatedInternet(context)) {
             showResult(query, "Online AI is unavailable. ZERO can still handle supported offline commands, reminders, notes, battery status, and identity questions.")
             return
         }
         if (speechOutput && thinkingCuesEnabled) {
             speak(ConversationalVoiceEngine.thinkingCue(ConversationalVoiceEngine.languageFor(query)))
         }
+        feedbackPlayer.playProcessingTone()
         onlineRequestRunning = true
         onlineRequestJob = aiRequestScope.launch {
+            val requestStartedAt = SystemClock.elapsedRealtime()
             try {
-                val provider: AssistantAiProvider = OpenAiCompatibleProvider(config.endpoint, config.model, apiKey)
-                val response = provider.answer(query)
-                showResult(query, "Online AI: $response")
+                val provider: AssistantAiProvider = if (hasGeminiKeys) geminiRouter
+                else OpenAiCompatibleProvider(config.endpoint, config.model, apiKey.orEmpty())
+                val response = provider.streamAnswer(query) { sentence ->
+                    withContext(Dispatchers.Main.immediate) {
+                        WakeWordSettings.updateAssistantPanel(
+                            context,
+                            sentence,
+                            faceMode = BotFaceMode.Speaking.name,
+                        )
+                        if (speechOutput) speak(sentence)
+                    }
+                }
+                AssistantDiagnostics.recordIntentRouting(
+                    SystemClock.elapsedRealtime() - requestStartedAt,
+                    if (hasGeminiKeys) "Online · Gemini" else "Online · BYOK",
+                )
+                WakeWordSettings.updateAssistantPanel(
+                    context,
+                    "Answer complete",
+                    dismissAfterMillis = 2_000L,
+                    faceMode = BotFaceMode.Success.name,
+                )
+                showResult(query, "Online AI: $response", speakResponse = false)
             } catch (_: CancellationException) {
                 showResult(query, "Online request canceled. ZERO's offline commands remain available.")
             } catch (failure: Exception) {
@@ -841,12 +914,50 @@ private fun ZeroApp(
             runNext()
             return@commandDispatch
         }
+        val localIntent = LocalIntentParser().parse(command)
+        val complexWhatsApp = Regex("(?:whatsapp|wa)", RegexOption.IGNORE_CASE).containsMatchIn(command) &&
+            localIntent is AssistantIntent.CloudQuery
+        if (complexWhatsApp && geminiRouter.isEnabled() && geminiRouter.apiKeyIds().isNotEmpty()) {
+            aiRequestScope.launch {
+                try {
+                    val parsed = geminiRouter.parseWhatsAppMessage(command).getOrThrow()
+                    val whatsappIntent = AssistantIntent.SendWhatsAppMessage(parsed.first, parsed.second, true)
+                    val result = IntentActionExecutor(context).execute(whatsappIntent)
+                    val message = when (result) {
+                        is IntentActionResult.Completed -> result.message
+                        is IntentActionResult.NeedsUserAction -> result.message
+                    }
+                    showResult(command, message)
+                    onComplete?.invoke()
+                } catch (failure: Exception) {
+                    showResult(command, "I could not identify the WhatsApp recipient and message: ${failure.message ?: "try a simpler command"}")
+                    onComplete?.invoke()
+                }
+            }
+            return@commandDispatch
+        }
+        if (localIntent !is AssistantIntent.CloudQuery) {
+            val result = IntentActionExecutor(context).execute(localIntent)
+            val message = when (result) {
+                is IntentActionResult.Completed -> result.message
+                is IntentActionResult.NeedsUserAction -> result.message
+            }
+            showResult(command, message)
+            onComplete?.invoke()
+            return@commandDispatch
+        }
         val parsed = CommandParser.parse(conversationMemory.resolveFollowUp(command))
         conversationMemory.remember(command, parsed)
         when (parsed) {
             is AssistantCommand.OpenSystemSettings -> {
-                val response = openSettingsTarget(context, parsed.target)
-                showResult(command, response); onComplete?.invoke()
+                if (parsed.target == "accessibility") {
+                    requireAccessibilityDisclosure()
+                    showResult(command, "Review the accessibility disclosure before opening Android Settings.")
+                } else {
+                    val response = openSettingsTarget(context, parsed.target)
+                    showResult(command, response)
+                }
+                onComplete?.invoke()
             }
             is AssistantCommand.OpenApp -> {
                 when (parsed.app) {
@@ -1025,10 +1136,12 @@ private fun ZeroApp(
                 title = {
                     Text(
                         when (page) {
+                            Page.Onboarding -> "ZERO setup"
                             Page.Home -> "ZERO-Assist"
                             Page.Settings -> "System Settings"
                             Page.SpeechModels -> "Voice Library"
                             Page.VoiceStudio -> "Offline Voice Studio"
+                            Page.CustomWakeWords -> "Custom Wake Words"
                             Page.Scanner -> "Knowledge Scanner"
                             Page.Planner -> "Planner"
                             Page.BatteryAlerts -> "Battery Alerts"
@@ -1039,6 +1152,7 @@ private fun ZeroApp(
                             Page.Vault -> "ZERO Vault"
                             Page.Emergency -> "Emergency Quick Mode"
                             Page.Diagnostics -> "Self-diagnostics"
+                            Page.About -> "About ZERO-Assist"
                             Page.TriggerTest -> "Gesture & Shortcut Test"
                             else -> page.name
                         },
@@ -1047,7 +1161,7 @@ private fun ZeroApp(
                     )
                 },
                 navigationIcon = {
-                    if (page != Page.Home) {
+                    if (page != Page.Home && page != Page.Onboarding) {
                         IconButton(onClick = {
                             if (page == Page.Settings && settingsSection != SettingsSection.Hub) settingsSection = SettingsSection.Hub
                             else navigateBack()
@@ -1057,6 +1171,7 @@ private fun ZeroApp(
                 actions = {
                     if (page == Page.Home) {
                         TextButton(onClick = { navigateTo(Page.History) }) { Text("History", maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { showCommandGuide = true }) { Text("?", maxLines = 1, softWrap = false) }
                         IconButton(onClick = { navigateTo(Page.Settings) }) { Icon(Icons.Default.Settings, "Settings") }
                     }
                 },
@@ -1064,6 +1179,39 @@ private fun ZeroApp(
             )
         }) { padding ->
             when (page) {
+                Page.Onboarding -> {
+                    when (onboardingComplete) {
+                        null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                        true -> Unit
+                        false -> OnboardingScreen(
+                            voices = offlineTtsVoices,
+                            selectedVoiceId = selectedTtsVoiceId,
+                            onSelectVoice = { voiceId ->
+                                if (selectTtsVoice(voiceId)) {
+                                    selectedTtsVoiceId = voiceId
+                                    ttsPreferences.edit().putString("voice_id", voiceId).apply()
+                                    true
+                                } else false
+                            },
+                            onPreviewVoice = { voiceId ->
+                                if (selectTtsVoice(voiceId)) {
+                                    selectedTtsVoiceId = voiceId
+                                    ttsPreferences.edit().putString("voice_id", voiceId).apply()
+                                    speak("Hello. This is a sample of your selected ZERO offline voice.")
+                                } else notice = "That voice is not ready for preview."
+                            },
+                            onComplete = {
+                                aiRequestScope.launch {
+                                    onboardingPreferences.markCompleted()
+                                    backDestination = Page.Home
+                                    page = Page.Home
+                                }
+                            },
+                        )
+                    }
+                }
                 Page.Home -> HomeScreen(
                     Modifier.padding(padding), lines, input, { input = it }, notice,
                     recognitionState, isListening || wakeWordActive,
@@ -1235,6 +1383,14 @@ private fun ZeroApp(
                     speak = speak,
                     stopSpeech = stopSpeech,
                 )
+                Page.CustomWakeWords -> CustomWakeWordScreen(
+                    modifier = Modifier.padding(padding),
+                    onTestMic = { onResult ->
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            startListening(onResult, { isListening = it })
+                        } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                )
                 Page.Scanner -> ScannerScreen(Modifier.padding(padding), noteRepository)
                 Page.Planner -> PlannerScreen(
                     modifier = Modifier.padding(padding),
@@ -1274,7 +1430,7 @@ private fun ZeroApp(
                         if (speechOutput) speak(message)
                     }, { destination ->
                         page = destination
-                    }) {}
+                    }, {}, { requireAccessibilityDisclosure() })
                 }
                 Page.Dashboard -> PrivacyDashboardScreen(
                     modifier = Modifier.padding(padding),
@@ -1303,7 +1459,13 @@ private fun ZeroApp(
                 Page.Diagnostics -> SelfDiagnosticsScreen(Modifier.padding(padding), vaultManager, activeModelId)
                 Page.TriggerTest -> TriggerTestScreen(Modifier.padding(padding))
                 Page.Help -> TextPage(Modifier.padding(padding), "Help and troubleshooting", "Try commands like:\n\n• Open YouTube / YouTube kholo\n• Torch chalu karo / Torch band karo\n• Abhi kitne baje hain? / battery status\n• note buy milk\n• remind me to call Sam, then set its date and time in Planner\n• planner / notes\n• call followed by a phone number (ZERO asks you to confirm)\n\nTo enable background wake listening, open Settings, enable Background wake listening, and grant microphone and notification permissions. Keep the persistent ZERO notification visible; its Stop action ends microphone use. Enabled phrases are supplied to Vosk as a constrained grammar; recognition depends on the selected model's vocabulary and language.\n\nAndroid and device manufacturers may pause or stop microphone use because of battery management, privacy controls, force-stop, or reboot policy. After reboot, Android requires you to tap a notification and reopen ZERO before microphone capture resumes. Battery optimization guidance opens Android system settings. Speech transcripts and actions are handled locally; unsupported or sensitive commands may require review in ZERO.")
-                Page.Privacy -> TextPage(Modifier.padding(padding), "Privacy and permissions", "Typed commands, command execution, history, speech recognition, notes, reminders, shortcuts, and model inference run on this device. ZERO does not upload commands, audio, notes, reminders, or history; it has no account, analytics, or ads. Local records and downloaded models use app-private storage. ZERO does not retain raw audio.\n\nMicrophone capture starts after you tap Mic or explicitly enable wake listening and grant permission. When enabled, the foreground service continues wake recognition after the Home screen closes and shows a persistent notification. Vosk recognition and wake-phrase grammar matching are local. Hindi recognition is bundled; the optional English model is downloaded from the fixed HTTPS URL and checksum in the catalog. Optional online AI sends only a confirmed text query to the configured provider; microphone audio and local history are not sent.\n\nAndroid may interrupt the foreground service or defer notifications because of battery management, permission changes, force-stop, or reboot policy. After reboot, ZERO requires a user tap before microphone access resumes. Android TTS uses an installed voice that reports it does not require a network connection.")
+                Page.Privacy -> PrivacyPolicyScreen(Modifier.padding(padding))
+                Page.About -> AboutScreen(
+                    modifier = Modifier.padding(padding),
+                    appVersion = BuildConfig.VERSION_NAME,
+                    activeModelId = activeModelId,
+                    onOpenPrivacyPolicy = { navigateTo(Page.Privacy) },
+                )
                 Page.Terms -> TextPage(Modifier.padding(padding), "Terms of Use", "ZERO is provided as-is for personal use. Recognition is processed locally using the selected compatible Vosk model. Speech accuracy depends on language, microphone, device performance, and environment; automatic Hinglish recognition is not promised. Android TTS must have a compatible local voice installed. Optional online AI sends text to a provider only after confirmation and requires the user to configure and trust that provider; the provider's own terms and data handling apply. Reminder delivery is inexact and may be delayed or suppressed by Android power management, notification permission, or force-stop. External app launches, flashlight hardware, and calls depend on the device. ZERO confirms a target number before direct-call permission; if permission or calling is unavailable, it opens the dialer for review.")
             }
         }
@@ -1441,6 +1603,29 @@ private fun ZeroApp(
                 title = { Text("Online AI is responding") },
                 text = { Text("The request is in progress. You can cancel it. Microphone audio is never sent.") },
                 confirmButton = { TextButton(onClick = { onlineRequestJob?.cancel() }) { Text("Cancel request") } },
+            )
+        }
+        if (accessibilityDisclosureVisible) {
+            AccessibilityDisclosureDialog(
+                onAccept = {
+                    accessibilityDisclosureVisible = false
+                    runCatching { pendingAccessibilitySettingsAction?.invoke() }
+                        .onFailure { notice = it.message ?: "Android Accessibility Settings could not be opened." }
+                    pendingAccessibilitySettingsAction = null
+                },
+                onDismiss = {
+                    accessibilityDisclosureVisible = false
+                    pendingAccessibilitySettingsAction = null
+                },
+            )
+        }
+        if (showCommandGuide) {
+            CommandGuideBottomSheet(
+                onDismiss = { showCommandGuide = false },
+                onTryNow = { command ->
+                    showCommandGuide = false
+                    runCommand(command)
+                },
             )
         }
     }
@@ -1752,6 +1937,8 @@ private fun SettingsScreen(
     var volumeShortcut by remember { mutableStateOf(HardwareActivationSettings.volumePairEnabled(context)) }
     var doubleShake by remember { mutableStateOf(HardwareActivationSettings.doubleShakeEnabled(context)) }
     var systemActionError by remember { mutableStateOf<String?>(null) }
+    var accessibilityDisclosureVisible by remember { mutableStateOf(false) }
+    var pendingAccessibilityAction by remember { mutableStateOf<String?>(null) }
     val accessibilityPreferences = remember {
         context.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
     }
@@ -1961,18 +2148,22 @@ private fun SettingsScreen(
         SettingSwitch("Volume Up + Volume Down shortcut", "Optional accessibility key-event shortcut. Turn it on here, then enable ZERO in Android Accessibility settings. Ordinary volume presses are not consumed; the Volume Up + Volume Down accessibility shortcut remains system-controlled.", volumeShortcut, { enabled ->
             volumeShortcut = enabled
             HardwareActivationSettings.setVolumePairEnabled(context, enabled)
-            if (enabled) context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (enabled) {
+                pendingAccessibilityAction = "volume"
+                accessibilityDisclosureVisible = true
+            }
         })
         SettingSwitch(
             "Assistant edge panel",
             "Show a small status panel after a wake phrase over other apps. Enable ZERO in Android Accessibility settings. The lock screen only shows basic status; calls and sensitive actions need unlock and review.",
             assistantEdgePanelEnabled,
             { enabled ->
-                assistantEdgePanelEnabled = enabled
-                accessibilityPreferences.edit().putBoolean("assistant_edge_panel", enabled).apply()
                 if (enabled) {
-                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    pendingAccessibilityAction = "edge"
+                    accessibilityDisclosureVisible = true
                 } else {
+                    assistantEdgePanelEnabled = false
+                    accessibilityPreferences.edit().putBoolean("assistant_edge_panel", false).apply()
                     WakeWordSettings.dismissAssistantPanel(context)
                 }
             },
@@ -2003,6 +2194,39 @@ private fun SettingsScreen(
         TextButton(onClick = { onNavigate(Page.SpeechModels) }) { Text("Voice Library and storage") }
         Text("About ZERO-Assist · version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium)
     }
+    if (accessibilityDisclosureVisible) {
+        AccessibilityDisclosureDialog(
+            onAccept = {
+                accessibilityDisclosureVisible = false
+                when (pendingAccessibilityAction) {
+                    "volume" -> runCatching {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure { systemActionError = it.message ?: "Android Accessibility Settings could not be opened." }
+                    "edge" -> {
+                        assistantEdgePanelEnabled = true
+                        accessibilityPreferences.edit().putBoolean("assistant_edge_panel", true).apply()
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { systemActionError = it.message ?: "Android Accessibility Settings could not be opened." }
+                    }
+                }
+                pendingAccessibilityAction = null
+            },
+            onDismiss = {
+                accessibilityDisclosureVisible = false
+                if (pendingAccessibilityAction == "volume") {
+                    volumeShortcut = false
+                    HardwareActivationSettings.setVolumePairEnabled(context, false)
+                }
+                if (pendingAccessibilityAction == "edge") {
+                    assistantEdgePanelEnabled = false
+                    accessibilityPreferences.edit().putBoolean("assistant_edge_panel", false).apply()
+                }
+                pendingAccessibilityAction = null
+            },
+        )
+    }
+
     if (phraseEditorVisible) {
         AlertDialog(
             onDismissRequest = { phraseEditorVisible = false },
@@ -2175,6 +2399,7 @@ private fun executeShortcut(
     onOutput: (String) -> Unit,
     onNavigate: (Page) -> Unit,
     onComplete: () -> Unit,
+    onRequestAccessibility: () -> Unit,
 ) {
     if (!shortcut.enabled) return
     fun runAction(index: Int) {
@@ -2186,7 +2411,16 @@ private fun executeShortcut(
         val next = { runAction(index + 1) }
         when (action.type) {
             ShortcutActionType.OpenApp -> dispatchCommand("open ${action.value}", next)
-            ShortcutActionType.OpenSettings -> { onOutput(openSettingsTarget(context, action.value)); next() }
+            ShortcutActionType.OpenSettings -> {
+                if (action.value == "accessibility") {
+                    onOutput("Review the accessibility disclosure before opening Android Settings.")
+                    onRequestAccessibility()
+                    next()
+                } else {
+                    onOutput(openSettingsTarget(context, action.value))
+                    next()
+                }
+            }
             ShortcutActionType.ShowTodayTasks -> { onOutput("Showing today's planner."); onNavigate(Page.Planner); next() }
             ShortcutActionType.ShowBatteryStatus -> dispatchCommand("battery status", next)
             ShortcutActionType.TurnFlashlightOn -> dispatchCommand("torch on", next)

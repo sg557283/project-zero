@@ -40,6 +40,7 @@ internal fun TriggerTestScreen(modifier: Modifier = Modifier) {
     var testMode by remember { mutableStateOf(AssistantActionSettings.testModeEnabled(context)) }
     var latestTrigger by remember { mutableStateOf("No trigger detected yet.") }
     var message by remember { mutableStateOf<String?>(null) }
+    var accessibilityDisclosureVisible by remember { mutableStateOf(false) }
 
     val receiver = remember {
         object : BroadcastReceiver() {
@@ -94,10 +95,7 @@ internal fun TriggerTestScreen(modifier: Modifier = Modifier) {
                 Text("Accelerometer: ${if (status.accelerometerAvailable) "Available" else "Unavailable"}", maxLines = 1, softWrap = false)
                 Text("Gyroscope: ${if (status.gyroscopeAvailable) "Available" else "Unavailable (optional)"}", maxLines = 1, softWrap = false)
                 Text(status.backTapNote, style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
-                Button(onClick = {
-                    runCatching { TriggerHealthChecker.openAccessibilitySettings(context) }
-                        .onFailure { message = it.message ?: "Accessibility settings could not be opened." }
-                }) { Text("Open Accessibility settings") }
+                Button(onClick = { accessibilityDisclosureVisible = true }) { Text("Open Accessibility settings") }
                 Button(onClick = { status = TriggerHealthChecker.check(context) }) { Text("Refresh checks") }
             }
         }
@@ -129,6 +127,16 @@ internal fun TriggerTestScreen(modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             softWrap = false,
+        )
+    }
+    if (accessibilityDisclosureVisible) {
+        AccessibilityDisclosureDialog(
+            onAccept = {
+                accessibilityDisclosureVisible = false
+                runCatching { TriggerHealthChecker.openAccessibilitySettings(context) }
+                    .onFailure { message = it.message ?: "Accessibility settings could not be opened." }
+            },
+            onDismiss = { accessibilityDisclosureVisible = false },
         )
     }
 }

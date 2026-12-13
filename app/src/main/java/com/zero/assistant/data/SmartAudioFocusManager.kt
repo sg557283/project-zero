@@ -26,7 +26,12 @@ class SmartAudioFocusManager(
     private var externalRecording = false
     private var ownAudioSessionId = 0
     private var focusRequest: AudioFocusRequest? = null
+    private var commandFocusHeld = false
     private var closed = false
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS) commandFocusHeld = false
+    }
 
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
@@ -73,6 +78,8 @@ class SmartAudioFocusManager(
     }
 
     fun requestCommandFocus(): Boolean {
+        if (closed) return false
+        if (commandFocusHeld) return true
         val manager = audioManager ?: return false
         val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -82,7 +89,7 @@ class SmartAudioFocusManager(
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
-                .setOnAudioFocusChangeListener({})
+                .setOnAudioFocusChangeListener(focusChangeListener)
                 .build()
             focusRequest = request
             manager.requestAudioFocus(request)
@@ -91,7 +98,8 @@ class SmartAudioFocusManager(
             manager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         }
 
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        commandFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return commandFocusHeld
     }
 
     fun setOwnAudioSessionId(sessionId: Int) {
@@ -99,6 +107,8 @@ class SmartAudioFocusManager(
     }
 
     fun releaseCommandFocus() {
+        if (!commandFocusHeld) return
+        commandFocusHeld = false
         val manager = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focusRequest?.let(manager::abandonAudioFocusRequest)

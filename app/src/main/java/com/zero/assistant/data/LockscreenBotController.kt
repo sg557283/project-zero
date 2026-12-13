@@ -1,0 +1,68 @@
+package com.zero.assistant.data
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.app.Activity
+import android.app.KeyguardManager.KeyguardDismissCallback
+import android.os.Build
+import com.zero.assistant.core.AssistantIntent
+
+class LockscreenBotController(context: Context) {
+    private val appContext = context.applicationContext
+    private val queue = PendingUnlockActionQueue(appContext)
+    private val keyguardManager = appContext.getSystemService(KeyguardManager::class.java)
+
+    fun isLocked(): Boolean = keyguardManager?.isKeyguardLocked == true
+
+    fun safelyExecute(intent: AssistantIntent, allowUnlockedAction: () -> Unit) {
+        if (!isLocked()) {
+            allowUnlockedAction()
+            return
+        }
+
+        when (intent) {
+            is AssistantIntent.ToggleFlashlight,
+            is AssistantIntent.AdjustBrightness,
+            is AssistantIntent.ToggleConnectivity,
+            is AssistantIntent.EnableBatterySaver,
+            is AssistantIntent.OpenCamera,
+            is AssistantIntent.SetReminder,
+            is AssistantIntent.CloudQuery -> allowUnlockedAction()
+
+            is AssistantIntent.OpenUpiScanner,
+            is AssistantIntent.OpenVault,
+            is AssistantIntent.CallContact,
+            is AssistantIntent.SendWhatsAppMessage,
+            is AssistantIntent.OpenApp -> queueAfterUnlock(intent)
+        }
+    }
+
+    fun requestCompanionUnlock(activity: Activity, action: Intent, onUnlocked: () -> Unit) {
+        if (!isLocked()) {
+            onUnlocked()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            keyguardManager?.requestDismissKeyguard(activity, object : KeyguardDismissCallback() {
+                override fun onDismissSucceeded() = onUnlocked()
+                override fun onDismissCancelled() = Unit
+                override fun onDismissError() = Unit
+            })
+        } else {
+            appContext.startActivity(action.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        }
+    }
+
+    private fun queueAfterUnlock(intent: AssistantIntent) {
+        val queued = when (intent) {
+            is AssistantIntent.SendWhatsAppMessage -> PendingUnlockAction.WhatsApp(intent.recipientName, intent.messageBody)
+            is AssistantIntent.CallContact -> PendingUnlockAction.Call(intent.name)
+            AssistantIntent.OpenUpiScanner -> PendingUnlockAction.UpiScanner
+            is AssistantIntent.OpenVault -> PendingUnlockAction.Vault
+            else -> return
+        }
+        queue.enqueue(queued)
+    }
+
+}

@@ -40,6 +40,13 @@ open class ZeroAccessibilityService : AccessibilityService() {
                 handleOnScreenAction(receivedIntent.getStringExtra(WakeWordSettings.EXTRA_ON_SCREEN_ACTION).orEmpty())
                 return
             }
+            if (receivedIntent.getBooleanExtra(WakeWordSettings.EXTRA_PANEL_SIGNAL_ONLY, false)) {
+                edgePanel.updateSignal(
+                    transcription = receivedIntent.getStringExtra(WakeWordSettings.EXTRA_PANEL_TRANSCRIPTION),
+                    amplitude = receivedIntent.getFloatExtra(WakeWordSettings.EXTRA_PANEL_AMPLITUDE, 0f),
+                )
+                return
+            }
             val enabled = getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
                 .getBoolean("assistant_edge_panel", false)
             val preview = receivedIntent.getBooleanExtra(WakeWordSettings.EXTRA_PANEL_PREVIEW, false)
@@ -51,6 +58,8 @@ open class ZeroAccessibilityService : AccessibilityService() {
                     receivedIntent.getLongExtra(WakeWordSettings.EXTRA_PANEL_DISMISS_AFTER_MS, 0L),
                     preview = preview,
                     pendingText = receivedIntent.getStringExtra(WakeWordSettings.EXTRA_PANEL_PENDING_TEXT),
+                    transcription = receivedIntent.getStringExtra(WakeWordSettings.EXTRA_PANEL_TRANSCRIPTION),
+                    amplitude = receivedIntent.getFloatExtra(WakeWordSettings.EXTRA_PANEL_AMPLITUDE, 0f),
                     faceMode = receivedIntent.getStringExtra(WakeWordSettings.EXTRA_PANEL_FACE_MODE)
                         ?.let { runCatching { BotFaceMode.valueOf(it) }.getOrNull() }
                         ?: BotFaceMode.Listening,
@@ -185,6 +194,21 @@ open class ZeroAccessibilityService : AccessibilityService() {
             }
             OnScreenAction.Back -> if (performGlobalAction(GLOBAL_ACTION_BACK)) "Went back." else "Back action was unavailable."
             OnScreenAction.Home -> if (performGlobalAction(GLOBAL_ACTION_HOME)) "Went to Home." else "Home action was unavailable."
+            OnScreenAction.TakeScreenshot -> globalActionForApi28(
+                GLOBAL_ACTION_TAKE_SCREENSHOT,
+                "Screenshot captured.",
+                "Screenshot action is not available on this Android version.",
+            )
+            OnScreenAction.LockScreen -> globalActionForApi28(
+                GLOBAL_ACTION_LOCK_SCREEN,
+                "Screen locked.",
+                "Screen lock action is not available on this Android version.",
+            )
+            OnScreenAction.ShowNotifications -> globalActionForApi28(
+                GLOBAL_ACTION_NOTIFICATIONS,
+                "Notifications opened.",
+                "Notification controls are not available on this Android version.",
+            )
             OnScreenAction.PlayPause -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Toggled music.")
             OnScreenAction.NextTrack -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "Skipped to the next track.")
             OnScreenAction.PreviousTrack -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Returned to the previous track.")
@@ -345,6 +369,10 @@ open class ZeroAccessibilityService : AccessibilityService() {
         return message
     }
 
+    private fun globalActionForApi28(action: Int, success: String, unavailable: String): String =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P && performGlobalAction(action)) success
+        else unavailable
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     override fun onInterrupt() {
         volumeUpPressed = false
@@ -354,7 +382,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         unregisterReceiver(assistantPanelReceiver)
-        edgePanel.dismiss()
+        edgePanel.destroy()
         screenReaderTts?.stop()
         screenReaderTts?.shutdown()
         screenReaderTts = null

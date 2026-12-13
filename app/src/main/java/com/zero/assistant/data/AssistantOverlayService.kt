@@ -3,17 +3,28 @@ package com.zero.assistant.data
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
+import android.util.Log
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +35,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,8 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -47,9 +61,24 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import androidx.core.content.ContextCompat
 import com.zero.assistant.BotFaceMode
 import com.zero.assistant.DotMatrixBotFace
 import com.zero.assistant.ui.OverlayBridgeShape
+import com.zero.assistant.BotBubbleOverlay
+import com.zero.assistant.data.BotBubblePositionStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.mutableStateOf
+import com.zero.assistant.DismissTargetOverlay
+import com.zero.assistant.data.OverlayVisibilityMode
+import com.zero.assistant.data.OverlayVisibilityPreferences
 
 internal class AssistantOverlayService(private val service: AccessibilityService) {
     private val windowManager = service.getSystemService(WindowManager::class.java)
@@ -58,7 +87,52 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     private var view: ComposeView? = null
     private var owner: OverlayLifecycleOwner? = null
     private var attached = false
+    private var attachedWindowType: Int? = null
+    private var presentation by mutableStateOf(OverlayPresentation())
     private val dismissRunnable = Runnable { dismiss() }
+    private val positionStore = BotBubblePositionStore(service)
+    private val visibilityPreferences = OverlayVisibilityPreferences(service)
+    @Volatile private var visibilityMode = OverlayVisibilityMode.ON_DEMAND
+    private val inactivitySleepRunnable = Runnable { presentation = presentation.copy(faceMode = BotFaceMode.Idle) }
+    private val bubbleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var bubbleX = dp(12)
+    private var bubbleY = dp(180)
+    private var dragging = false
+    private var dragNearDismiss = false
+    private var dismissTargetVisible by mutableStateOf(false)
+    private var imeInsetPx by mutableStateOf(0)
+    private var lastBubbleYBeforeIme = bubbleY
+
+    init {
+        bubbleScope.launch {
+            visibilityPreferences.mode.collectLatest { mode ->
+                visibilityMode = mode
+                if (mode == OverlayVisibilityMode.PERMANENT) {
+                    wakeBubble()
+                } else if (visibilityMode == OverlayVisibilityMode.ON_DEMAND && !dragging) {
+                    dismiss()
+                }
+            }
+        }
+        bubbleScope.launch {
+            val saved = positionStore.position.first()
+            bubbleX = (service.resources.displayMetrics.widthPixels * saved.xFraction).toInt()
+                .coerceIn(dp(12), service.resources.displayMetrics.widthPixels - dp(72))
+            bubbleY = (service.resources.displayMetrics.heightPixels * saved.yFraction).toInt()
+                .coerceIn(dp(12), service.resources.displayMetrics.heightPixels - dp(72))
+        }
+    }
+
+    private fun wakeBubble() {
+        presentation = presentation.copy(faceMode = BotFaceMode.Listening)
+        handler.removeCallbacks(inactivitySleepRunnable)
+        handler.postDelayed(inactivitySleepRunnable, 15_000L)
+        if (!attached) {
+            val composeView = view ?: createView().also { view = it }
+            if (attach(composeView)) attached = true
+        }
+    }
 
     fun show(
         message: String,
@@ -66,42 +140,68 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         preview: Boolean = false,
         pendingText: String? = null,
         faceMode: BotFaceMode = BotFaceMode.Listening,
+        transcription: String? = null,
+        amplitude: Float = 0f,
     ) {
+        presentation = OverlayPresentation(
+            message = message,
+            dismissAfterMillis = dismissAfterMillis,
+            preview = preview,
+            pendingText = pendingText,
+            faceMode = faceMode,
+            transcription = transcription,
+            amplitude = amplitude.coerceIn(0f, 1f),
+        )
         val composeView = view ?: createView().also { view = it }
-        composeView.setContent {
-            OverlayPanel(
-                message = message,
-                faceMode = faceMode,
-                style = OverlayPreferencesRepository.style(service),
-                locked = isDeviceLocked(),
-                reduceMotion = service.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
-                    .getBoolean("reduced_motion", false),
-                preview = preview,
-                pendingText = pendingText,
-                onAction = ::onPanelAction,
-                onDismiss = ::dismiss,
-            )
-        }
         if (!attached) {
-            windowManager.addView(composeView, layoutParams())
+            if (!attach(composeView)) return
             attached = true
         } else {
-            windowManager.updateViewLayout(composeView, layoutParams())
+            val updatedParams = layoutParams(attachedWindowType).also { bubbleParams = it }
+            val updateFailure = runCatching { windowManager.updateViewLayout(composeView, updatedParams) }.exceptionOrNull()
+            if (updateFailure != null) {
+                Log.e(TAG, "Could not update the assistant overlay window.", updateFailure)
+                dismiss()
+                return
+            }
         }
-        handler.removeCallbacks(dismissRunnable)
-        if (dismissAfterMillis > 0L) handler.postDelayed(dismissRunnable, dismissAfterMillis)
+        if (visibilityMode == OverlayVisibilityMode.ON_DEMAND) {
+            handler.removeCallbacks(dismissRunnable)
+            if (dismissAfterMillis > 0L) handler.postDelayed(dismissRunnable, dismissAfterMillis)
+            else handler.postDelayed(dismissRunnable, 3_000L)
+        } else {
+            wakeBubble()
+        }
     }
 
     fun dismiss() {
         handler.removeCallbacks(dismissRunnable)
+        handler.removeCallbacks(inactivitySleepRunnable)
         val current = view
         if (attached && current != null) {
-            windowManager.removeView(current)
+            runCatching { windowManager.removeView(current) }
+                .onFailure { Log.e(TAG, "Could not remove the assistant overlay window.", it) }
             attached = false
+            attachedWindowType = null
         }
         owner?.destroy()
         owner = null
         view = null
+        bubbleParams = null
+    }
+
+    fun destroy() {
+        handler.removeCallbacksAndMessages(null)
+        bubbleScope.cancel()
+        dismiss()
+    }
+
+    fun updateSignal(transcription: String?, amplitude: Float) {
+        if (!attached) return
+        presentation = presentation.copy(
+            transcription = transcription ?: presentation.transcription,
+            amplitude = amplitude.coerceIn(0f, 1f),
+        )
     }
 
     private fun createView(): ComposeView {
@@ -111,24 +211,170 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
+            setContent {
+                val currentImeBottom = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+                LaunchedEffect(currentImeBottom) {
+                    imeInsetPx = currentImeBottom
+                    if (imeInsetPx > dp(100) && lastBubbleYBeforeIme == bubbleY) {
+                        lastBubbleYBeforeIme = bubbleY
+                        bubbleY = (bubbleY - imeInsetPx).coerceAtLeast(dp(12))
+                    } else if (imeInsetPx <= dp(100) && lastBubbleYBeforeIme != bubbleY) {
+                        bubbleY = lastBubbleYBeforeIme
+                        lastBubbleYBeforeIme = bubbleY
+                    }
+                    bubbleParams?.let { params ->
+                        params.y = bubbleY
+                        runCatching { windowManager.updateViewLayout(this@apply, params) }
+                    }
+                }
+                val current = presentation
+                val caption = when {
+                    !current.transcription.isNullOrBlank() -> current.transcription
+                    current.faceMode == BotFaceMode.Speaking -> current.message
+                    else -> null
+                }
+                val bubbleState = when (current.faceMode) {
+                    BotFaceMode.Listening -> com.zero.assistant.BotOverlayState.LISTENING
+                    BotFaceMode.Thinking -> com.zero.assistant.BotOverlayState.THINKING
+                    BotFaceMode.Speaking -> com.zero.assistant.BotOverlayState.SPEAKING
+                    BotFaceMode.Success -> com.zero.assistant.BotOverlayState.OFFLINE_ACTION_SUCCESS
+                    BotFaceMode.ActingOnScreen -> com.zero.assistant.BotOverlayState.THINKING
+                    BotFaceMode.Idle -> com.zero.assistant.BotOverlayState.IDLE
+                }
+                androidx.compose.foundation.layout.Box(
+                    Modifier.pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = {
+                                dragging = true
+                                dismissTargetVisible = true
+                            },
+                            onDrag = { _, dragAmount ->
+                                bubbleParams?.let { params ->
+                                    bubbleX = (bubbleX + dragAmount.x).toInt().coerceIn(dp(12), service.resources.displayMetrics.widthPixels - dp(72))
+                                    bubbleY = (bubbleY + dragAmount.y).toInt().coerceIn(dp(12), service.resources.displayMetrics.heightPixels - dp(72))
+                                    params.x = bubbleX
+                                    params.y = bubbleY
+                                    val screenHeight = service.resources.displayMetrics.heightPixels
+                                    val targetY = screenHeight - dp(80)
+                                    val targetX = service.resources.displayMetrics.widthPixels / 2f
+                                    val bubbleCenterX = bubbleX + dp(30)
+                                    val bubbleCenterY = bubbleY + dp(30)
+                                    val distance = kotlin.math.sqrt(
+                                        (bubbleCenterX - targetX) * (bubbleCenterX - targetX) +
+                                            (bubbleCenterY - targetY) * (bubbleCenterY - targetY)
+                                    )
+                                    val wasNearDismiss = dragNearDismiss
+                                    dragNearDismiss = distance <= dp(48)
+                                    if (dragNearDismiss && !wasNearDismiss) {
+                                        view?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                                    }
+                                    runCatching { windowManager.updateViewLayout(this@apply, params) }
+                                }
+                            },
+                            onDragEnd = {
+                                dragging = false
+                                dismissTargetVisible = false
+                                if (dragNearDismiss) {
+                                    dragNearDismiss = false
+                                    dismiss()
+                                } else snapBubbleToEdge()
+                            },
+                            onDragCancel = {
+                                dragging = false
+                                dismissTargetVisible = false
+                                dragNearDismiss = false
+                                snapBubbleToEdge()
+                            },
+                        )
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box {
+                        DismissTargetOverlay(dismissTargetVisible, dragNearDismiss)
+                    }
+                    BotBubbleOverlay(
+                        state = bubbleState,
+                        amplitude = current.amplitude,
+                        caption = caption,
+                        reduceMotion = service.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
+                            .getBoolean("reduced_motion", false),
+                        onSingleTap = {
+                            if (bubbleState == com.zero.assistant.BotOverlayState.SPEAKING) {
+                                onFaceTap()
+                            } else {
+                                WakeWordSettings.setEnabled(service, true)
+                                ContextCompat.startForegroundService(
+                                    service,
+                                    android.content.Intent(service, com.zero.assistant.data.WakeWordService::class.java)
+                                        .setAction(WakeWordSettings.ACTION_ACTIVATE),
+                                )
+                            }
+                        },
+                        onDoubleTap = ::dismiss,
+                        onLongPressAction = { action ->
+                            when (action) {
+                                com.zero.assistant.RadialBubbleAction.UPI_SCANNER -> {
+                                    com.zero.assistant.data.IntentActionExecutor(service).execute(
+                                        com.zero.assistant.core.AssistantIntent.OpenUpiScanner,
+                                    )
+                                }
+                                com.zero.assistant.RadialBubbleAction.FLASHLIGHT -> {
+                                    com.zero.assistant.data.IntentActionExecutor(service).execute(
+                                        com.zero.assistant.core.AssistantIntent.ToggleFlashlight(turnOn = true),
+                                    )
+                                }
+                                com.zero.assistant.RadialBubbleAction.SLEEP_SETTINGS -> {
+                                    dismiss()
+                                }
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 
-    private fun layoutParams(): WindowManager.LayoutParams {
-        val style = OverlayPreferencesRepository.style(service)
-        val rightEdge = style == OverlayDesignStyle.RightEdge
-        val screenWidthDp = service.resources.displayMetrics.widthPixels / service.resources.displayMetrics.density
-        val width = dp(minOf(if (rightEdge) 250 else 360, (screenWidthDp - 12f).toInt()))
+    private fun attach(composeView: ComposeView): Boolean {
+        val parameters = layoutParams().also { bubbleParams = it }
+        val firstAttempt = runCatching { windowManager.addView(composeView, parameters) }
+        if (firstAttempt.isSuccess) {
+            attachedWindowType = parameters.type
+            return true
+        }
+        Log.w(TAG, "Could not attach the assistant overlay using window type ${parameters.type}.", firstAttempt.exceptionOrNull())
+        if (parameters.type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
+            parameters.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            val fallbackAttempt = runCatching { windowManager.addView(composeView, parameters) }
+            if (fallbackAttempt.isSuccess) {
+                attachedWindowType = parameters.type
+                return true
+            }
+            Log.e(TAG, "Could not attach the assistant accessibility overlay.", fallbackAttempt.exceptionOrNull())
+        }
+        owner?.destroy()
+        owner = null
+        view = null
+        return false
+    }
+
+    private fun layoutParams(windowType: Int? = null): WindowManager.LayoutParams {
+        val overlayType = windowType ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(service)) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        val lockscreenFlags = if (isDeviceLocked())
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED else 0
         return WindowManager.LayoutParams(
-            width,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or lockscreenFlags,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = if (rightEdge) Gravity.END or Gravity.CENTER_VERTICAL else Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = if (rightEdge) 0 else dp(28)
+            gravity = Gravity.TOP or Gravity.START
+            x = bubbleX
+            y = bubbleY
         }
     }
 
@@ -141,12 +387,76 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             "tap-help" -> show("Say “tap [button]” to choose a visible control.", 6_000L, faceMode = BotFaceMode.ActingOnScreen)
             "type-help" -> show("Say “type [text]” to enter text into the focused field.", 6_000L, faceMode = BotFaceMode.ActingOnScreen)
             "confirm-type", "cancel-type" -> WakeWordSettings.requestOnScreenAction(service, action)
+            "barge-in" -> WakeWordSettings.requestBargeIn(service)
         }
     }
 
+    private fun onFaceTap() {
+        WakeWordSettings.requestBargeIn(service)
+    }
+
+    private fun snapBubbleToEdge() {
+        val params = bubbleParams ?: bubbleParamsForCurrentView() ?: return
+        val screenWidth = service.resources.displayMetrics.widthPixels
+        val bubbleSize = dp(60)
+        val margin = dp(12)
+        val targetX = if (bubbleX + bubbleSize / 2f < screenWidth / 2f) margin else screenWidth - bubbleSize - margin
+        val screenHeight = service.resources.displayMetrics.heightPixels
+        if (bubbleY + bubbleSize > screenHeight - dp(24)) {
+            dismiss()
+            return
+        }
+        bubbleScope.launch {
+            val anim = Animatable(bubbleX.toFloat())
+            anim.animateTo(targetX.toFloat(), tween(durationMillis = 220)) {
+                bubbleX = value.toInt()
+                bubbleParams?.let { current ->
+                    current.x = bubbleX
+                    current.y = bubbleY
+                    runCatching { windowManager.updateViewLayout(view, current) }
+                }
+            }
+            bubbleScope.launch {
+                positionStore.save(
+                    bubbleX.toFloat() / screenWidth.toFloat(),
+                    bubbleY.toFloat() / screenHeight.toFloat(),
+                )
+            }
+        }
+    }
+
+    private fun bubbleParamsForCurrentView(): WindowManager.LayoutParams? {
+        bubbleParams = bubbleParams ?: view?.let { composeView ->
+            val params = layoutParams(attachedWindowType)
+            params.x = bubbleX
+            params.y = bubbleY
+            bubbleParams = params
+            params
+        }
+        return bubbleParams
+    }
+
     private fun dp(value: Int): Int = (value * service.resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val TAG = "ZERO-Overlay"
+    }
 }
 
+private data class OverlayPresentation(
+    val message: String = "ZERO is listening.",
+    val dismissAfterMillis: Long = 0L,
+    val preview: Boolean = false,
+    val pendingText: String? = null,
+    val faceMode: BotFaceMode = BotFaceMode.Listening,
+    val transcription: String? = null,
+    val amplitude: Float = 0f,
+)
+
+/* OverlayPanel removed: coin-sized bot bubble is the only overlay UI. */
+private fun deprecatedOverlayPanelMarker() {}
+
+/*
 @Composable
 private fun OverlayPanel(
     message: String,
@@ -156,16 +466,29 @@ private fun OverlayPanel(
     reduceMotion: Boolean,
     preview: Boolean,
     pendingText: String?,
+    transcription: String?,
+    amplitude: Float,
     onAction: (String) -> Unit,
+    onFaceTap: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val rightEdge = style == OverlayDesignStyle.RightEdge
     Box(
         Modifier.fillMaxSize(),
-        contentAlignment = if (rightEdge) Alignment.CenterEnd else Alignment.TopCenter,
+        contentAlignment = if (rightEdge) Alignment.CenterEnd else Alignment.BottomCenter,
     ) {
+        AnimatedVisibility(
+            visible = true,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+        ) {
         Surface(
-            modifier = Modifier.fillMaxSize().padding(start = 25.dp),
+            modifier = Modifier.fillMaxSize().padding(start = 25.dp).pointerInput(onDismiss) {
+                var downDistance = 0f
+                detectVerticalDragGestures(
+                    onVerticalDrag = { _, dragAmount -> downDistance += dragAmount },
+                    onDragEnd = { if (downDistance > 64f) onDismiss() },
+                )
+            },
             shape = OverlayBridgeShape(),
             color = Color(0xF2090A0F),
             shadowElevation = 14.dp,
@@ -180,6 +503,24 @@ private fun OverlayPanel(
                 Modifier.fillMaxSize().padding(start = 34.dp, end = 8.dp, top = 7.dp, bottom = 5.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
+                if (!locked) {
+                    val overlayState = when (faceMode) {
+                        BotFaceMode.Listening -> com.zero.assistant.BotOverlayState.LISTENING
+                        BotFaceMode.Thinking -> com.zero.assistant.BotOverlayState.THINKING
+                        BotFaceMode.Speaking -> com.zero.assistant.BotOverlayState.SPEAKING
+                        BotFaceMode.Success -> com.zero.assistant.BotOverlayState.OFFLINE_ACTION_SUCCESS
+                        BotFaceMode.ActingOnScreen -> com.zero.assistant.BotOverlayState.THINKING
+                        BotFaceMode.Idle -> com.zero.assistant.BotOverlayState.IDLE
+                    }
+                    DotMatrixBotFace(
+                        state = overlayState,
+                        reduceMotion = reduceMotion,
+                        amplitude = amplitude,
+                        active = true,
+                        onFaceTap = if (overlayState == com.zero.assistant.BotOverlayState.SPEAKING) onFaceTap else null,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).size(width = 96.dp, height = 58.dp),
+                    )
+                }
                 if (locked) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -233,7 +574,7 @@ private fun OverlayPanel(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        if (!locked) OverlayWaveform(reduceMotion)
+                        if (!locked) OverlayWaveform(amplitude, reduceMotion)
                         if (!locked) {
                             TextButton(onClick = { onAction("pause music") }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                                 Text("▶/Ⅱ", maxLines = 1, softWrap = false, fontSize = 11.sp)
@@ -249,22 +590,28 @@ private fun OverlayPanel(
                             Text("×", maxLines = 1, softWrap = false, fontSize = 19.sp)
                         }
                     }
+                    if (!transcription.isNullOrBlank()) {
+                        Text(
+                            transcription,
+                            color = Color(0xFFB8C2D8),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 11.sp,
+                        )
+                    }
                     if (preview) {
                         Text("Preview overlay", color = Color(0xFF22D3EE), fontSize = 10.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
-        DotMatrixBotFace(
-            mode = faceMode,
-            reduceMotion = reduceMotion,
-            modifier = Modifier.align(Alignment.CenterStart),
-        )
+        }
     }
 }
 
 @Composable
-private fun OverlayWaveform(reduceMotion: Boolean) {
+private fun OverlayWaveform(amplitude: Float, reduceMotion: Boolean) {
     val transition = rememberInfiniteTransition(label = "overlay-waveform")
     val phase by transition.animateFloat(
         initialValue = if (reduceMotion) 0.5f else 0f,
@@ -276,7 +623,7 @@ private fun OverlayWaveform(reduceMotion: Boolean) {
         val barWidth = size.width / 7f
         for (index in 0 until 5) {
             val wave = if (reduceMotion) 0.5f else (phase + index * 0.21f) % 1f
-            val barHeight = size.height * (0.25f + wave * 0.7f)
+            val barHeight = size.height * (0.12f + amplitude.coerceIn(0f, 1f) * (0.38f + wave * 0.5f))
             val x = index * barWidth * 1.5f + barWidth / 2f
             drawLine(
                 color = if (index % 2 == 0) Color(0xFF22D3EE) else Color(0xFFF43F9E),
@@ -288,6 +635,8 @@ private fun OverlayWaveform(reduceMotion: Boolean) {
         }
     }
 }
+
+*/
 
 private class OverlayLifecycleOwner :
     LifecycleOwner,

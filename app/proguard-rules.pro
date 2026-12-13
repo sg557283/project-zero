@@ -1,0 +1,14 @@
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class org.vosk.** { *; }
+
+-keepattributes Signature,RuntimeVisibleAnnotations,AnnotationDefault
+-keep class com.zero.assistant.core.SpeechModelCatalog { *; }
+-keep class com.zero.assistant.core.SpeechModelSpec { *; }
+-keep class com.zero.assistant.core.BatteryAlertSettings { *; }
+-keep class com.zero.assistant.core.BatteryAlertState { *; }
+-keep class com.zero.assistant.core.LocalNote { *; }
+-keep class com.zero.assistant.core.ShortcutAction { *; }
+-keep class com.zero.assistant.core.UserShortcut { *; }
+-keep class com.zero.assistant.core.PlannerReminder { *; }
+-keep class com.zero.assistant.data.VaultFile { *; }
+-keep class com.zero.assistant.data.VaultFolder { *; }

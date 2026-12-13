@@ -24,6 +24,9 @@ class OnScreenActionParserTest {
         assertEquals(OnScreenAction.PlayPause, OnScreenActionParser.parse("pause music"))
         assertEquals(OnScreenAction.NextTrack, OnScreenActionParser.parse("next track"))
         assertEquals(OnScreenAction.PreviousTrack, OnScreenActionParser.parse("previous song"))
+        assertEquals(OnScreenAction.TakeScreenshot, OnScreenActionParser.parse("screenshot lo"))
+        assertEquals(OnScreenAction.LockScreen, OnScreenActionParser.parse("screen lock karo"))
+        assertEquals(OnScreenAction.ShowNotifications, OnScreenActionParser.parse("show notifications"))
     }
 
     @Test

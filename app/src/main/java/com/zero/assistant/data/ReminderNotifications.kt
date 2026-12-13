@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.AlarmManager
+import android.app.AlarmManager.RTC_WAKEUP
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -31,8 +34,18 @@ class ReminderScheduler(context: Context, private val repository: ReminderReposi
 
     fun schedule(reminder: PlannerReminder, nowMillis: Long = System.currentTimeMillis()) {
         val uniqueName = uniqueName(reminder.id)
-        workManager.cancelUniqueWork(uniqueName)
         val triggerAt = ReminderSchedule.nextTriggerEpochMillis(reminder, nowMillis, ZoneId.systemDefault()) ?: return
+        val alarmManager = appContext.getSystemService(AlarmManager::class.java)
+        val alarmPendingIntent = alarmPendingIntent(reminder.id)
+        alarmManager?.cancel(alarmPendingIntent)
+        workManager.cancelUniqueWork(uniqueName)
+        val canUseExactAlarm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager?.canScheduleExactAlarms() == true
+        if (canUseExactAlarm && alarmManager != null) {
+            val exactScheduled = runCatching {
+                alarmManager.setExactAndAllowWhileIdle(RTC_WAKEUP, triggerAt, alarmPendingIntent)
+            }.isSuccess
+            if (exactScheduled) return
+        }
         val delay = (triggerAt - nowMillis).coerceAtLeast(0)
         val request = OneTimeWorkRequestBuilder<ReminderNotificationWorker>()
             .setInputData(workDataOf(ReminderNotificationWorker.REMINDER_ID_KEY to reminder.id))
@@ -48,9 +61,27 @@ class ReminderScheduler(context: Context, private val repository: ReminderReposi
 
     fun cancel(reminderId: String) {
         workManager.cancelUniqueWork(uniqueName(reminderId))
+        appContext.getSystemService(AlarmManager::class.java)?.cancel(alarmPendingIntent(reminderId))
     }
 
+    private fun alarmPendingIntent(reminderId: String): PendingIntent = PendingIntent.getBroadcast(
+        appContext,
+        reminderId.hashCode(),
+        Intent(appContext, ReminderAlarmReceiver::class.java).putExtra(ReminderNotificationWorker.REMINDER_ID_KEY, reminderId),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
     private fun uniqueName(id: String) = "zero-reminder-$id"
+}
+
+class ReminderAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val reminderId = intent.getStringExtra(ReminderNotificationWorker.REMINDER_ID_KEY) ?: return
+        val request = OneTimeWorkRequestBuilder<ReminderNotificationWorker>()
+            .setInputData(workDataOf(ReminderNotificationWorker.REMINDER_ID_KEY to reminderId))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("zero-reminder-alarm-$reminderId", ExistingWorkPolicy.REPLACE, request)
+    }
 }
 
 class ReminderNotificationWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {

@@ -19,6 +19,13 @@ class WakeWordBootReceiver : BroadcastReceiver() {
         if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
         if (!WakeWordSettings.enabled(context)) return
         WakeWordSettings.setActive(context, false)
+        val microphoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val notificationsGranted = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT < 34 && microphoneGranted && notificationsGranted) {
+            val serviceIntent = Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START)
+            if (runCatching { ContextCompat.startForegroundService(context, serviceIntent) }.isSuccess) return
+        }
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
 
         val manager = context.getSystemService(NotificationManager::class.java) ?: return

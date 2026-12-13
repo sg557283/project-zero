@@ -1,0 +1,225 @@
+package com.zero.assistant.core
+
+import java.time.Clock
+import java.time.Duration
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.Locale
+
+sealed interface AssistantIntent {
+    data class ToggleFlashlight(val turnOn: Boolean) : AssistantIntent
+    data class AdjustBrightness(val levelPercent: Int, val relativeDeltaPercent: Int = 0) : AssistantIntent
+    data class ToggleConnectivity(val type: ConnectivityType, val enable: Boolean) : AssistantIntent
+    data object EnableBatterySaver : AssistantIntent
+    data object OpenUpiScanner : AssistantIntent
+    data object OpenCamera : AssistantIntent
+    data class SetReminder(val task: String, val timeMillis: Long?) : AssistantIntent
+    data class CallContact(val name: String) : AssistantIntent
+    data class OpenApp(val name: String) : AssistantIntent
+    data class SendWhatsAppMessage(val recipientName: String, val messageBody: String, val sendImmediately: Boolean = true) : AssistantIntent
+    data class OpenVault(val locked: Boolean = true) : AssistantIntent
+    data class CloudQuery(val rawPrompt: String) : AssistantIntent
+}
+
+enum class ConnectivityType {
+    WIFI,
+    MOBILE_DATA,
+    HOTSPOT,
+    BLUETOOTH,
+}
+
+class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
+    fun parse(rawText: String): AssistantIntent {
+        val text = normalize(rawText)
+        val trimmedText = rawText.trim()
+        val callMatch = callContactPattern.matchEntire(trimmedText)
+        val hinglishCallMatch = hinglishCallPattern.matchEntire(trimmedText)
+        val appMatch = appPattern.matchEntire(trimmedText)
+        parseWhatsAppMessage(rawText)?.let { return it }
+
+        return when {
+            text.containsAny("upi", "scan", "scanner", "qr", "pay") ->
+                AssistantIntent.OpenUpiScanner
+
+            text.containsAny("brightness", "screen brightness", "display brightness", "roshni", "चमक", "ब्राइटनेस") ->
+                parseBrightness(rawText) ?: AssistantIntent.CloudQuery(rawText)
+
+            text.containsAny("flash", "flashlight", "flash light", "torch", "light", "टॉर्च", "फ्लैशलाइट") -> {
+                val turnOn = !text.containsAny("off", "band", "close", "disable", "बंद", "बुझाओ")
+                AssistantIntent.ToggleFlashlight(turnOn)
+            }
+
+            text.containsAny("camera", "photo", "selfie", "कैमरा") ->
+                AssistantIntent.OpenCamera
+
+            callMatch != null ->
+                AssistantIntent.CallContact(callMatch.groupValues[1].trim())
+
+            hinglishCallMatch != null ->
+                AssistantIntent.CallContact(hinglishCallMatch.groupValues[1].trim())
+
+            text.containsAny("wifi", "wi fi", "wireless", "वाईफाई", "वाई फाई") ->
+                AssistantIntent.ToggleConnectivity(ConnectivityType.WIFI, connectivityEnabled(text))
+
+            text.containsAny("hotspot", "tethering", "हॉटस्पॉट") ->
+                AssistantIntent.ToggleConnectivity(ConnectivityType.HOTSPOT, connectivityEnabled(text))
+
+            text.containsAny("mobile data", "cellular data", "cell data", "internet data", "मोबाइल डेटा") ->
+                AssistantIntent.ToggleConnectivity(ConnectivityType.MOBILE_DATA, connectivityEnabled(text))
+
+            text.containsAny("bluetooth", "blue tooth", "ब्लूटूथ", "ब्लू टूथ") ->
+                AssistantIntent.ToggleConnectivity(ConnectivityType.BLUETOOTH, connectivityEnabled(text))
+
+            text.containsAny("battery saver", "power saver", "बैटरी सेवर", "बैटरी सेविंग") -> {
+                if (text.containsAny("off", "disable", "turn off", "बंद")) {
+                    AssistantIntent.CloudQuery(rawText)
+                } else {
+                    AssistantIntent.EnableBatterySaver
+                }
+            }
+
+            text.containsAny("remind", "reminder", "yaad", "याद दिलाना") -> {
+                val task = reminderTask(rawText)
+                if (task.isBlank()) {
+                    AssistantIntent.CloudQuery(rawText)
+                } else {
+                    AssistantIntent.SetReminder(task, extractTime(rawText))
+                }
+            }
+
+            text.containsAny("vault", "वाल्ट") ->
+                AssistantIntent.OpenVault(locked = !text.containsAny("unlock", "unlocked", "खोलो"))
+
+            appMatch != null ->
+                AssistantIntent.OpenApp(appMatch.groupValues[1].trim())
+
+            else -> AssistantIntent.CloudQuery(rawText)
+        }
+    }
+
+    private fun parseWhatsAppMessage(rawText: String): AssistantIntent.SendWhatsAppMessage? {
+        val text = rawText.trim()
+        val patterns = listOf(
+            Regex("^\\s*WhatsApp\\s+(.{1,80}?)\\s+(?:saying|tell|send|message)\\s+(.{1,1000})\\s*$", RegexOption.IGNORE_CASE),
+            Regex("^\\s*(.{1,80}?)\\s+ko\\s+WhatsApp\\s+par\\s+(?:message|msg)\\s+bhejo\\s+(?:ki\\s+)?(.{1,1000})\\s*$", RegexOption.IGNORE_CASE),
+            Regex("^\\s*Type\\s+(?:a\\s+)?(?:message\\s+)?(.{1,1000}?)\\s+(?:and\\s+)?send\\s+(?:it\\s+)?(?:to\\s+)?(.{1,80}?)\\s+on\\s+WhatsApp\\s*$", RegexOption.IGNORE_CASE),
+        )
+        patterns.forEachIndexed { index, pattern ->
+            val match = pattern.matchEntire(text) ?: return@forEachIndexed
+            val recipient = if (index == 2) match.groupValues[2].trim() else match.groupValues[1].trim()
+            val message = if (index == 2) match.groupValues[1].trim() else match.groupValues[2].trim()
+            if (recipient.isNotBlank() && message.isNotBlank()) {
+                return AssistantIntent.SendWhatsAppMessage(recipient, message, sendImmediately = true)
+            }
+        }
+        return null
+    }
+
+    private fun parseBrightness(rawText: String): AssistantIntent.AdjustBrightness? {
+        val normalized = normalize(rawText)
+        val increase = normalized.containsAny("increase", "raise", "up", "badhao", "badhाओ", "बढ़ाओ", "ज्यादा")
+        val decrease = normalized.containsAny("decrease", "lower", "down", "kam karo", "कम करो", "घटाओ")
+        if (increase || decrease) {
+            val amount = Regex("\\b(\\d{1,2})\\s*(?:%|percent)?\\b").find(normalized)
+                ?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 100) ?: DEFAULT_BRIGHTNESS_STEP
+            return AssistantIntent.AdjustBrightness(0, if (increase) amount else -amount)
+        }
+        val brightnessTerms = "(?:brightness|screen brightness|display brightness|roshni|चमक|ब्राइटनेस)"
+        val afterTerm = Regex(
+            "$brightnessTerms\\s*(?:to|at|by|of)?\\s*(\\d{1,3})\\s*(?:%|percent|percentage)?",
+            RegexOption.IGNORE_CASE,
+        ).find(normalized)
+        val beforeTerm = Regex(
+            "(\\d{1,3})\\s*(?:%|percent|percentage)\\s*$brightnessTerms",
+            RegexOption.IGNORE_CASE,
+        ).find(normalized)
+        val level = (afterTerm?.groupValues?.get(1) ?: beforeTerm?.groupValues?.get(1))
+            ?.toIntOrNull()
+            ?.takeIf { it in 0..100 }
+            ?: return null
+        return AssistantIntent.AdjustBrightness(level)
+    }
+
+    private fun connectivityEnabled(text: String): Boolean =
+        !text.containsAny("off", "band", "close", "disable", "bujhao", "बंद", "बुझाओ")
+
+    private fun reminderTask(rawText: String): String {
+        var task = rawText.trim()
+        task = relativeTimePattern.replace(task, " ")
+        task = clockTimePattern.replace(task, " ")
+        task = task.replace(
+            Regex("^\\s*(?:remind me(?: to)?|set a reminder(?: to)?|reminder(?: to)?)\\s*", RegexOption.IGNORE_CASE),
+            "",
+        )
+        task = task.replace(
+            Regex("\\s*(?:yaad dilana|remind me|याद दिलाना)\\s*$", RegexOption.IGNORE_CASE),
+            "",
+        )
+        return task.trim().trim(',', '.', ':', ' ')
+    }
+
+    private fun extractTime(rawText: String): Long? {
+        val text = normalize(rawText)
+        relativeTimePattern.find(text)?.let { match ->
+            val amount = match.groupValues[1].toLongOrNull() ?: return null
+            val unit = match.groupValues[2].lowercase(Locale.ROOT)
+            val duration = when {
+                unit.startsWith("second") -> Duration.ofSeconds(amount)
+                unit.startsWith("min") -> Duration.ofMinutes(amount)
+                unit.startsWith("hour") || unit.startsWith("hr") -> Duration.ofHours(amount)
+                else -> Duration.ofDays(amount)
+            }
+            if (duration.isZero || duration > MAX_REMINDER_DELAY) return null
+            return clock.instant().plus(duration).toEpochMilli()
+        }
+
+        clockTimePattern.find(text)?.let { match ->
+            val hour = match.groupValues[1].toIntOrNull() ?: return null
+            val minute = match.groupValues[2].ifBlank { "0" }.toIntOrNull() ?: return null
+            val meridiem = match.groupValues[3].lowercase(Locale.ROOT)
+            val hour24 = when {
+                minute !in 0..59 -> return null
+                meridiem.isNotEmpty() && hour !in 1..12 -> return null
+                meridiem == "am" && hour == 12 -> 0
+                meridiem == "pm" && hour < 12 -> hour + 12
+                meridiem.isNotEmpty() -> hour
+                hour in 0..23 -> hour
+                else -> return null
+            }
+            val now = LocalDateTime.ofInstant(clock.instant(), clock.zone)
+            var trigger = now.toLocalDate().atTime(LocalTime.of(hour24, minute))
+            if (!trigger.isAfter(now)) trigger = trigger.plusDays(1)
+            return trigger.atZone(clock.zone).toInstant().toEpochMilli()
+        }
+        return null
+    }
+
+    private fun normalize(text: String): String =
+        text.lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}%]+"), " ")
+            .trim()
+            .replace(Regex("\\s+"), " ")
+
+    private fun String.containsAny(vararg phrases: String): Boolean =
+        phrases.any { phrase ->
+            Regex("(?<![\\p{L}\\p{N}])${Regex.escape(phrase)}(?![\\p{L}\\p{N}])")
+                .containsMatchIn(this)
+        }
+
+    private companion object {
+        const val DEFAULT_BRIGHTNESS_STEP = 10
+        val callContactPattern = Regex("(?:call|phone|dial|कॉल)\\s+([\\p{L}\\p{M}][\\p{L}\\p{M}\\s.'-]{0,78})", RegexOption.IGNORE_CASE)
+        val hinglishCallPattern = Regex("([\\p{L}\\p{M}][\\p{L}\\p{M}\\s.'-]{0,78}?)\\s+ko\\s+call\\s+(?:lagao|karo)", RegexOption.IGNORE_CASE)
+        val appPattern = Regex("(?:open|launch|start|kholo|खोलो)\\s+(?!.*\\b(?:and|then)\\b)([\\p{L}\\p{M}\\p{N}][\\p{L}\\p{M}\\p{N} .'-]{0,48})", RegexOption.IGNORE_CASE)
+        val relativeTimePattern = Regex(
+            "\\b(?:in|after)\\s+(\\d{1,6})\\s+(seconds?|minutes?|mins?|hours?|hrs?|days?)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        val clockTimePattern = Regex(
+            "\\b(?:at|by)\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        val MAX_REMINDER_DELAY: Duration = Duration.ofDays(365)
+    }
+}
