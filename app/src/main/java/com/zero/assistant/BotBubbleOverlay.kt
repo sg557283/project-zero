@@ -60,11 +60,11 @@ internal fun BotBubbleOverlay(
     )
 
     val stateColors = when (state) {
-        BotOverlayState.LISTENING -> listOf(Color(0xFF00E5FF), Color(0xFF23B9FF))
-        BotOverlayState.THINKING, BotOverlayState.SURPRISED -> listOf(Color(0xFFFFB300), Color(0xFFB388FF))
-        BotOverlayState.OFFLINE_ACTION_SUCCESS -> listOf(Color(0xFF00E676), Color(0xFF00E5FF))
-        BotOverlayState.SPEAKING -> listOf(Color(0xFF00E676), Color(0xFF4DE8A7))
-        BotOverlayState.IDLE -> listOf(Color(0xFF22D3EE), Color(0xFF4DE8A7))
+        BotOverlayState.LISTENING -> listOf(Color(0xFF00E5D4), Color(0xFF00E5D4))
+        BotOverlayState.THINKING, BotOverlayState.SURPRISED -> listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))
+        BotOverlayState.OFFLINE_ACTION_SUCCESS -> listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))
+        BotOverlayState.SPEAKING -> listOf(Color(0xFFFFFFFF), Color(0xFF00E5D4))
+        BotOverlayState.IDLE -> listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))
     }
 
     val radialExpanded = remember { mutableStateOf(false) }
@@ -75,7 +75,7 @@ internal fun BotBubbleOverlay(
         Box(
             Modifier
                 .size(60.dp)
-                .shadow(12.dp, CircleShape)
+                .shadow(16.dp, CircleShape, spotColor = stateColors.first().copy(alpha = 0.35f))
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { onSingleTap() },
@@ -90,9 +90,9 @@ internal fun BotBubbleOverlay(
                         },
                     )
                 }
-                .background(Color(0xFF0D0F14), CircleShape)
+                .background(Color(0xFF080A0F), CircleShape)
                 .border(
-                    BorderStroke(1.5.dp, Brush.sweepGradient(stateColors)),
+                    BorderStroke(2.dp, Brush.sweepGradient(stateColors)),
                     CircleShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -129,9 +129,9 @@ internal fun BotBubbleOverlay(
                     .padding(top = 6.dp)
                     .widthIn(max = 180.dp)
                     .heightIn(min = 28.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xF20D0F14),
-                border = BorderStroke(1.dp, Color(0xFF26303A)),
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xF2080A0F),
+                border = BorderStroke(1.dp, Color(0xFF00E5D4).copy(alpha = 0.3f)),
                 shadowElevation = 8.dp,
             ) {
                 Text(
@@ -171,8 +171,8 @@ private fun RadialActionButton(
         modifier
             .offset(x.dp, y.dp)
             .size(if (action == RadialBubbleAction.SCAN_SCREEN) 54.dp else 36.dp)
-            .background(Color(0xF20D0F14), CircleShape)
-            .border(BorderStroke(1.dp, Color(0xFF00E5FF)), CircleShape)
+            .background(Color(0xF2080A0F), CircleShape)
+            .border(BorderStroke(1.dp, Color(0xFF00E5D4).copy(alpha = 0.55f)), CircleShape)
             .pointerInput(action) {
                 detectTapGestures(onTap = { hoverAction.value = action })
             },

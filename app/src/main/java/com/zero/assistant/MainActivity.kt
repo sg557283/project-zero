@@ -97,11 +97,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1552,14 +1554,16 @@ private fun HomeScreen(
     onNavigate: (Page) -> Unit,
 ) {
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val latestAssistantResponse = lines.lastOrNull { it.fromZero }?.text
     val emotionCue = remember(latestAssistantResponse) { inferOrbEmotionCue(latestAssistantResponse) }
     val suggestions = remember {
         listOf(
-            HomeSuggestion("Open YouTube", "open youtube"),
-            HomeSuggestion("Planner", "planner"),
-            HomeSuggestion("Notes", "notes"),
-            HomeSuggestion("Battery", "battery status"),
+            HomeSuggestion("UPI Scanner", "open scanner"),
+            HomeSuggestion("Torch", "toggle torch"),
+            HomeSuggestion("Screen Summary", "summarize screen"),
+            HomeSuggestion("Driving Mode", "driving mode"),
+            HomeSuggestion("Memory Vault", "open vault"),
         )
     }
     Box(modifier.fillMaxSize()) {
@@ -1567,68 +1571,62 @@ private fun HomeScreen(
             Modifier.fillMaxSize().padding(horizontal = 18.dp).padding(bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    1.dp,
-                    if (MaterialTheme.colorScheme.background == Color.White) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        Color(0xFF23283A)
-                    },
-                ),
+            Row(
+                Modifier.fillMaxWidth().padding(top = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                Text(
+                    "ZERO",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                 ) {
                     Text(
-                        if (batteryStatus.percent in 0..100) "${batteryStatus.percent}%" else "--%",
-                        maxLines = 1,
-                        softWrap = false,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text("  •  ", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
-                    Text(
-                        "On-device speech",
-                        maxLines = 1,
-                        softWrap = false,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Text("  •  ", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
-                    Text(
-                        "Wake: ${if (wakeWordEnabled) "On" else "Off"}",
-                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(role = Role.Button, onClick = onToggleWakeWord),
-                        maxLines = 1,
-                        softWrap = false,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (wakeWordServiceActive && MaterialTheme.colorScheme.background != Color.White) {
-                            Color(0xFF56D9E7)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        if (wakeWordServiceActive) "HYBRID AI" else "OFFLINE READY",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { onNavigate(Page.Settings) }) {
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurface)
+                }
             }
-            Text(
-                "Welcome to ZERO · Made by ❤️ @Shree",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                softWrap = false,
-            )
-            AssistantOrb(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+            Box(
+                Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
+                                Color.Transparent,
+                            ),
+                        ),
+                        RoundedCornerShape(24.dp),
+                    )
+                    .clickable(role = Role.Button) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (isListening) onStopListening else onMic()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                AssistantOrb(
+                modifier = Modifier.fillMaxWidth().fillMaxSize(),
                 activity = orbActivity,
                 audioAmplitude = 0f,
                 reduceMotion = reducedMotion,
                 size = 1.dp,
                 emotionCue = emotionCue,
-            )
+                )
+            }
             val activityMessage = when (orbActivity) {
                 OrbActivity.Idle -> "ZERO READY · OFFLINE COMMANDS AVAILABLE"
                 OrbActivity.Listening -> "LISTENING · MICROPHONE IN USE"
@@ -1647,14 +1645,33 @@ private fun HomeScreen(
             }
             HomeSuggestionRail(suggestions = suggestions, onSuggestion = onSuggestion)
             lines.lastOrNull()?.let { lastLine ->
-                Text(
-                    if (lastLine.fromZero) lastLine.text else "You: ${lastLine.text}",
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
-                    softWrap = false,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                    shadowElevation = 4.dp,
+                ) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (lastLine.fromZero) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                if (lastLine.fromZero) "⚡ Local Intent" else "You",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (lastLine.fromZero) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            lastLine.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
             }
             when (val state = recognitionState) {
                 is OfflineRecognitionState.LoadingModel -> Text("Loading local speech model…", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
@@ -31,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -357,6 +361,7 @@ internal fun CapsuleSettingsScreen(
                 "OPEN",
                 highlight = false,
                 borderColor = Color(0xFFEF4444),
+                icon = "!",
                 onClick = { onNavigate(Page.Emergency) },
             )
             SettingsFeatureCard(
@@ -364,6 +369,7 @@ internal fun CapsuleSettingsScreen(
                 summary = "Android offline recognizer when installed · Android 12+",
                 badge = "INFO",
                 highlight = true,
+                icon = "◎",
                 onClick = { onNavigate(Page.SpeechModels) },
             )
             SettingsPanel {
@@ -375,12 +381,14 @@ internal fun CapsuleSettingsScreen(
                 "Voice & Audio",
                 "${if (speechOutput) "Speak responses on" else "Speak responses off"} · ${speechOutputStatusMessage(speechOutputStatus)}",
                 "OPEN",
+                icon = "♪",
                 onClick = { onSection(SettingsSection.VoiceAudio) },
             )
             SettingsFeatureCard(
                 "Wake Word & Phrases",
                 "Built-in phrases and up to three custom phrases",
                 if (wakeWordEnabled) "ON" else "OFF",
+                icon = "◉",
                 onClick = { onSection(SettingsSection.WakePhrases) },
                 badgeColor = if (wakeWordEnabled && MaterialTheme.colorScheme.background != Color.White) {
                     Color(0xFF56D9E7)
@@ -392,24 +400,28 @@ internal fun CapsuleSettingsScreen(
                 "Tools & Security Vault",
                 "Vault, planner, notes, scanner, shortcuts and utilities",
                 "OPEN",
+                icon = "◆",
                 onClick = { onSection(SettingsSection.ToolsVault) },
             )
             SettingsFeatureCard(
                 "Hardware & Edge Panel",
                 "Accessibility shortcut, edge status and shake controls",
                 "OPEN",
+                icon = "↯",
                 onClick = { onSection(SettingsSection.HardwareEdge) },
             )
             SettingsFeatureCard(
                 "Customize Floating Bot Bubbles",
                 "System-wide dotted bot, volume-key toggle and radial actions",
                 "OPEN",
+                icon = "◌",
                 onClick = { onSection(SettingsSection.FloatingBot) },
             )
             SettingsFeatureCard(
                 "Online AI & System",
                 "Optional BYOK endpoint, diagnostics, privacy and help",
                 if (aiConfiguration.enabled) "ON" else "OPEN",
+                icon = "✦",
                 onClick = { onSection(SettingsSection.OnlineSystem) },
             )
             SettingsPanel {
@@ -1074,12 +1086,12 @@ private fun isZeroAccessibilityServiceEnabled(context: Context): Boolean {
 private fun SettingsPanel(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
             if (MaterialTheme.colorScheme.background == Color.White) {
-                MaterialTheme.colorScheme.onSurface
+                MaterialTheme.colorScheme.outline
             } else {
                 Color(0xFF23283A)
             },
@@ -1098,13 +1110,14 @@ private fun SettingsFeatureCard(
     highlight: Boolean = false,
     borderColor: Color = Color.Unspecified,
     badgeColor: Color = MaterialTheme.colorScheme.primary,
+    icon: String = "•",
     modifier: Modifier = Modifier,
     trailingAction: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val isLight = MaterialTheme.colorScheme.background == Color.White
     val effectiveBorderColor = when {
-        isLight -> MaterialTheme.colorScheme.onSurface
+        isLight -> MaterialTheme.colorScheme.outline
         borderColor != Color.Unspecified -> borderColor
         highlight -> Color(0xFF26D7E8)
         else -> Color(0xFF23283A)
@@ -1113,7 +1126,7 @@ private fun SettingsFeatureCard(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, effectiveBorderColor),
     ) {
@@ -1121,6 +1134,16 @@ private fun SettingsFeatureCard(
             Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Surface(
+                modifier = Modifier.size(36.dp),
+                shape = CircleShape,
+                color = if (highlight) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(icon, color = if (highlight) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2)
@@ -1149,7 +1172,17 @@ private fun SettingsToggle(
                 Text(title, fontWeight = FontWeight.Bold)
                 Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
-            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            )
         }
     }
 }
