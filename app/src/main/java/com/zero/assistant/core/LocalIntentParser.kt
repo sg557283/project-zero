@@ -123,6 +123,10 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
             "iska", "iski", "isko", "yeh", "ye",
         )
         return when {
+            normalizedText.containsAny("translate screen", "screen translate", "translate this") ->
+                AssistantIntent.TranslateScreen(
+                    if (normalizedText.containsAny("hindi", "हिंदी")) "Hindi" else "English",
+                )
             callNumberOnScreenPattern.containsMatchIn(normalizedText) ->
                 AssistantIntent.CallNumberOnScreen
 

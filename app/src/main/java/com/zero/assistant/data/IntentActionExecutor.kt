@@ -13,6 +13,8 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
+import com.zero.assistant.FloatingBotOverlayService
+import com.zero.assistant.BotFaceMode
 import com.zero.assistant.core.AssistantIntent
 import com.zero.assistant.core.ConnectivityType
 import com.zero.assistant.core.LocalNote
@@ -53,6 +55,7 @@ class IntentActionExecutor(context: Context) {
         AssistantIntent.PayUpiOnScreen -> payUpiOnScreen()
         AssistantIntent.SaveScreenNote -> saveScreenNote()
         is AssistantIntent.SummarizeScreen -> askAboutScreen(intent)
+        is AssistantIntent.TranslateScreen -> askAboutScreen(intent)
         is AssistantIntent.DraftScreenReply -> askAboutScreen(intent)
         is AssistantIntent.ScreenContextQuery -> askAboutScreen(intent)
         is AssistantIntent.CloudQuery -> IntentActionResult.NeedsUserAction("This request needs an online answer.")
@@ -166,6 +169,7 @@ class IntentActionExecutor(context: Context) {
         return withScreenSnapshot { snapshot ->
             val task = when (intent) {
                 is AssistantIntent.SummarizeScreen -> ScreenAiTask.SUMMARIZE
+                is AssistantIntent.TranslateScreen -> ScreenAiTask.TRANSLATE
                 is AssistantIntent.DraftScreenReply -> ScreenAiTask.DRAFT_REPLY
                 is AssistantIntent.ScreenContextQuery -> ScreenAiTask.QUESTION
                 else -> error("Unsupported screen AI intent.")
@@ -175,6 +179,8 @@ class IntentActionExecutor(context: Context) {
                     val language = if (intent.targetLanguage == "auto") "the user's language" else intent.targetLanguage
                     "Summarize the visible screen in $language."
                 }
+                is AssistantIntent.TranslateScreen ->
+                    "Translate the visible screen text into ${intent.targetLanguage}. Keep names and numbers accurate."
                 is AssistantIntent.DraftScreenReply ->
                     "Draft a concise, natural reply to the visible conversation. User instruction: ${intent.toneOrInstruction}"
                 is AssistantIntent.ScreenContextQuery -> "Answer this question about the visible screen: ${intent.userQuestion}"
@@ -211,11 +217,18 @@ class IntentActionExecutor(context: Context) {
         return true
     }
 
-    private inline fun withScreenSnapshot(
+    private fun withScreenSnapshot(
         action: (ScreenSnapshot) -> IntentActionResult,
     ): IntentActionResult {
         val snapshot = try {
             ScreenContextReader().capture()
+        } catch (failure: AppLockPendingException) {
+            PendingScreenActionQueue.enqueue(failure.targetPackage) {
+                runCatching { withScreenSnapshot(action) }
+            }
+            FloatingBotOverlayService.updateExpression(appContext, BotFaceMode.Thinking.name)
+            NotificationVoiceAnnouncer(appContext).speak("Please unlock the app first so I can read it.")
+            return IntentActionResult.NeedsUserAction("Please unlock the app first so I can read it.")
         } catch (failure: IllegalStateException) {
             return IntentActionResult.NeedsUserAction(failure.message ?: "The active screen could not be read.")
         }

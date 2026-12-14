@@ -126,6 +126,9 @@ internal fun OnboardingScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("ZERO setup", style = MaterialTheme.typography.titleLarge)
+        Text("ZERO-Assist", style = MaterialTheme.typography.headlineMedium)
+        Text("Version 17.07.2007", style = MaterialTheme.typography.labelLarge)
+        Text("Made By Love ❤️ @Shree", style = MaterialTheme.typography.labelMedium)
         LinearProgressIndicator(
             progress = { (step + 1) / SETUP_STEP_COUNT.toFloat() },
             modifier = Modifier.fillMaxWidth(),

@@ -1210,8 +1210,8 @@ private fun ZeroApp(
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                             startListening({ spoken ->
                                 if (isSpeechError(spoken)) notice = spoken else {
-                                    input = spoken
                                     notice = null
+                                    runCommand(spoken)
                                 }
                             }, { isListening = it })
                         } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -1662,14 +1662,33 @@ private fun HomeScreen(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                AssistantOrb(
-                modifier = Modifier.fillMaxWidth().fillMaxSize(),
-                activity = orbActivity,
-                audioAmplitude = 0f,
-                reduceMotion = reducedMotion,
-                size = 1.dp,
-                emotionCue = emotionCue,
-                )
+                Box(Modifier.size(260.dp), contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier.align(Alignment.TopCenter).padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("✨", fontSize = 18.sp)
+                        Text("⚡", fontSize = 18.sp)
+                        Text("💜", fontSize = 18.sp)
+                    }
+                    DotMatrixBotFace(
+                        mode = if (wakeWordError != null || notice != null) {
+                            BotFaceMode.Sad
+                        } else {
+                            when (orbActivity) {
+                                OrbActivity.Idle -> BotFaceMode.Idle
+                                OrbActivity.Listening -> BotFaceMode.Listening
+                                OrbActivity.Processing -> BotFaceMode.Thinking
+                                OrbActivity.Speaking -> BotFaceMode.Speaking
+                            }
+                        },
+                        reduceMotion = reducedMotion,
+                        modifier = Modifier.size(210.dp),
+                        amplitude = 0.72f,
+                        active = true,
+                        onFaceTap = if (isListening) onStopListening else onMic,
+                    )
+                }
             }
             val activityMessage = when (orbActivity) {
                 OrbActivity.Idle -> "ZERO READY · OFFLINE COMMANDS AVAILABLE"

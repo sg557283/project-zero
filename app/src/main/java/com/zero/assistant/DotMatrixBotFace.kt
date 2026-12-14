@@ -37,6 +37,7 @@ internal enum class BotFaceMode {
     Speaking,
     ActingOnScreen,
     Success,
+    Sad,
 }
 
 internal enum class BotOverlayState {
@@ -45,6 +46,7 @@ internal enum class BotOverlayState {
     SPEAKING,
     OFFLINE_ACTION_SUCCESS,
     SURPRISED,
+    SAD,
     IDLE,
 }
 
@@ -62,6 +64,7 @@ internal fun DotMatrixBotFace(
         BotFaceMode.Thinking -> BotOverlayState.THINKING
         BotFaceMode.Speaking -> BotOverlayState.SPEAKING
         BotFaceMode.Success -> BotOverlayState.OFFLINE_ACTION_SUCCESS
+        BotFaceMode.Sad -> BotOverlayState.SAD
         BotFaceMode.ActingOnScreen -> BotOverlayState.THINKING
         BotFaceMode.Idle -> BotOverlayState.IDLE
     }
@@ -91,7 +94,7 @@ internal fun DotMatrixBotFace(
         label = "face-motion",
     )
 
-    val tapModifier = if (onFaceTap != null && state == BotOverlayState.SPEAKING) {
+    val tapModifier = if (onFaceTap != null) {
         Modifier.clickable(onClick = onFaceTap)
     } else Modifier
 
@@ -202,6 +205,13 @@ internal fun DotMatrixBotFace(
                     setDot(6, 8)
                     setDot(6, 9)
                 }
+                BotOverlayState.SAD -> {
+                    setDot(3, 5)
+                    setDot(4, 6)
+                    setDot(9, 6)
+                    setDot(10, 5)
+                    for (column in 4..8) setDot(column, 9 + abs(column - 6) / 3)
+                }
                 BotOverlayState.IDLE -> {
                     eyeWide(true)
                     eyeWide(false)
@@ -224,6 +234,7 @@ internal fun DotMatrixBotFace(
                     val baseColor = when (state) {
                         BotOverlayState.OFFLINE_ACTION_SUCCESS -> if (accent) Color(0xFF00E5FF) else Color(0xFF00E676)
                         BotOverlayState.SPEAKING -> if (accent) Color(0xFF00E5FF) else Color(0xFF79F2C0)
+                        BotOverlayState.SAD -> if (accent) Color(0xFF8B5CF6) else Color(0xFF94A3B8)
                         else -> if (accent) Color(0xFFF43F9E) else Color(0xFF22D3EE)
                     }
                     val alpha = if (activeDot) 0.96f else 0.08f

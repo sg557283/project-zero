@@ -64,9 +64,9 @@ internal fun BotBubbleOverlay(
         BotOverlayState.THINKING, BotOverlayState.SURPRISED -> listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))
         BotOverlayState.OFFLINE_ACTION_SUCCESS -> listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))
         BotOverlayState.SPEAKING -> listOf(Color(0xFFFFFFFF), Color(0xFF00E5D4))
+        BotOverlayState.SAD -> listOf(Color(0xFF94A3B8), Color(0xFF8B5CF6))
         BotOverlayState.IDLE -> listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))
     }
-
     val radialExpanded = remember { mutableStateOf(false) }
     val hoverAction = remember { mutableStateOf<RadialBubbleAction?>(null) }
 
@@ -78,16 +78,10 @@ internal fun BotBubbleOverlay(
                 .shadow(16.dp, CircleShape, spotColor = stateColors.first().copy(alpha = 0.35f))
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { onSingleTap() },
+                        onTap = { radialExpanded.value = true },
                         onDoubleTap = { onDoubleTap() },
                         onLongPress = { radialExpanded.value = true },
-                        onPress = {
-                            val released = tryAwaitRelease()
-                            if (released && radialExpanded.value) {
-                                hoverAction.value?.let(onLongPressAction)
-                            }
-                            radialExpanded.value = false
-                        },
+                        onPress = { tryAwaitRelease() },
                     )
                 }
                 .background(Color(0xFF080A0F), CircleShape)
@@ -115,12 +109,14 @@ internal fun BotBubbleOverlay(
                 )
             }
         }
-
         if (radialExpanded.value) {
-            RadialActionButton("UPI", 0, 86f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
-            RadialActionButton("TORCH", 1, 86f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
-            RadialActionButton("SLEEP", 2, 86f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
-            RadialActionButton("SCAN SCREEN", 3, 92f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
+            QuickActionPill(
+                onAction = {
+                    radialExpanded.value = false
+                    onLongPressAction(it)
+                },
+                onClose = { radialExpanded.value = false },
+            )
         }
 
         if (!caption.isNullOrBlank()) {
@@ -148,34 +144,66 @@ internal fun BotBubbleOverlay(
     }
 }
 
-internal enum class RadialBubbleAction { UPI_SCANNER, FLASHLIGHT, SLEEP_SETTINGS, SCAN_SCREEN }
+internal enum class RadialBubbleAction {
+    READ_SCREEN,
+    TRANSLATE_SCREEN,
+    VOICE_LISTEN,
+    VIP_ALERTS,
+    CLOSE,
+}
 
 @Composable
-private fun RadialActionButton(
-    label: String,
-    index: Int,
-    radius: Float,
-    modifier: Modifier,
-    hoverAction: androidx.compose.runtime.MutableState<RadialBubbleAction?>,
+private fun QuickActionPill(
+    onAction: (RadialBubbleAction) -> Unit,
+    onClose: () -> Unit,
 ) {
-    val angle = (-150f + index * 60f) * (Math.PI.toFloat() / 180f)
-    val x = kotlin.math.cos(angle) * radius
-    val y = kotlin.math.sin(angle) * radius
-    val action = when (index) {
-        0 -> RadialBubbleAction.UPI_SCANNER
-        1 -> RadialBubbleAction.FLASHLIGHT
-        2 -> RadialBubbleAction.SLEEP_SETTINGS
-        else -> RadialBubbleAction.SCAN_SCREEN
+    Surface(
+        modifier = Modifier
+            .padding(top = 8.dp)
+            .widthIn(max = 310.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xF2080A0F),
+        border = BorderStroke(1.dp, Color(0xFF00E5D4).copy(alpha = 0.35f)),
+        shadowElevation = 10.dp,
+    ) {
+        Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "QUICK ACTIONS",
+                color = Color(0xFF94A3B8),
+                fontSize = 9.sp,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            androidx.compose.foundation.layout.Row(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "Read" to RadialBubbleAction.READ_SCREEN,
+                    "Translate" to RadialBubbleAction.TRANSLATE_SCREEN,
+                    "Listen" to RadialBubbleAction.VOICE_LISTEN,
+                    "VIP" to RadialBubbleAction.VIP_ALERTS,
+                ).forEach { (label, action) ->
+                    Surface(
+                        onClick = { onAction(action) },
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFF121621),
+                        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            label,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onClose,
+                    shape = CircleShape,
+                    color = Color(0xFF121621),
+                ) {
+                    Text("X", modifier = Modifier.padding(7.dp), color = Color.White, fontSize = 10.sp)
+                }
+            }
+        }
     }
-    Box(
-        modifier
-            .offset(x.dp, y.dp)
-            .size(if (action == RadialBubbleAction.SCAN_SCREEN) 54.dp else 36.dp)
-            .background(Color(0xF2080A0F), CircleShape)
-            .border(BorderStroke(1.dp, Color(0xFF00E5D4).copy(alpha = 0.55f)), CircleShape)
-            .pointerInput(action) {
-                detectTapGestures(onTap = { hoverAction.value = action })
-            },
-        contentAlignment = Alignment.Center,
-    ) { Text(label, fontSize = if (action == RadialBubbleAction.SCAN_SCREEN) 6.sp else 8.sp, maxLines = 1) }
 }

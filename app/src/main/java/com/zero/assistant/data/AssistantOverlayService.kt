@@ -239,6 +239,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                     BotFaceMode.Speaking -> com.zero.assistant.BotOverlayState.SPEAKING
                     BotFaceMode.Success -> com.zero.assistant.BotOverlayState.OFFLINE_ACTION_SUCCESS
                     BotFaceMode.ActingOnScreen -> com.zero.assistant.BotOverlayState.THINKING
+                    BotFaceMode.Sad -> com.zero.assistant.BotOverlayState.SAD
                     BotFaceMode.Idle -> com.zero.assistant.BotOverlayState.IDLE
                 }
                 androidx.compose.foundation.layout.Box(
@@ -312,20 +313,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                         onDoubleTap = ::dismiss,
                         onLongPressAction = { action ->
                             when (action) {
-                                com.zero.assistant.RadialBubbleAction.UPI_SCANNER -> {
-                                    com.zero.assistant.data.IntentActionExecutor(service).execute(
-                                        com.zero.assistant.core.AssistantIntent.OpenUpiScanner,
-                                    )
-                                }
-                                com.zero.assistant.RadialBubbleAction.FLASHLIGHT -> {
-                                    com.zero.assistant.data.IntentActionExecutor(service).execute(
-                                        com.zero.assistant.core.AssistantIntent.ToggleFlashlight(turnOn = true),
-                                    )
-                                }
-                                com.zero.assistant.RadialBubbleAction.SLEEP_SETTINGS -> {
-                                    dismiss()
-                                }
-                                com.zero.assistant.RadialBubbleAction.SCAN_SCREEN -> {
+                                com.zero.assistant.RadialBubbleAction.READ_SCREEN -> {
                                     when (val result = com.zero.assistant.data.IntentActionExecutor(service).execute(
                                         com.zero.assistant.core.AssistantIntent.SummarizeScreen(),
                                     )) {
@@ -340,6 +328,22 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                         is com.zero.assistant.data.IntentActionResult.ScreenRequestStarted -> Unit
                                     }
                                 }
+                                com.zero.assistant.RadialBubbleAction.TRANSLATE_SCREEN -> {
+                                    com.zero.assistant.data.IntentActionExecutor(service).execute(
+                                        com.zero.assistant.core.AssistantIntent.SummarizeScreen("English"),
+                                    )
+                                }
+                                com.zero.assistant.RadialBubbleAction.VOICE_LISTEN -> {
+                                    ContextCompat.startForegroundService(
+                                        service,
+                                        android.content.Intent(service, com.zero.assistant.data.WakeWordService::class.java)
+                                            .setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
+                                    )
+                                }
+                                com.zero.assistant.RadialBubbleAction.VIP_ALERTS -> {
+                                    WakeWordSettings.updateAssistantPanel(service, "Important VIP alerts are available in ZERO.")
+                                }
+                                com.zero.assistant.RadialBubbleAction.CLOSE -> dismiss()
                             }
                         },
                     )

@@ -26,10 +26,12 @@ internal class ScreenSnapshot(
         textBuffer?.fill('\u0000')
         textBuffer = null
     }
+
 }
 
 internal enum class ScreenAiTask {
     SUMMARIZE,
+    TRANSLATE,
     DRAFT_REPLY,
     QUESTION,
 }
@@ -62,6 +64,7 @@ internal class ScreenContextReader {
             service.captureActiveScreenSnapshot()
                 ?: throw IllegalStateException("There is no readable text on the active screen.")
         }
+
     }
 
     fun insertDraft(text: String, packageName: String, focusedFieldId: String?): String {
@@ -70,6 +73,7 @@ internal class ScreenContextReader {
         return onServiceThread(service) {
             service.insertDraftIntoActiveField(text, packageName, focusedFieldId)
         }
+
     }
 
     private fun <T> onServiceThread(service: ZeroAccessibilityService, action: () -> T): T {
@@ -102,4 +106,33 @@ internal class ScreenContextReader {
     private companion object {
         const val SERVICE_THREAD_TIMEOUT_MS = 2_000L
     }
+}
+
+internal class AppLockPendingException(val targetPackage: String) :
+    IllegalStateException("Please unlock the app first so I can read it.")
+
+internal object PendingScreenActionQueue {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pending: PendingAction? = null
+    private val timeout = Runnable {
+        pending = null
+    }
+
+    fun enqueue(targetPackage: String, action: () -> Unit) {
+        pending = PendingAction(targetPackage, action)
+        mainHandler.removeCallbacks(timeout)
+        mainHandler.postDelayed(timeout, 45_000L)
+    }
+
+    fun executeIfTarget(packageName: String) {
+        val action = pending?.takeIf { it.targetPackage == packageName } ?: return
+        pending = null
+        mainHandler.removeCallbacks(timeout)
+        action.callback()
+    }
+
+    private data class PendingAction(
+        val targetPackage: String,
+        val callback: () -> Unit,
+    )
 }

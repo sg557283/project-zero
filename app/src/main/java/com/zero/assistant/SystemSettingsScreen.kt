@@ -3,6 +3,9 @@ package com.zero.assistant
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.provider.ContactsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -63,8 +66,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zero.assistant.core.ShakeSensitivity
-import com.zero.assistant.core.AssistantAction
-import com.zero.assistant.core.AssistantTrigger
 import com.zero.assistant.core.SpeechLanguage
 import com.zero.assistant.core.SpeechOutputStatus
 import com.zero.assistant.core.WakePhrase
@@ -77,8 +78,6 @@ import com.zero.assistant.data.AiProviderSettings
 import com.zero.assistant.data.GeminiRouterRepository
 import com.zero.assistant.data.HardwareActivationSettings
 import com.zero.assistant.data.AssistantActionSettings
-import com.zero.assistant.data.OverlayDesignStyle
-import com.zero.assistant.data.OverlayPreferencesRepository
 import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.VipFilterConfig
 import com.zero.assistant.data.VipFilterRepository
@@ -94,6 +93,10 @@ internal enum class SettingsSection {
     HardwareEdge,
     FloatingBot,
     NotificationHub,
+    Appearance,
+    LockscreenIntegration,
+    DefaultApps,
+    Autostart,
     OnlineSystem,
 }
 
@@ -306,21 +309,34 @@ internal fun CapsuleSettingsScreen(
     onVaultVisible: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val settingsScope = rememberCoroutineScope()
     val vipRepository = remember { VipFilterRepository(context) }
     val vipConfig by vipRepository.config.collectAsState(initial = VipFilterConfig())
+    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val name = context.contentResolver.query(
+            uri,
+            arrayOf(ContactsContract.Contacts.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+        name?.takeIf(String::isNotBlank)?.let { selected ->
+            settingsScope.launch { vipRepository.addVipSender(selected) }
+        }
+    }
     var vipDraft by remember { mutableStateOf("") }
     var keywordDraft by remember { mutableStateOf("") }
-    val settingsScope = rememberCoroutineScope()
     var volumeShortcut by remember { mutableStateOf(HardwareActivationSettings.volumePairEnabled(context)) }
     var doubleShake by remember { mutableStateOf(HardwareActivationSettings.doubleShakeEnabled(context)) }
-    var backTapsEnabled by remember { mutableStateOf(AssistantActionSettings.backTapsEnabled(context)) }
     val accessibilityPreferences = remember {
         context.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
     }
     var assistantEdgePanelEnabled by remember {
         mutableStateOf(accessibilityPreferences.getBoolean("assistant_edge_panel", false))
     }
-    var overlayDesignStyle by remember { mutableStateOf(OverlayPreferencesRepository.style(context)) }
     var wakeSensitivity by remember { mutableStateOf(WakeWordSettings.sensitivity(context)) }
     var wakeEngine by remember { mutableStateOf(WakeWordSettings.engine(context)) }
     var shakeSensitivity by remember { mutableStateOf(HardwareActivationSettings.shakeSensitivity(context)) }
@@ -348,6 +364,9 @@ internal fun CapsuleSettingsScreen(
     floatingBotMode = floatingBotModeFlow.value
     var overlayPermissionGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var floatingBotVolumeEnabled by remember { mutableStateOf(FloatingBotSettings.volumeToggleEnabled(context)) }
+    var showBotOnLockscreen by remember { mutableStateOf(true) }
+    var directLockscreenActions by remember { mutableStateOf(true) }
+    var unlockQueueEnabled by remember { mutableStateOf(true) }
     var bubbleAddMenuExpanded by remember { mutableStateOf(false) }
     val bubbleActions = remember(context) {
         mutableStateListOf<BotBubbleAction>().apply { addAll(BotBubbleConfigManager.actions(context)) }
@@ -383,21 +402,16 @@ internal fun CapsuleSettingsScreen(
             SettingsPanel {
                 SettingsCategoryHeader("VOICE & WAKE ENGINE")
                 SettingsFeatureCard("Wake-Word Engine", "Sherpa-ONNX • Hey ZERO", "OPEN", icon = "◉", onClick = { onSection(SettingsSection.WakePhrases) })
-                SettingsFeatureCard("Custom Wake-Words", "keywords.txt & .onnx/.ppn", "OPEN", icon = "◎", onClick = { onSection(SettingsSection.WakePhrases) })
                 SettingsFeatureCard("Humanoid Voice", "Male / Female voice picker", "OPEN", icon = "♪", onClick = { onSection(SettingsSection.VoiceAudio) })
                 SettingsFeatureCard("Audio Sensitivity", "Balanced microphone response", "OPEN", icon = "≋", onClick = { onSection(SettingsSection.WakePhrases) })
             }
             SettingsPanel {
-                SettingsCategoryHeader("FLOATING BOT & GESTURES")
+                SettingsCategoryHeader("FLOATING BOT")
                 SettingsFeatureCard("Bot Bubble Display", "On-Demand • Permanent 60.dp Coin", "OPEN", icon = "◌", onClick = { onSection(SettingsSection.FloatingBot) })
-                SettingsFeatureCard("Lockscreen Interaction", "Assistant panel over the lockscreen", "OPEN", icon = "▣", onClick = { onSection(SettingsSection.HardwareEdge) })
-                SettingsFeatureCard("Back-Tap Gestures", "2x / 3x / 4x trigger actions", "OPEN", icon = "↯", onClick = { onSection(SettingsSection.HardwareEdge) })
-                SettingsFeatureCard("Shake & Volume", "Shake trigger • Volume shortcut", "OPEN", icon = "↕", onClick = { onSection(SettingsSection.HardwareEdge) })
             }
             SettingsPanel {
                 SettingsCategoryHeader("SMART ACTIONS & AI")
-                SettingsFeatureCard("Default Music App", "Spotify", "OPEN", icon = "♫", accentPurple = true, onClick = { onSection(SettingsSection.ToolsVault) })
-                SettingsFeatureCard("Custom Voice Routines", "Run my voice action", "OPEN", icon = "⚡", accentPurple = true, onClick = { onSection(SettingsSection.HardwareEdge) })
+                SettingsFeatureCard("Default Apps", "Music • Photos • Browser • Maps • Messages", "OPEN", icon = "♫", accentPurple = true, onClick = { onSection(SettingsSection.DefaultApps) })
                 SettingsFeatureCard("Personal Offline Memory", "Private local vault", "OPEN", icon = "◆", accentPurple = true, onClick = { onNavigate(Page.Vault) })
                 SettingsFeatureCard("Multi-Key Gemini Pool", if (aiConfiguration.enabled) "Enabled" else "Optional", "OPEN", icon = "✦", accentPurple = true, onClick = { onSection(SettingsSection.OnlineSystem) })
                 SettingsFeatureCard("Battery Alerts", "Proactive low & high notices", "OPEN", icon = "◒", accentPurple = true, onClick = { onNavigate(Page.BatteryAlerts) })
@@ -406,8 +420,9 @@ internal fun CapsuleSettingsScreen(
                 SettingsCategoryHeader("SYSTEM & DIAGNOSTICS")
                 SettingsFeatureCard("Battery & Autostart Guard", "OEM optimization guidance", "OPEN", icon = "⛨", onClick = { onSection(SettingsSection.HardwareEdge) })
                 SettingsFeatureCard("Accessibility Screen Vision", "On-screen context actions", "OPEN", icon = "◉", onClick = { onSection(SettingsSection.HardwareEdge) })
-                SettingsFeatureCard("Latency Profiler", "Local response diagnostics", "OPEN", icon = "⌁", onClick = { onNavigate(Page.Diagnostics) })
-                SettingsFeatureCard("Appearance", "Dark • Light • System", "OPEN", icon = "◐", onClick = { onSection(SettingsSection.OnlineSystem) })
+                SettingsFeatureCard("Appearance", "Dark • Light • System", "OPEN", icon = "◐", onClick = { onSection(SettingsSection.Appearance) })
+                SettingsFeatureCard("Lockscreen Integration", "Bot • direct actions • unlock queue", "OPEN", icon = "▣", onClick = { onSection(SettingsSection.LockscreenIntegration) })
+                SettingsFeatureCard("App Autostart After Restart", "BOOT_COMPLETED • OEM autostart", "OPEN", icon = "↻", onClick = { onSection(SettingsSection.Autostart) })
                 SettingsFeatureCard("Emergency Quick Mode", "Review configured emergency actions", "OPEN", icon = "!", onClick = { onNavigate(Page.Emergency) })
                 SettingsFeatureCard(
                     "Notification Hub & VIP Filter",
@@ -431,6 +446,10 @@ internal fun CapsuleSettingsScreen(
                     SettingsSection.HardwareEdge -> "Hardware & Edge Panel"
                     SettingsSection.FloatingBot -> "Customize Floating Bot Bubbles"
                     SettingsSection.NotificationHub -> "Notification Hub & VIP Filter"
+                    SettingsSection.Appearance -> "Appearance"
+                    SettingsSection.LockscreenIntegration -> "Lockscreen Integration"
+                    SettingsSection.DefaultApps -> "Default Apps"
+                    SettingsSection.Autostart -> "App Autostart After Restart"
                     SettingsSection.OnlineSystem -> "Online AI & System"
                     SettingsSection.Hub -> "System Settings"
                 },
@@ -692,22 +711,6 @@ internal fun CapsuleSettingsScreen(
                             if (enabled) requireAccessibilityDisclosure()
                         },
                     )
-                    SettingsToggle(
-                        "Back-Tap 2x / 3x / 4x",
-                        "Experimental accelerometer gestures; requires an accelerometer and Android camera permission for the foreground sensor service.",
-                        backTapsEnabled,
-                        onCheckedChange = { enabled ->
-                            backTapsEnabled = enabled
-                            AssistantActionSettings.setBackTapsEnabled(context, enabled)
-                            if (enabled && androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                onRequestShakeCameraPermission()
-                            } else {
-                                AssistantActionSettings.syncGestureService(context)
-                                    .onFailure { systemActionError = it.message ?: "Gesture service could not be updated." }
-                            }
-                        },
-                    )
-                    TriggerActionSettingsPanel()
                     TextButton(onClick = { onNavigate(Page.TriggerTest) }) { Text("Gesture & Shortcut Test") }
                     SettingsToggle(
                         "Assistant Edge Panel",
@@ -730,25 +733,6 @@ internal fun CapsuleSettingsScreen(
                         },
                     )
                     SettingsPanel {
-                        Text("Overlay Design Style", fontWeight = FontWeight.Bold)
-                        Text(
-                            "Choose how ZERO appears over other apps.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        ActionPillRow(
-                            listOf(
-                                Triple("Dynamic Notch", overlayDesignStyle == OverlayDesignStyle.DynamicNotch, {
-                                    overlayDesignStyle = OverlayDesignStyle.DynamicNotch
-                                    OverlayPreferencesRepository.setStyle(context, overlayDesignStyle)
-                                }),
-                                Triple("Right-Edge Corner", overlayDesignStyle == OverlayDesignStyle.RightEdge, {
-                                    overlayDesignStyle = OverlayDesignStyle.RightEdge
-                                    OverlayPreferencesRepository.setStyle(context, overlayDesignStyle)
-                                }),
-                            ),
-                        )
                         ActionPillRow(
                             listOf(
                                 Triple("Preview Overlay", false, {
@@ -802,6 +786,93 @@ internal fun CapsuleSettingsScreen(
                     }
 
                 }
+                SettingsSection.Appearance -> {
+                    SettingsPanel {
+                        Text("Appearance", fontWeight = FontWeight.Bold)
+                        com.zero.assistant.ui.ThemeModeSelector(themeMode, onThemeMode)
+                        Text(
+                            "Dark, Light, or follow your Android system theme.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                SettingsSection.LockscreenIntegration -> {
+                    SettingsPanel {
+                        Text("Lockscreen Integration", fontWeight = FontWeight.Bold)
+                        SettingsToggle(
+                            "Show Bot on Lockscreen",
+                            "Display the 60.dp ZERO coin over the lockscreen.",
+                            showBotOnLockscreen,
+                            onCheckedChange = { showBotOnLockscreen = it },
+                        )
+                        SettingsToggle(
+                            "Direct Lockscreen Actions",
+                            "Torch, camera, alarms, and voice Q&A can start from the lockscreen.",
+                            directLockscreenActions,
+                            onCheckedChange = { directLockscreenActions = it },
+                        )
+                        SettingsToggle(
+                            "Unlock-to-Complete Queue",
+                            "WhatsApp and calls wait until authentication succeeds.",
+                            unlockQueueEnabled,
+                            onCheckedChange = { unlockQueueEnabled = it },
+                        )
+                    }
+                }
+                SettingsSection.DefaultApps -> {
+                    SettingsPanel {
+                        Text("Default Apps", fontWeight = FontWeight.Bold)
+                        listOf("Music", "Photos / Gallery", "Browser", "Maps", "Messages").forEach { category ->
+                            SettingsFeatureCard(
+                                category,
+                                when (category) {
+                                    "Music" -> "Spotify • YT Music • JioSaavn"
+                                    "Photos / Gallery" -> "Google Photos • Gallery"
+                                    "Browser" -> "Chrome • Firefox • Edge"
+                                    "Maps" -> "Google Maps • Waze"
+                                    else -> "Messages • WhatsApp"
+                                },
+                                "PICK",
+                                icon = "◉",
+                                accentPurple = true,
+                            ) {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }
+                    }
+                }
+                SettingsSection.Autostart -> {
+                    SettingsPanel {
+                        Text("App Autostart After Restart", fontWeight = FontWeight.Bold)
+                        Text(
+                            "ZERO listens for BOOT_COMPLETED and MY_PACKAGE_REPLACED to resume enabled services.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(android.net.Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }) { Text("Open Android App Settings") }
+                        Button(onClick = {
+                            val oemIntent = Intent("miui.intent.action.APP_PERM_EDITOR")
+                                .setPackage("com.miui.securitycenter")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(oemIntent) }.onFailure {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                        .setData(android.net.Uri.parse("package:${context.packageName}"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }) { Text("Open OEM Autostart / Battery Settings") }
+                    }
+                }
                 SettingsSection.NotificationHub -> {
                     SettingsPanel {
                         Text("Notification access", fontWeight = FontWeight.Bold)
@@ -853,6 +924,9 @@ internal fun CapsuleSettingsScreen(
                             label = { Text("VIP sender") },
                             singleLine = true,
                         )
+                        Button(onClick = { contactPicker.launch(null) }) {
+                            Text("Pick from Contacts")
+                        }
                         Button(onClick = {
                             settingsScope.launch { vipRepository.addVipSender(vipDraft) }
                             vipDraft = ""
@@ -920,6 +994,13 @@ internal fun CapsuleSettingsScreen(
                         }
                     }
                     geminiSettingsMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    SettingsFeatureCard("Self-Diagnostics", "Check local models and device services", "OPEN", onClick = { onNavigate(Page.Diagnostics) })
+                    SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
+                    SettingsPanel {
+                        Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
+                        Text("Version 17.07.2007 · Made by @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Version ${BuildConfig.VERSION_NAME} · Made By Love❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 SettingsSection.FloatingBot -> {
                     SettingsPanel {
@@ -961,100 +1042,6 @@ internal fun CapsuleSettingsScreen(
                     )
                     TextButton(onClick = { onSection(SettingsSection.HardwareEdge) }) {
                         Text("Configure the Volume Up + Down shortcut")
-                    }
-                    SettingsPanel {
-                        Text("Radial Action Bubbles", fontWeight = FontWeight.Bold)
-                        Text(
-                            "Hold the floating bot, drag to an action, then release. Keep up to ${BotBubbleConfigManager.MAX_BUBBLES} bubbles.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        bubbleActions.forEachIndexed { index, action ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${index + 1}. ${action.label}", modifier = Modifier.weight(1f))
-                                TextButton(
-                                    onClick = {
-                                        val updated = bubbleActions.toMutableList().apply {
-                                            add(index - 1, removeAt(index))
-                                        }
-                                        BotBubbleConfigManager.save(context, updated)
-                                        bubbleActions.clear()
-                                        bubbleActions.addAll(updated)
-                                    },
-                                    enabled = index > 0,
-                                ) { Text("Up") }
-                                TextButton(
-                                    onClick = {
-                                        val updated = bubbleActions.toMutableList().apply {
-                                            add(index + 1, removeAt(index))
-                                        }
-                                        BotBubbleConfigManager.save(context, updated)
-                                        bubbleActions.clear()
-                                        bubbleActions.addAll(updated)
-                                    },
-                                    enabled = index < bubbleActions.lastIndex,
-                                ) { Text("Down") }
-                                TextButton(
-                                    onClick = {
-                                        val updated = bubbleActions.toMutableList().apply { removeAt(index) }
-                                        BotBubbleConfigManager.save(context, updated)
-                                        bubbleActions.clear()
-                                        bubbleActions.addAll(updated)
-                                    },
-                                ) { Text("Remove") }
-                            }
-                        }
-                        Box {
-                            Button(
-                                onClick = { bubbleAddMenuExpanded = true },
-                                enabled = bubbleActions.size < BotBubbleConfigManager.MAX_BUBBLES,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
-                            ) { Text("Add Bubble") }
-                            DropdownMenu(
-                                expanded = bubbleAddMenuExpanded,
-                                onDismissRequest = { bubbleAddMenuExpanded = false },
-                            ) {
-                                BotBubbleAction.entries.filterNot(bubbleActions::contains).forEach { action ->
-                                    DropdownMenuItem(
-                                        text = { Text(action.label) },
-                                        onClick = {
-                                            val updated = bubbleActions + action
-                                            BotBubbleConfigManager.save(context, updated)
-                                            bubbleActions.clear()
-                                            bubbleActions.addAll(updated)
-                                            bubbleAddMenuExpanded = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                SettingsSection.OnlineSystem -> {
-                    MultiApiProviderSettings(
-                        settings = aiProviderSettings,
-                        initialConfiguration = aiConfiguration,
-                        onConfigurationChanged = { aiConfiguration = it },
-                    )
-                    SettingsFeatureCard("Self-Diagnostics", "Check local models and device services", "OPEN", onClick = { onNavigate(Page.Diagnostics) })
-                    SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
-                    ActionPillRow(
-                        listOf(
-                            Triple("Help", false, { onNavigate(Page.Help) }),
-                            Triple("Privacy policy", false, { onNavigate(Page.Privacy) }),
-                            Triple("About", false, { onNavigate(Page.About) }),
-                            Triple("Terms", false, { onNavigate(Page.Terms) }),
-                        ),
-                    )
-                    SettingsPanel {
-                        Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
-                        Text("Version 17.07.2007 · Made by @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = { onNavigate(Page.About) }) { Text("About, privacy and diagnostics") }
-                        Text("Version ${BuildConfig.VERSION_NAME} · Made By Love❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -1099,98 +1086,6 @@ internal fun CapsuleSettingsScreen(
             },
             dismissButton = { TextButton(onClick = { phraseEditorVisible = false }) { Text("Cancel", maxLines = 1, softWrap = false) } },
         )
-    }
-}
-
-@Composable
-private fun TriggerActionSettingsPanel() {
-    val context = LocalContext.current
-    var actions by remember {
-        mutableStateOf(AssistantTrigger.entries.associateWith { AssistantActionSettings.actionFor(context, it) })
-    }
-    SettingsPanel {
-        Text("Action mappings", fontWeight = FontWeight.Bold)
-        AssistantTrigger.entries.forEach { trigger ->
-            var expanded by remember(trigger) { mutableStateOf(false) }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(trigger.label, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false)
-                OutlinedButton(onClick = { expanded = true }) {
-                    Text(actions[trigger]?.label ?: trigger.defaultAction.label, maxLines = 1, softWrap = false)
-                }
-            }
-            if (expanded) {
-                AlertDialog(
-                    onDismissRequest = { expanded = false },
-                    title = { Text(trigger.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AssistantAction.entries.chunked(2).forEach { pair ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    pair.forEach { action ->
-                                        TriggerActionChoice(
-                                            action = action,
-                                            selected = actions[trigger] == action,
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            expanded = false
-                                            AssistantActionSettings.setAction(context, trigger, action)
-                                            actions = actions + (trigger to action)
-                                        }
-                                    }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    },
-                    confirmButton = {},
-                    dismissButton = { TextButton(onClick = { expanded = false }) { Text("Cancel") } },
-                )
-            }
-        }
-
-        Text(
-            "Voice mapping runs when you say “run my voice action.” Calls open the dialer for review; emergency SMS is not satellite service.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-}
-
-@Composable
-private fun TriggerActionChoice(
-    action: AssistantAction,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val ai = action == AssistantAction.OPEN_ASSISTANT || action == AssistantAction.AUTO_CLICK_TARGET
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (selected) {
-                Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary))
-            } else {
-                Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
-            },
-        ),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                if (ai) "✨ AI" else "⚡ OFFLINE",
-                color = if (ai) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(action.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
     }
 }
 

@@ -55,6 +55,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
     private var activeScreenAiRequestId: String? = null
     private var screenAiPendingUtterances = 0
     private var screenAiStreamFinished = false
+    private var lastUnlockedPackage = ""
     private val assistantPanelReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!::edgePanel.isInitialized) return
@@ -159,6 +160,26 @@ open class ZeroAccessibilityService : AccessibilityService() {
         }
         val root = rootInActiveWindow ?: return null
         val packageName = root.packageName?.toString().orEmpty()
+        val lockText = buildString {
+            root.findAccessibilityNodeInfosByText("Enter PIN").forEach { append(it.text); it.recycle() }
+            root.findAccessibilityNodeInfosByText("App lock").forEach { append(it.text); it.recycle() }
+            root.findAccessibilityNodeInfosByText("Verify fingerprint").forEach { append(it.text); it.recycle() }
+        }.lowercase(Locale.ROOT)
+        val appLockPackage = packageName in setOf(
+            "com.miui.securitycenter",
+            "com.coloros.safecenter",
+            "com.oplus.safecenter",
+            "com.samsung.android.applock",
+            "com.vivo.permissionmanager",
+            "com.android.systemui",
+        )
+        if (appLockPackage || lockText.contains("enter pin") || lockText.contains("app lock") ||
+            lockText.contains("verify fingerprint")
+        ) {
+            root.recycle()
+            throw AppLockPendingException(lastUnlockedPackage)
+        }
+        lastUnlockedPackage = packageName
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val focusedFieldId = try {
             focused?.takeIf { it.isVisibleToUser && it.isEditable && !it.isPassword }?.viewIdResourceName
@@ -622,7 +643,13 @@ open class ZeroAccessibilityService : AccessibilityService() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P && performGlobalAction(action)) success
         else unavailable
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val received = event ?: return
+        if (received.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val packageName = received.packageName?.toString().orEmpty()
+            if (packageName.isNotBlank()) PendingScreenActionQueue.executeIfTarget(packageName)
+        }
+    }
     override fun onInterrupt() {
         volumeUpPressed = false
         volumeDownPressed = false

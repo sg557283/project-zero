@@ -45,6 +45,7 @@ class LockscreenBotController(context: Context) {
 
             AssistantIntent.SaveScreenNote,
             is AssistantIntent.SummarizeScreen,
+            is AssistantIntent.TranslateScreen,
             is AssistantIntent.DraftScreenReply,
             is AssistantIntent.ScreenContextQuery -> Unit
         }

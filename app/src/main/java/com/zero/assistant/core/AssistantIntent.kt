@@ -16,6 +16,7 @@ sealed interface AssistantIntent {
     data object PayUpiOnScreen : AssistantIntent
     data object SaveScreenNote : AssistantIntent
     data class SummarizeScreen(val targetLanguage: String = "auto") : AssistantIntent
+    data class TranslateScreen(val targetLanguage: String = "English") : AssistantIntent
     data class DraftScreenReply(val toneOrInstruction: String) : AssistantIntent
     data class ScreenContextQuery(val userQuestion: String) : AssistantIntent
     data class CloudQuery(val rawPrompt: String) : AssistantIntent
