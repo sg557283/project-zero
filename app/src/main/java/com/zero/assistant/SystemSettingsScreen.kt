@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,11 +80,22 @@ import com.zero.assistant.data.AssistantActionSettings
 import com.zero.assistant.data.OverlayDesignStyle
 import com.zero.assistant.data.OverlayPreferencesRepository
 import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.data.VipFilterConfig
+import com.zero.assistant.data.VipFilterRepository
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
-internal enum class SettingsSection { Hub, VoiceAudio, WakePhrases, ToolsVault, HardwareEdge, FloatingBot, OnlineSystem }
+internal enum class SettingsSection {
+    Hub,
+    VoiceAudio,
+    WakePhrases,
+    ToolsVault,
+    HardwareEdge,
+    FloatingBot,
+    NotificationHub,
+    OnlineSystem,
+}
 
 @Composable
 internal fun MultiApiProviderSettings(
@@ -294,6 +306,11 @@ internal fun CapsuleSettingsScreen(
     onVaultVisible: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val vipRepository = remember { VipFilterRepository(context) }
+    val vipConfig by vipRepository.config.collectAsState(initial = VipFilterConfig())
+    var vipDraft by remember { mutableStateOf("") }
+    var keywordDraft by remember { mutableStateOf("") }
+    val settingsScope = rememberCoroutineScope()
     var volumeShortcut by remember { mutableStateOf(HardwareActivationSettings.volumePairEnabled(context)) }
     var doubleShake by remember { mutableStateOf(HardwareActivationSettings.doubleShakeEnabled(context)) }
     var backTapsEnabled by remember { mutableStateOf(AssistantActionSettings.backTapsEnabled(context)) }
@@ -392,6 +409,14 @@ internal fun CapsuleSettingsScreen(
                 SettingsFeatureCard("Latency Profiler", "Local response diagnostics", "OPEN", icon = "⌁", onClick = { onNavigate(Page.Diagnostics) })
                 SettingsFeatureCard("Appearance", "Dark • Light • System", "OPEN", icon = "◐", onClick = { onSection(SettingsSection.OnlineSystem) })
                 SettingsFeatureCard("Emergency Quick Mode", "Review configured emergency actions", "OPEN", icon = "!", onClick = { onNavigate(Page.Emergency) })
+                SettingsFeatureCard(
+                    "Notification Hub & VIP Filter",
+                    "Priority apps • VIP contacts • voice replies",
+                    "OPEN",
+                    icon = "!",
+                    accentPurple = true,
+                    onClick = { onSection(SettingsSection.NotificationHub) },
+                )
             }
             SettingsPanel {
                 Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
@@ -405,6 +430,7 @@ internal fun CapsuleSettingsScreen(
                     SettingsSection.ToolsVault -> "Tools & Security Vault"
                     SettingsSection.HardwareEdge -> "Hardware & Edge Panel"
                     SettingsSection.FloatingBot -> "Customize Floating Bot Bubbles"
+                    SettingsSection.NotificationHub -> "Notification Hub & VIP Filter"
                     SettingsSection.OnlineSystem -> "Online AI & System"
                     SettingsSection.Hub -> "System Settings"
                 },
@@ -776,6 +802,84 @@ internal fun CapsuleSettingsScreen(
                     }
 
                 }
+                SettingsSection.NotificationHub -> {
+                    SettingsPanel {
+                        Text("Notification access", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isNotificationListenerEnabled(context)) "ZERO can read priority notifications." else "Grant Notification Listener access.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }) { Text("Open notification listener settings") }
+                    }
+                    SettingsToggle(
+                        "VIP-Only Voice Alerts",
+                        "Only VIP sender and urgent keyword matches interrupt with voice.",
+                        vipConfig.vipOnly,
+                        onCheckedChange = { enabled -> settingsScope.launch { vipRepository.setVipOnly(enabled) } },
+                    )
+                    SettingsToggle(
+                        "Gmail Primary Priority",
+                        "Interrupt for Gmail primary messages.",
+                        vipConfig.gmailPrimary,
+                        onCheckedChange = { enabled -> settingsScope.launch { vipRepository.setGmailPrimary(enabled) } },
+                    )
+                    SettingsToggle(
+                        "YT Studio Subscriber Comments",
+                        "Interrupt for subscriber comments in YT Studio.",
+                        vipConfig.ytStudioSubscriberComments,
+                        onCheckedChange = { enabled -> settingsScope.launch { vipRepository.setYtStudioComments(enabled) } },
+                    )
+                    SettingsPanel {
+                        Text("Priority apps", fontWeight = FontWeight.Bold)
+                        VipFilterConfig.DEFAULT_APPS.forEach { packageName ->
+                            SettingsToggle(
+                                appLabel(packageName),
+                                packageName,
+                                vipConfig.enabledApps.contains(packageName),
+                                onCheckedChange = { enabled ->
+                                    settingsScope.launch { vipRepository.setAppEnabled(packageName, enabled) }
+                                },
+                            )
+                        }
+                    }
+                    SettingsPanel {
+                        Text("VIP contacts & keywords", fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = vipDraft,
+                            onValueChange = { vipDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("VIP sender") },
+                            singleLine = true,
+                        )
+                        Button(onClick = {
+                            settingsScope.launch { vipRepository.addVipSender(vipDraft) }
+                            vipDraft = ""
+                        }, enabled = vipDraft.isNotBlank()) { Text("Add VIP") }
+                        vipConfig.vipSenders.forEach { sender ->
+                            SettingsFeatureCard(sender, "VIP sender", "REMOVE", icon = "V", accentPurple = true) {
+                                settingsScope.launch { vipRepository.removeVipSender(sender) }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = keywordDraft,
+                            onValueChange = { keywordDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Urgent keyword") },
+                            singleLine = true,
+                        )
+                        Button(onClick = {
+                            settingsScope.launch { vipRepository.addUrgentKeyword(keywordDraft) }
+                            keywordDraft = ""
+                        }, enabled = keywordDraft.isNotBlank()) { Text("Add keyword") }
+                        vipConfig.urgentKeywords.forEach { keyword ->
+                            SettingsFeatureCard(keyword, "Urgent keyword", "REMOVE", icon = "!", accentPurple = true) {
+                                settingsScope.launch { vipRepository.removeUrgentKeyword(keyword) }
+                            }
+                        }
+                    }
+                }
                 SettingsSection.OnlineSystem -> {
                     Text("Gemini key pool", fontWeight = FontWeight.Bold)
                     Text("Keys are encrypted with Android Keystore. ZERO rotates keys after quota or rate-limit responses.", style = MaterialTheme.typography.bodySmall)
@@ -1098,6 +1202,31 @@ private fun isZeroAccessibilityServiceEnabled(context: Context): Boolean {
         it.resolveInfo.serviceInfo.packageName == context.packageName &&
             it.resolveInfo.serviceInfo.name == "com.zero.assistant.data.VolumeAccessibilityService"
     }
+
+}
+
+private fun isNotificationListenerEnabled(context: Context): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        "enabled_notification_listeners",
+    ).orEmpty()
+    return enabled.split(':').any {
+        it.substringBefore('/') == context.packageName &&
+            it.substringAfter('/') == "com.zero.assistant.data.ZeroNotificationListenerService"
+    }
+}
+
+private fun appLabel(packageName: String): String = when (packageName) {
+    "com.whatsapp" -> "WhatsApp"
+    "com.whatsapp.w4b" -> "WhatsApp Business"
+    "com.google.android.gm" -> "Gmail"
+    "com.google.android.youtube" -> "YouTube"
+    "com.google.android.apps.youtube.creator" -> "YT Studio"
+    "com.instagram.android" -> "Instagram"
+    "com.google.android.apps.messaging" -> "Messages"
+    "com.android.mms" -> "SMS"
+    "com.samsung.android.messaging" -> "Samsung Messages"
+    else -> packageName.substringAfterLast('.')
 }
 
 @Composable

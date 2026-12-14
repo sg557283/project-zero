@@ -50,6 +50,10 @@ class PostUnlockActionReceiver : BroadcastReceiver() {
                         executeScreenIntent(context, com.zero.assistant.core.AssistantIntent.CallNumberOnScreen)
                     PendingUnlockAction.PayUpiOnScreen ->
                         executeScreenIntent(context, com.zero.assistant.core.AssistantIntent.PayUpiOnScreen)
+                    is PendingUnlockAction.NotificationReply ->
+                        NotificationReplyExecutor(context).replyToQueued(action).getOrElse {
+                            it.message ?: "The queued notification reply could not be sent."
+                        }
                 }
             } catch (failure: Exception) {
                 message = failure.message ?: "The queued action could not be completed."

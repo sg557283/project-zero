@@ -24,6 +24,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.text.Normalizer
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 sealed interface IntentActionResult {
     data class Completed(val message: String) : IntentActionResult
@@ -53,6 +56,47 @@ class IntentActionExecutor(context: Context) {
         is AssistantIntent.DraftScreenReply -> askAboutScreen(intent)
         is AssistantIntent.ScreenContextQuery -> askAboutScreen(intent)
         is AssistantIntent.CloudQuery -> IntentActionResult.NeedsUserAction("This request needs an online answer.")
+        is AssistantIntent.ReadNotifications -> readNotifications(intent)
+        is AssistantIntent.ReplyToNotification -> replyToNotification(intent)
+        is AssistantIntent.AddVipSender -> addVipSender(intent)
+        is AssistantIntent.DismissNotification -> dismissNotification(intent)
+    }
+
+    private fun readNotifications(intent: AssistantIntent.ReadNotifications): IntentActionResult {
+        val items = ImportantNotificationHub.items.value.filter {
+            (intent.appFilter == null || it.appName.contains(intent.appFilter, ignoreCase = true) ||
+                it.packageName.contains(intent.appFilter, ignoreCase = true)) &&
+                (!intent.vipOnly || it.isVip)
+        }
+        if (items.isEmpty()) return IntentActionResult.Completed("No important notifications match.")
+        val summary = items.take(3).joinToString(" ") {
+            "${it.senderName.ifBlank { it.appName }}: ${it.messageText.take(80)}"
+        }
+        return IntentActionResult.Completed(summary)
+    }
+
+    private fun replyToNotification(intent: AssistantIntent.ReplyToNotification): IntentActionResult {
+        val result = NotificationReplyExecutor(appContext).reply(
+            intent.targetAppOrSender,
+            intent.replyMessage,
+            intent.useAiDraft,
+        )
+        return result.fold(
+            onSuccess = { IntentActionResult.Completed(it) },
+            onFailure = { IntentActionResult.NeedsUserAction(it.message ?: "The notification reply could not be sent.") },
+        )
+    }
+
+    private fun addVipSender(intent: AssistantIntent.AddVipSender): IntentActionResult {
+        CoroutineScope(Dispatchers.IO).launch {
+            VipFilterRepository(appContext).addVipSender(intent.senderNameOrKeyword)
+        }
+        return IntentActionResult.Completed("${intent.senderNameOrKeyword} added to the VIP list.")
+    }
+
+    private fun dismissNotification(intent: AssistantIntent.DismissNotification): IntentActionResult {
+        ImportantNotificationHub.remove(intent.notificationKey)
+        return IntentActionResult.Completed("Important notification dismissed.")
     }
 
     private fun callNumberOnScreen(): IntentActionResult {

@@ -7,27 +7,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Locale
 
-sealed interface AssistantIntent {
-    data class ToggleFlashlight(val turnOn: Boolean) : AssistantIntent
-    data class AdjustBrightness(val levelPercent: Int, val relativeDeltaPercent: Int = 0) : AssistantIntent
-    data class ToggleConnectivity(val type: ConnectivityType, val enable: Boolean) : AssistantIntent
-    data object EnableBatterySaver : AssistantIntent
-    data object OpenUpiScanner : AssistantIntent
-    data object OpenCamera : AssistantIntent
-    data class SetReminder(val task: String, val timeMillis: Long?) : AssistantIntent
-    data class CallContact(val name: String) : AssistantIntent
-    data class OpenApp(val name: String) : AssistantIntent
-    data class SendWhatsAppMessage(val recipientName: String, val messageBody: String, val sendImmediately: Boolean = true) : AssistantIntent
-    data class OpenVault(val locked: Boolean = true) : AssistantIntent
-    data object CallNumberOnScreen : AssistantIntent
-    data object PayUpiOnScreen : AssistantIntent
-    data object SaveScreenNote : AssistantIntent
-    data class SummarizeScreen(val targetLanguage: String = "auto") : AssistantIntent
-    data class DraftScreenReply(val toneOrInstruction: String) : AssistantIntent
-    data class ScreenContextQuery(val userQuestion: String) : AssistantIntent
-    data class CloudQuery(val rawPrompt: String) : AssistantIntent
-}
-
 enum class ConnectivityType {
     WIFI,
     MOBILE_DATA,
@@ -44,6 +23,7 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
         val appMatch = appPattern.matchEntire(trimmedText)
         parseWhatsAppMessage(rawText)?.let { return it }
         parseScreenIntent(rawText, text)?.let { return it }
+        parseNotificationIntent(rawText, text)?.let { return it }
 
         return when {
             text.containsAny("upi", "scan", "scanner", "qr", "pay") ->
@@ -84,6 +64,7 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
                 } else {
                     AssistantIntent.EnableBatterySaver
                 }
+
             }
 
             text.containsAny("remind", "reminder", "yaad", "याद दिलाना") -> {
@@ -103,6 +84,37 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
 
             else -> AssistantIntent.CloudQuery(rawText)
         }
+    }
+
+    private fun parseNotificationIntent(rawText: String, text: String): AssistantIntent? {
+        val normalized = text
+        if (normalized.containsAny("add vip", "vip list", "vip sender", "vip mein")) {
+            val sender = rawText
+                .replace(Regex("(?i)^.*?(?:add|vip|list|sender|mein)\\s*", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { rawText.trim() }
+            return AssistantIntent.AddVipSender(sender)
+        }
+        if (normalized.containsAny("reply karo", "reply bhejo", "reply send", "reply politely", "reply as me")) {
+            val useAiDraft = normalized.containsAny("politely", "as me", "smart reply", "ai draft")
+            val message = rawText
+                .replace(Regex("(?i)^.*?(?:reply karo|reply bhejo|reply send|reply politely|reply as me)\\s*", RegexOption.IGNORE_CASE), "")
+                .trim()
+            val target = Regex("(?i)^(.{1,80}?)(?:\\s+ko\\s+)?(?:reply|bhejo|karo)")
+                .find(rawText)?.groupValues?.get(1)?.trim()
+            return AssistantIntent.ReplyToNotification(
+                targetAppOrSender = target?.takeIf { it.isNotBlank() },
+                replyMessage = message.ifBlank { rawText.trim() },
+                useAiDraft = useAiDraft,
+            )
+        }
+        if (normalized.containsAny("read notifications", "important alerts", "notification hub", "notifications padho")) {
+            val vipOnly = normalized.containsAny("vip", "important")
+            val appFilter = Regex("(?i)(?:from|for)\\s+(.{1,40}?)(?:\\s+(?:notifications|alerts))?$")
+                .find(rawText)?.groupValues?.get(1)?.trim()
+            return AssistantIntent.ReadNotifications(appFilter, vipOnly)
+        }
+        return null
     }
 
     private fun parseScreenIntent(rawText: String, normalizedText: String): AssistantIntent? {

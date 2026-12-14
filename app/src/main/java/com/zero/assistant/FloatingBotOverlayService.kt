@@ -223,7 +223,7 @@ class FloatingBotOverlayService : Service() {
         private const val ACTION_TOGGLE = "com.zero.assistant.action.TOGGLE_FLOATING_BOT"
         private const val ACTION_SHOW = "com.zero.assistant.action.SHOW_FLOATING_BOT"
         private const val ACTION_HIDE = "com.zero.assistant.action.HIDE_FLOATING_BOT"
-        private const val COLLAPSED_SIZE_DP = 88
+        private const val COLLAPSED_SIZE_DP = 60
         private const val EXPANDED_WIDTH_DP = 330
         private const val EXPANDED_HEIGHT_DP = 300
         private const val WINK_DURATION_MS = 900L

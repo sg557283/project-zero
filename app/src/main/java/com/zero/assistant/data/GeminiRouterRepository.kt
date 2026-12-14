@@ -100,6 +100,22 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
         Result.failure(failure)
     }
 
+    suspend fun draftNotificationReply(senderName: String, incomingText: String): Result<String> = try {
+        val response = route(
+            "Draft one concise, natural, polite reply in the user's likely tone. " +
+                "Do not add a greeting or explanation. Incoming sender: $senderName. Incoming message: $incomingText",
+            null,
+            spokenResponse = false,
+        )
+        val draft = response.trim().trim('"')
+        require(draft.isNotBlank()) { "Gemini could not draft a notification reply." }
+        Result.success(draft)
+    } catch (failure: CancellationException) {
+        throw failure
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
+
     override suspend fun answer(prompt: String): String = route(prompt, null)
 
     override suspend fun streamAnswer(prompt: String, onSentence: suspend (String) -> Unit): String =

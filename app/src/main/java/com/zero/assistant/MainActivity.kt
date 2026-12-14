@@ -115,6 +115,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.zero.assistant.core.AppTarget
 import com.zero.assistant.core.AssistantCommand
 import com.zero.assistant.core.AssistantAction
+import com.zero.assistant.core.AssistantIntent
 import com.zero.assistant.core.AssistantTrigger
 import com.zero.assistant.core.AssistantResponseRoute
 import com.zero.assistant.core.AssistantResponseRouter
@@ -141,6 +142,7 @@ import com.zero.assistant.core.ConversationalVoiceEngine
 import com.zero.assistant.core.WakeWord
 import com.zero.assistant.core.WakePhrase
 import com.zero.assistant.core.WakePhraseConfiguration
+import com.zero.assistant.core.LocalIntentParser
 import com.zero.assistant.data.PreferencesHistoryStorage
 import com.zero.assistant.data.BatteryAlertManager
 import com.zero.assistant.data.BatteryStatus
@@ -153,6 +155,13 @@ import com.zero.assistant.data.HumanoidTtsManager
 import com.zero.assistant.data.KokoroSpeechOutputEngine
 import com.zero.assistant.data.WakeWordService
 import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.data.ImportantNotificationHub
+import com.zero.assistant.data.ImportantNotificationItem
+import com.zero.assistant.data.IntentActionExecutor
+import com.zero.assistant.data.IntentActionResult
+import com.zero.assistant.data.NotificationReplyExecutor
+import com.zero.assistant.ui.ZeroGlassCard
+import com.zero.assistant.ui.ZeroSettingTile
 import com.zero.assistant.data.SmartAudioFocusManager
 import com.zero.assistant.data.VoiceAudioCapture
 import com.zero.assistant.data.VoiceCaptureEffects
@@ -510,7 +519,7 @@ class MainActivity : FragmentActivity() {
 
 }
 
-private class AndroidTextToSpeechEngine(context: Context) : SpeechOutputEngine {
+internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputEngine {
     private val appContext = context.applicationContext
     private var textToSpeech: TextToSpeech? = null
     private var initializedCallback: ((Boolean) -> Unit)? = null
@@ -648,6 +657,7 @@ private fun ZeroApp(
     val aiRequestScope = rememberCoroutineScope()
     val noteRepository = remember { NoteRepository(productivityPreferences) }
     val shortcutRepository = remember { ShortcutRepository(productivityPreferences) }
+    val importantNotifications by ImportantNotificationHub.items.collectAsState()
     val activeModelId by modelManager.activeModelId.collectAsState()
     LaunchedEffect(reminderScheduler) { reminderScheduler.rescheduleAll() }
     var page by rememberSaveable { mutableStateOf(Page.Home) }
@@ -1065,6 +1075,29 @@ private fun ZeroApp(
         }
     }
     val runCommand: (String) -> Unit = { dispatchCommand(it, null) }
+    fun onNotificationReply(item: ImportantNotificationItem, useAiDraft: Boolean) {
+        if (useAiDraft) {
+            val result = NotificationReplyExecutor(context).reply(item.key, "", useAiDraft)
+            notice = result.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "AI reply could not be sent." },
+            )
+            return
+        }
+        startListening({ spoken ->
+            val parsed = LocalIntentParser().parse(spoken)
+            val replyIntent = if (parsed is AssistantIntent.ReplyToNotification) {
+                parsed.copy(targetAppOrSender = item.key)
+            } else {
+                AssistantIntent.ReplyToNotification(item.key, spoken)
+            }
+            when (val result = IntentActionExecutor(context).execute(replyIntent)) {
+                is IntentActionResult.Completed -> notice = result.message
+                is IntentActionResult.NeedsUserAction -> notice = result.message
+                is IntentActionResult.ScreenRequestStarted -> notice = result.message
+            }
+        }, { isListening = it })
+    }
     DisposableEffect(page) {
         val window = (context as? android.app.Activity)?.window
         if (page == Page.Vault) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -1154,6 +1187,7 @@ private fun ZeroApp(
                     wakeWordEnabled = wakeWordEnabled,
                     wakeWordServiceActive = wakeWordActive,
                     wakeWordError = wakeWordError,
+                    importantNotifications = importantNotifications,
                     onToggleWakeWord = {
                         if (!wakeWordEnabled) {
                             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -1187,6 +1221,7 @@ private fun ZeroApp(
                         stopListening()
                     },
                     onSuggestion = { suggestion -> runCommand(suggestion.command) },
+                    onNotificationReply = ::onNotificationReply,
                     onOpenTools = {
                         navigateTo(Page.Settings)
                         settingsSection = SettingsSection.ToolsVault
@@ -1550,15 +1585,18 @@ private fun HomeScreen(
     wakeWordEnabled: Boolean,
     wakeWordServiceActive: Boolean,
     wakeWordError: String?,
+    importantNotifications: List<ImportantNotificationItem>,
     onToggleWakeWord: () -> Unit,
     onSend: () -> Unit,
     onMic: () -> Unit,
     onStopListening: () -> Unit,
     onSuggestion: (HomeSuggestion) -> Unit,
+    onNotificationReply: (ImportantNotificationItem, Boolean) -> Unit,
     onOpenTools: () -> Unit,
     onNavigate: (Page) -> Unit,
 ) {
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
+    var importantExpanded by rememberSaveable { mutableStateOf(true) }
     val haptic = LocalHapticFeedback.current
     val latestAssistantResponse = lines.lastOrNull { it.fromZero }?.text
     val emotionCue = remember(latestAssistantResponse) { inferOrbEmotionCue(latestAssistantResponse) }
@@ -1650,6 +1688,59 @@ private fun HomeScreen(
                 Text(wakeWordError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
             }
             HomeSuggestionRail(suggestions = suggestions, onSuggestion = onSuggestion)
+            if (importantNotifications.isNotEmpty()) {
+                ZeroGlassCard {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Important & VIP Alerts",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "${importantNotifications.size} unread priority items",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        TextButton(onClick = { importantExpanded = !importantExpanded }) {
+                            Text(if (importantExpanded) "Hide" else "Show")
+                        }
+                    }
+                    if (importantExpanded) {
+                        importantNotifications.take(4).forEach { item ->
+                            ZeroSettingTile(
+                                title = item.senderName.ifBlank { item.appName },
+                                subtitle = item.messageText,
+                                icon = if (item.isVip) "V" else "!",
+                                accentPurple = item.isVip,
+                                status = if (item.isVip) "VIP" else "IMPORTANT",
+                                onClick = {},
+                            )
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 66.dp, end = 16.dp, bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onNotificationReply(item, false) },
+                                    shape = RoundedCornerShape(50),
+                                    label = { Text("Voice Reply", maxLines = 1, softWrap = false) },
+                                )
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onNotificationReply(item, true) },
+                                    shape = RoundedCornerShape(50),
+                                    label = { Text("AI Draft", maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             lines.lastOrNull()?.let { lastLine ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),

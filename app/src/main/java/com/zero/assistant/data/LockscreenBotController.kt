@@ -28,13 +28,17 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.EnableBatterySaver,
             is AssistantIntent.OpenCamera,
             is AssistantIntent.SetReminder,
-            is AssistantIntent.CloudQuery -> allowUnlockedAction()
+            is AssistantIntent.CloudQuery,
+            is AssistantIntent.ReadNotifications,
+            is AssistantIntent.AddVipSender,
+            is AssistantIntent.DismissNotification -> allowUnlockedAction()
 
             is AssistantIntent.OpenUpiScanner,
             is AssistantIntent.OpenVault,
             is AssistantIntent.CallContact,
             is AssistantIntent.SendWhatsAppMessage,
-            is AssistantIntent.OpenApp -> queueAfterUnlock(intent)
+            is AssistantIntent.OpenApp,
+            is AssistantIntent.ReplyToNotification -> queueAfterUnlock(intent)
 
             AssistantIntent.CallNumberOnScreen,
             AssistantIntent.PayUpiOnScreen -> queueAfterUnlock(intent)
@@ -70,6 +74,11 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.OpenVault -> PendingUnlockAction.Vault
             AssistantIntent.CallNumberOnScreen -> PendingUnlockAction.CallNumberOnScreen
             AssistantIntent.PayUpiOnScreen -> PendingUnlockAction.PayUpiOnScreen
+            is AssistantIntent.ReplyToNotification -> PendingUnlockAction.NotificationReply(
+                notificationKey = ImportantNotificationHub.findFor(intent.targetAppOrSender)?.key.orEmpty(),
+                replyMessage = intent.replyMessage,
+                useAiDraft = intent.useAiDraft,
+            )
             else -> return
         }
         queue.enqueue(queued)

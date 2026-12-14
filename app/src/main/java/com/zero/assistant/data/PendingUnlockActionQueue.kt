@@ -11,6 +11,11 @@ sealed interface PendingUnlockAction {
     data object Vault : PendingUnlockAction
     data object CallNumberOnScreen : PendingUnlockAction
     data object PayUpiOnScreen : PendingUnlockAction
+    data class NotificationReply(
+        val notificationKey: String,
+        val replyMessage: String,
+        val useAiDraft: Boolean,
+    ) : PendingUnlockAction
 }
 
 class PendingUnlockActionQueue(context: Context) {
@@ -38,6 +43,11 @@ class PendingUnlockActionQueue(context: Context) {
                 "vault" -> PendingUnlockAction.Vault
                 "call_number_on_screen" -> PendingUnlockAction.CallNumberOnScreen
                 "pay_upi_on_screen" -> PendingUnlockAction.PayUpiOnScreen
+                "notification_reply" -> PendingUnlockAction.NotificationReply(
+                    item.optString("notification_key"),
+                    item.optString("reply_message"),
+                    item.optBoolean("use_ai_draft"),
+                )
                 else -> null
             }
             if (action != null) valid += QueuedUnlockAction(action, expires)
@@ -68,6 +78,11 @@ class PendingUnlockActionQueue(context: Context) {
                 PendingUnlockAction.Vault -> item.put("type", "vault")
                 PendingUnlockAction.CallNumberOnScreen -> item.put("type", "call_number_on_screen")
                 PendingUnlockAction.PayUpiOnScreen -> item.put("type", "pay_upi_on_screen")
+                is PendingUnlockAction.NotificationReply -> item
+                    .put("type", "notification_reply")
+                    .put("notification_key", action.notificationKey)
+                    .put("reply_message", action.replyMessage)
+                    .put("use_ai_draft", action.useAiDraft)
             }
             array.put(item)
         }
