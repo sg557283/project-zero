@@ -27,7 +27,9 @@ class WakeWordFileImporter(context: Context) {
             require(extension == expected) { "Choose a .$expected custom wake-word file." }
 
             val probeBytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
-                input.readNBytes(MAGIC_PROBE_BYTES)
+                val probe = ByteArray(MAGIC_PROBE_BYTES)
+                val read = input.read(probe)
+                if (read <= 0) ByteArray(0) else probe.copyOf(read)
             }?.takeIf { it.isNotEmpty() } ?: throw IllegalArgumentException("The selected file could not be read.")
             require(probeBytes.any { it.toInt() != 0 }) { "The selected file appears empty or corrupted." }
 

@@ -19,8 +19,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
@@ -64,7 +62,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="ZERO-Assist"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ZERO">
+        android:theme="@style/Theme.ZeroAssist.Splash">
         <activity
             android:name=".MainActivity"
             android:exported="true"
