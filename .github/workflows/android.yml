@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -35,12 +38,15 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run tests, lint, and package debug ZIP
-        run: ./gradlew testDebugUnitTest lintDebug packageDebugZip
+      - name: Run tests and lint
+        run: ./gradlew testDebugUnitTest lintDebug
+
+      - name: Build debug and release APKs
+        run: ./gradlew assembleDebug assembleRelease
 
       - name: Upload Zero-Assistant APK
         uses: actions/upload-artifact@v4
         with:
           name: Zero-Assistant
-          path: app/build/downloadable/Zero-Assistant.apk
+          path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error

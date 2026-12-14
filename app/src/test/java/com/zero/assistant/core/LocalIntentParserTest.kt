@@ -11,6 +11,12 @@ class LocalIntentParserTest {
     private val parser = LocalIntentParser(clock)
 
     @Test
+    fun parsesOfflineFlashlightAndUpiSanityIntents() {
+        assertEquals(AssistantIntent.ToggleFlashlight(true), parser.parse("Turn flashlight on"))
+        assertEquals(AssistantIntent.OpenUpiScanner, parser.parse("Open UPI scanner"))
+    }
+
+    @Test
     fun parsesScannerCameraAndVaultIntents() {
         assertEquals(AssistantIntent.OpenUpiScanner, parser.parse("Scan this QR code"))
         assertEquals(AssistantIntent.OpenCamera, parser.parse("Take a selfie"))
