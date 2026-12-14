@@ -40,6 +40,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -103,6 +105,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -1570,7 +1573,8 @@ private fun HomeScreen(
     }
     Box(modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 18.dp).padding(bottom = 96.dp),
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                .padding(horizontal = 16.dp).padding(bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -1701,7 +1705,7 @@ private fun HomeScreen(
             }
         }
         HomeCapsuleDock(
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
             isListening = isListening,
             onTools = onOpenTools,
             onKeyboard = { showKeyboard = !showKeyboard },
@@ -1723,12 +1727,40 @@ private fun HomeSuggestionRail(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         suggestions.forEach { suggestion ->
-            FilterChip(
-                selected = false,
+            val ai = suggestion.label == "Screen Summary" || suggestion.label == "Driving Mode"
+            Surface(
                 onClick = { onSuggestion(suggestion) },
-                shape = RoundedCornerShape(50),
-                label = { Text(suggestion.label, maxLines = 1, softWrap = false) },
-            )
+                modifier = Modifier.width(168.dp).height(82.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (ai) MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                ),
+                shadowElevation = 2.dp,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (ai) "✨ AI" else "⚡ OFFLINE",
+                        color = if (ai) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        suggestion.label,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

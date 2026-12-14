@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -50,7 +52,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
@@ -64,6 +68,9 @@ import com.zero.assistant.core.SpeechLanguage
 import com.zero.assistant.core.SpeechOutputStatus
 import com.zero.assistant.core.WakePhrase
 import com.zero.assistant.core.WakePhraseConfiguration
+import com.zero.assistant.ui.ZeroGlassCard
+import com.zero.assistant.ui.ZeroHairlineDivider
+import com.zero.assistant.ui.ZeroSettingTile
 import com.zero.assistant.data.AiProviderConfiguration
 import com.zero.assistant.data.AiProviderSettings
 import com.zero.assistant.data.GeminiRouterRepository
@@ -350,80 +357,42 @@ internal fun CapsuleSettingsScreen(
     }
 
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (section == SettingsSection.Hub) {
             Text("System Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            SettingsFeatureCard(
-                "Emergency Quick Mode",
-                "Review configured emergency actions",
-                "OPEN",
-                highlight = false,
-                borderColor = Color(0xFFEF4444),
-                icon = "!",
-                onClick = { onNavigate(Page.Emergency) },
-            )
-            SettingsFeatureCard(
-                title = "On-device Speech Recognition",
-                summary = "Android offline recognizer when installed · Android 12+",
-                badge = "INFO",
-                highlight = true,
-                icon = "◎",
-                onClick = { onNavigate(Page.SpeechModels) },
-            )
             SettingsPanel {
-                Text("Appearance", fontWeight = FontWeight.Bold)
-                com.zero.assistant.ui.ThemeModeSelector(themeMode, onThemeMode)
-                SettingsToggle("Reduce Motion", "Keep motion effects minimal.", reducedMotion, onReducedMotion)
+                SettingsCategoryHeader("VOICE & WAKE ENGINE")
+                SettingsFeatureCard("Wake-Word Engine", "Sherpa-ONNX • Hey ZERO", "OPEN", icon = "◉", onClick = { onSection(SettingsSection.WakePhrases) })
+                SettingsFeatureCard("Custom Wake-Words", "keywords.txt & .onnx/.ppn", "OPEN", icon = "◎", onClick = { onSection(SettingsSection.WakePhrases) })
+                SettingsFeatureCard("Humanoid Voice", "Male / Female voice picker", "OPEN", icon = "♪", onClick = { onSection(SettingsSection.VoiceAudio) })
+                SettingsFeatureCard("Audio Sensitivity", "Balanced microphone response", "OPEN", icon = "≋", onClick = { onSection(SettingsSection.WakePhrases) })
             }
-            SettingsFeatureCard(
-                "Voice & Audio",
-                "${if (speechOutput) "Speak responses on" else "Speak responses off"} · ${speechOutputStatusMessage(speechOutputStatus)}",
-                "OPEN",
-                icon = "♪",
-                onClick = { onSection(SettingsSection.VoiceAudio) },
-            )
-            SettingsFeatureCard(
-                "Wake Word & Phrases",
-                "Built-in phrases and up to three custom phrases",
-                if (wakeWordEnabled) "ON" else "OFF",
-                icon = "◉",
-                onClick = { onSection(SettingsSection.WakePhrases) },
-                badgeColor = if (wakeWordEnabled && MaterialTheme.colorScheme.background != Color.White) {
-                    Color(0xFF56D9E7)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            SettingsFeatureCard(
-                "Tools & Security Vault",
-                "Vault, planner, notes, scanner, shortcuts and utilities",
-                "OPEN",
-                icon = "◆",
-                onClick = { onSection(SettingsSection.ToolsVault) },
-            )
-            SettingsFeatureCard(
-                "Hardware & Edge Panel",
-                "Accessibility shortcut, edge status and shake controls",
-                "OPEN",
-                icon = "↯",
-                onClick = { onSection(SettingsSection.HardwareEdge) },
-            )
-            SettingsFeatureCard(
-                "Customize Floating Bot Bubbles",
-                "System-wide dotted bot, volume-key toggle and radial actions",
-                "OPEN",
-                icon = "◌",
-                onClick = { onSection(SettingsSection.FloatingBot) },
-            )
-            SettingsFeatureCard(
-                "Online AI & System",
-                "Optional BYOK endpoint, diagnostics, privacy and help",
-                if (aiConfiguration.enabled) "ON" else "OPEN",
-                icon = "✦",
-                onClick = { onSection(SettingsSection.OnlineSystem) },
-            )
+            SettingsPanel {
+                SettingsCategoryHeader("FLOATING BOT & GESTURES")
+                SettingsFeatureCard("Bot Bubble Display", "On-Demand • Permanent 60.dp Coin", "OPEN", icon = "◌", onClick = { onSection(SettingsSection.FloatingBot) })
+                SettingsFeatureCard("Lockscreen Interaction", "Assistant panel over the lockscreen", "OPEN", icon = "▣", onClick = { onSection(SettingsSection.HardwareEdge) })
+                SettingsFeatureCard("Back-Tap Gestures", "2x / 3x / 4x trigger actions", "OPEN", icon = "↯", onClick = { onSection(SettingsSection.HardwareEdge) })
+                SettingsFeatureCard("Shake & Volume", "Shake trigger • Volume shortcut", "OPEN", icon = "↕", onClick = { onSection(SettingsSection.HardwareEdge) })
+            }
+            SettingsPanel {
+                SettingsCategoryHeader("SMART ACTIONS & AI")
+                SettingsFeatureCard("Default Music App", "Spotify", "OPEN", icon = "♫", accentPurple = true, onClick = { onSection(SettingsSection.ToolsVault) })
+                SettingsFeatureCard("Custom Voice Routines", "Run my voice action", "OPEN", icon = "⚡", accentPurple = true, onClick = { onSection(SettingsSection.HardwareEdge) })
+                SettingsFeatureCard("Personal Offline Memory", "Private local vault", "OPEN", icon = "◆", accentPurple = true, onClick = { onNavigate(Page.Vault) })
+                SettingsFeatureCard("Multi-Key Gemini Pool", if (aiConfiguration.enabled) "Enabled" else "Optional", "OPEN", icon = "✦", accentPurple = true, onClick = { onSection(SettingsSection.OnlineSystem) })
+                SettingsFeatureCard("Battery Alerts", "Proactive low & high notices", "OPEN", icon = "◒", accentPurple = true, onClick = { onNavigate(Page.BatteryAlerts) })
+            }
+            SettingsPanel {
+                SettingsCategoryHeader("SYSTEM & DIAGNOSTICS")
+                SettingsFeatureCard("Battery & Autostart Guard", "OEM optimization guidance", "OPEN", icon = "⛨", onClick = { onSection(SettingsSection.HardwareEdge) })
+                SettingsFeatureCard("Accessibility Screen Vision", "On-screen context actions", "OPEN", icon = "◉", onClick = { onSection(SettingsSection.HardwareEdge) })
+                SettingsFeatureCard("Latency Profiler", "Local response diagnostics", "OPEN", icon = "⌁", onClick = { onNavigate(Page.Diagnostics) })
+                SettingsFeatureCard("Appearance", "Dark • Light • System", "OPEN", icon = "◐", onClick = { onSection(SettingsSection.OnlineSystem) })
+                SettingsFeatureCard("Emergency Quick Mode", "Review configured emergency actions", "OPEN", icon = "!", onClick = { onNavigate(Page.Emergency) })
+            }
             SettingsPanel {
                 Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
                 Text("Version ${BuildConfig.VERSION_NAME} · Made By Love❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1045,30 +1014,79 @@ private fun TriggerActionSettingsPanel() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(trigger.label, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false)
-                Box {
-                    OutlinedButton(onClick = { expanded = true }) {
-                        Text(actions[trigger]?.label ?: trigger.defaultAction.label, maxLines = 1, softWrap = false)
-                    }
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        AssistantAction.entries.forEach { action ->
-                            DropdownMenuItem(
-                                text = { Text(action.label, maxLines = 1, softWrap = false) },
-                                onClick = {
-                                    expanded = false
-                                    AssistantActionSettings.setAction(context, trigger, action)
-                                    actions = actions + (trigger to action)
-                                },
-                            )
-                        }
-                    }
+                OutlinedButton(onClick = { expanded = true }) {
+                    Text(actions[trigger]?.label ?: trigger.defaultAction.label, maxLines = 1, softWrap = false)
                 }
             }
+            if (expanded) {
+                AlertDialog(
+                    onDismissRequest = { expanded = false },
+                    title = { Text(trigger.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AssistantAction.entries.chunked(2).forEach { pair ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    pair.forEach { action ->
+                                        TriggerActionChoice(
+                                            action = action,
+                                            selected = actions[trigger] == action,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            expanded = false
+                                            AssistantActionSettings.setAction(context, trigger, action)
+                                            actions = actions + (trigger to action)
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = { TextButton(onClick = { expanded = false }) { Text("Cancel") } },
+                )
+            }
         }
+
         Text(
             "Voice mapping runs when you say “run my voice action.” Calls open the dialer for review; emergency SMS is not satellite service.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+@Composable
+private fun TriggerActionChoice(
+    action: AssistantAction,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val ai = action == AssistantAction.OPEN_ASSISTANT || action == AssistantAction.AUTO_CLICK_TARGET
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) {
+                Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary))
+            } else {
+                Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
+            },
+        ),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                if (ai) "✨ AI" else "⚡ OFFLINE",
+                color = if (ai) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(action.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -1084,20 +1102,8 @@ private fun isZeroAccessibilityServiceEnabled(context: Context): Boolean {
 
 @Composable
 private fun SettingsPanel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (MaterialTheme.colorScheme.background == Color.White) {
-                MaterialTheme.colorScheme.outline
-            } else {
-                Color(0xFF23283A)
-            },
-        ),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    ZeroGlassCard {
+        Column(verticalArrangement = Arrangement.spacedBy(0.dp), content = content)
     }
 }
 
@@ -1111,51 +1117,39 @@ private fun SettingsFeatureCard(
     borderColor: Color = Color.Unspecified,
     badgeColor: Color = MaterialTheme.colorScheme.primary,
     icon: String = "•",
+    accentPurple: Boolean = false,
     modifier: Modifier = Modifier,
     trailingAction: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val isLight = MaterialTheme.colorScheme.background == Color.White
-    val effectiveBorderColor = when {
-        isLight -> MaterialTheme.colorScheme.outline
-        borderColor != Color.Unspecified -> borderColor
-        highlight -> Color(0xFF26D7E8)
-        else -> Color(0xFF23283A)
+    Column {
+        ZeroSettingTile(
+            title = title,
+            subtitle = summary,
+            icon = icon,
+            accentPurple = accentPurple || highlight,
+            status = badge,
+            showChevron = trailingAction == null,
+            onTrailingClick = trailingAction,
+            enabled = enabled,
+            onClick = onClick,
+        )
+        ZeroHairlineDivider()
     }
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, effectiveBorderColor),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                modifier = Modifier.size(36.dp),
-                shape = CircleShape,
-                color = if (highlight) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer,
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(icon, color = if (highlight) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-            }
-            Spacer(Modifier.width(10.dp))
-            if (trailingAction != null) {
-                TextButton(onClick = trailingAction) { Text(badge, maxLines = 1, softWrap = false) }
-            } else {
-                Text(badge, color = badgeColor, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, softWrap = false)
-            }
-        }
-    }
+}
+
+@Composable
+private fun SettingsCategoryHeader(title: String) {
+    Text(
+        title,
+        modifier = Modifier.padding(bottom = 4.dp),
+        color = MaterialTheme.colorScheme.primary,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.2.sp,
+        maxLines = 1,
+        softWrap = false,
+    )
 }
 
 @Composable
@@ -1166,25 +1160,14 @@ private fun SettingsToggle(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
 ) {
-    SettingsPanel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.Bold)
-                Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                enabled = enabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                ),
-            )
-        }
-    }
+    ZeroSettingTile(
+        title = title,
+        subtitle = summary,
+        icon = "◉",
+        checked = checked,
+        enabled = enabled,
+        onClick = { onCheckedChange(!checked) },
+    )
 }
 
 @Composable
