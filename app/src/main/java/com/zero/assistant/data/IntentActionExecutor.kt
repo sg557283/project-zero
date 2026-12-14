@@ -36,7 +36,7 @@ class IntentActionExecutor(context: Context) {
 
     fun execute(intent: AssistantIntent): IntentActionResult = when (intent) {
         is AssistantIntent.ToggleFlashlight -> toggleFlashlight(intent.turnOn)
-        is AssistantIntent.AdjustBrightness -> adjustBrightness(intent.levelPercent)
+        is AssistantIntent.AdjustBrightness -> adjustBrightness(intent)
         is AssistantIntent.ToggleConnectivity -> openConnectivityPanel(intent.type)
         AssistantIntent.EnableBatterySaver -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS, "Opening battery saver settings.")
         AssistantIntent.OpenUpiScanner -> openPage("Scanner", "Opening ZERO's QR scanner.")
@@ -313,7 +313,7 @@ class IntentActionExecutor(context: Context) {
         val panelAction = when (type) {
             ConnectivityType.WIFI -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS
             ConnectivityType.MOBILE_DATA -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS
-            ConnectivityType.HOTSPOT -> Settings.ACTION_TETHER_SETTINGS
+            ConnectivityType.HOTSPOT -> Settings.ACTION_WIRELESS_SETTINGS
             ConnectivityType.BLUETOOTH -> Settings.ACTION_BLUETOOTH_SETTINGS
         }
         val detail = when (type) {
@@ -341,7 +341,7 @@ class IntentActionExecutor(context: Context) {
             return IntentActionResult.NeedsUserAction("Contacts permission was revoked. Allow Contacts in ZERO's app permissions and try again.")
         } ?: return IntentActionResult.Completed("I could not find ${intent.recipientName} in your contacts.")
         return handler.launchChat(target, intent.messageBody).fold(
-            onSuccess = ::IntentActionResult.Completed,
+            onSuccess = { IntentActionResult.Completed(it) },
             onFailure = { IntentActionResult.NeedsUserAction(it.message ?: "WhatsApp could not open.") },
         )
     }

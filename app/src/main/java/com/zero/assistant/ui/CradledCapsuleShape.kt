@@ -25,7 +25,7 @@ class CradledCapsuleShape(
             arcTo(
                 rect = Rect(centerX - radius, -radius, centerX + radius, radius),
                 startAngleDegrees = 180f,
-                sweepAngleDegrees = 180f,
+                sweepAngleDegrees = -180f,
                 forceMoveTo = false,
             )
             lineTo(size.width - corner, 0f)

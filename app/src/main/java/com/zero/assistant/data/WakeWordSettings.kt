@@ -23,6 +23,7 @@ object WakeWordSettings {
     }
     const val ACTION_START = "com.zero.assistant.action.START_WAKE_WORD"
     const val ACTION_ACTIVATE = "com.zero.assistant.action.ACTIVATE_ZERO"
+    const val ACTION_ONE_SHOT_COMMAND = "com.zero.assistant.action.ONE_SHOT_COMMAND"
     const val ACTION_STOP = "com.zero.assistant.action.STOP_WAKE_WORD"
     const val ACTION_COMMAND = "com.zero.assistant.action.REVIEW_VOICE_COMMAND"
     const val EXTRA_COMMAND = "com.zero.assistant.extra.VOICE_COMMAND"
@@ -189,6 +190,10 @@ object WakeWordSettings {
         transcription: String? = null,
         amplitude: Float = 0f,
     ) {
+        com.zero.assistant.FloatingBotOverlayService.updateExpression(
+            context,
+            faceMode ?: com.zero.assistant.BotFaceMode.Listening.name,
+        )
         context.sendBroadcast(
             android.content.Intent(ACTION_ASSISTANT_PANEL)
                 .setPackage(context.packageName)

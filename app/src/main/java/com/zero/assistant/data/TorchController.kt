@@ -15,7 +15,9 @@ object TorchController {
     private val torchCallback = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
             states[cameraId] = enabled
-            handler.post { callbacks.forEach { it(enabled) } }
+            handler.post {
+                callbacks.forEach { it(enabled) }
+            }
         }
 
         override fun onTorchModeUnavailable(cameraId: String) {

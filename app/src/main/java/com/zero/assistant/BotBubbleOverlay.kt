@@ -117,10 +117,10 @@ internal fun BotBubbleOverlay(
         }
 
         if (radialExpanded.value) {
-            RadialActionButton("UPI", 0, 86f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
-            RadialActionButton("TORCH", 1, 86f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
-            RadialActionButton("SLEEP", 2, 86f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
-            RadialActionButton("SCAN SCREEN", 3, 92f, modifier = Modifier.align(Alignment.TopStart), hoverAction)
+            RadialActionButton("UPI", 0, 86f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
+            RadialActionButton("TORCH", 1, 86f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
+            RadialActionButton("SLEEP", 2, 86f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
+            RadialActionButton("SCAN SCREEN", 3, 92f, modifier = this@Box.run { Modifier.align(Alignment.TopStart) }, hoverAction)
         }
 
         if (!caption.isNullOrBlank()) {

@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -32,7 +34,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,7 +48,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zero.assistant.core.ShakeSensitivity
 import com.zero.assistant.core.AssistantAction
 import com.zero.assistant.core.AssistantTrigger
@@ -51,7 +60,7 @@ import com.zero.assistant.core.SpeechLanguage
 import com.zero.assistant.core.SpeechOutputStatus
 import com.zero.assistant.core.WakePhrase
 import com.zero.assistant.core.WakePhraseConfiguration
-import com.zero.assistant.core.AiProviderContract
+import com.zero.assistant.data.AiProviderConfiguration
 import com.zero.assistant.data.AiProviderSettings
 import com.zero.assistant.data.GeminiRouterRepository
 import com.zero.assistant.data.HardwareActivationSettings
@@ -63,7 +72,183 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
-internal enum class SettingsSection { Hub, VoiceAudio, WakePhrases, ToolsVault, HardwareEdge, OnlineSystem }
+internal enum class SettingsSection { Hub, VoiceAudio, WakePhrases, ToolsVault, HardwareEdge, FloatingBot, OnlineSystem }
+
+@Composable
+internal fun MultiApiProviderSettings(
+    settings: AiProviderSettings,
+    initialConfiguration: AiProviderConfiguration,
+    onConfigurationChanged: (AiProviderConfiguration) -> Unit,
+) {
+    var configuration by remember(settings) { mutableStateOf(initialConfiguration) }
+    var selectedId by remember(settings) { mutableStateOf(configuration.selectedProfileId) }
+    var profileName by remember(settings) {
+        mutableStateOf(configuration.profiles.firstOrNull { it.id == selectedId }?.name.orEmpty())
+    }
+    var endpoint by remember(settings) { mutableStateOf(configuration.endpoint) }
+    var model by remember(settings) { mutableStateOf(configuration.model) }
+    var apiKeyDraft by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var profileMenuExpanded by remember { mutableStateOf(false) }
+
+    fun refreshConfiguration() {
+        configuration = settings.configuration()
+        selectedId = configuration.selectedProfileId
+        val selected = configuration.profiles.firstOrNull { it.id == selectedId }
+        profileName = selected?.name.orEmpty()
+        endpoint = selected?.endpoint.orEmpty()
+        model = selected?.model.orEmpty()
+        apiKeyDraft = ""
+        onConfigurationChanged(configuration)
+    }
+
+    Text("Multiple OpenAI-compatible text API profiles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+    Text(
+        "Supported local commands stay offline. ZERO uses the selected provider only for unsupported questions, after you confirm sending text. Image and web-search APIs are not configured here.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box {
+            OutlinedButton(
+                onClick = { profileMenuExpanded = true },
+                enabled = configuration.profiles.isNotEmpty(),
+            ) {
+                Text(
+                    configuration.profiles.firstOrNull { it.id == selectedId }?.name ?: "Select API profile",
+                    maxLines = 1,
+                )
+            }
+            DropdownMenu(
+                expanded = profileMenuExpanded,
+                onDismissRequest = { profileMenuExpanded = false },
+            ) {
+                configuration.profiles.forEach { profile ->
+                    DropdownMenuItem(
+                        text = { Text(profile.name) },
+                        onClick = {
+                            settings.selectProfile(profile.id)
+                                .onSuccess {
+                                    refreshConfiguration()
+                                    message = null
+                                }
+                                .onFailure { message = it.message ?: "API profile could not be selected." }
+                            profileMenuExpanded = false
+                        },
+                    )
+                }
+            }
+        }
+        TextButton(
+            onClick = {
+                selectedId = null
+                profileName = "API ${configuration.profiles.size + 1}"
+                endpoint = ""
+                model = ""
+                apiKeyDraft = ""
+                message = null
+            },
+            enabled = configuration.profiles.size < AiProviderSettings.MAX_PROFILES,
+        ) { Text("Add API") }
+        TextButton(
+            onClick = {
+                val id = selectedId
+                if (id != null) {
+                    settings.deleteProfile(id)
+                        .onSuccess {
+                            refreshConfiguration()
+                            message = "API profile removed from this device."
+                        }
+                        .onFailure { message = it.message ?: "API profile could not be removed." }
+                }
+            },
+            enabled = selectedId != null,
+        ) { Text("Delete") }
+    }
+    OutlinedTextField(
+        value = profileName,
+        onValueChange = { profileName = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Profile name") },
+        singleLine = true,
+    )
+    SettingsToggle(
+        "Enable Online AI (BYOK)",
+        if (selectedId == null) {
+            "Save this API profile before enabling online AI."
+        } else if (configuration.hasApiKey) {
+            "Online answers are sent only after confirmation."
+        } else {
+            "Save an API key before enabling. Local commands remain available offline."
+        },
+        selectedId != null && configuration.enabled,
+        onCheckedChange = { enabled ->
+            settings.saveConfiguration(endpoint, model, enabled)
+                .onSuccess {
+                    refreshConfiguration()
+                    message = null
+                }
+                .onFailure { message = it.message ?: "Online AI settings could not be saved." }
+        },
+        enabled = selectedId != null,
+    )
+    OutlinedTextField(
+        value = endpoint,
+        onValueChange = { endpoint = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("HTTPS Chat Completions endpoint", maxLines = 1, softWrap = false) },
+        shape = RoundedCornerShape(18.dp),
+        singleLine = true,
+    )
+    OutlinedTextField(
+        value = model,
+        onValueChange = { model = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Provider model identifier", maxLines = 1, softWrap = false) },
+        shape = RoundedCornerShape(18.dp),
+        singleLine = true,
+    )
+    OutlinedTextField(
+        value = apiKeyDraft,
+        onValueChange = { apiKeyDraft = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(if (configuration.hasApiKey && selectedId != null) "Replace API key" else "API key") },
+        visualTransformation = PasswordVisualTransformation(),
+        shape = RoundedCornerShape(18.dp),
+        singleLine = true,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = {
+                settings.saveProfile(selectedId, profileName, endpoint, model, apiKeyDraft)
+                    .onSuccess {
+                        refreshConfiguration()
+                        message = "Profile saved. Each online question still asks before sending."
+                    }
+                    .onFailure { message = it.message ?: "API profile could not be saved." }
+            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
+        ) { Text("Save API profile") }
+        TextButton(
+            onClick = {
+                settings.clearApiKey()
+                refreshConfiguration()
+                message = "Saved API key removed from this device."
+            },
+            enabled = selectedId != null && configuration.hasApiKey,
+        ) { Text("Clear key") }
+    }
+    Text(
+        "API keys are encrypted with Android Keystore. ZERO sends text only after confirmation; microphone audio, reminders, notes, and history are not sent.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+}
 
 @Composable
 internal fun CapsuleSettingsScreen(
@@ -76,7 +261,6 @@ internal fun CapsuleSettingsScreen(
     onThinkingCues: (Boolean) -> Unit,
     speechLanguageTag: String,
     onSpeechLanguage: (String) -> Unit,
-    activeModelId: String?,
     speechOutputStatus: SpeechOutputStatus,
     onTestSpeech: (SpeechLanguage) -> Unit,
     onStopSpeech: () -> Unit,
@@ -110,9 +294,7 @@ internal fun CapsuleSettingsScreen(
     }
     var overlayDesignStyle by remember { mutableStateOf(OverlayPreferencesRepository.style(context)) }
     var wakeSensitivity by remember { mutableStateOf(WakeWordSettings.sensitivity(context)) }
-        var wakeEngine by remember { mutableStateOf(WakeWordSettings.engine(context)) }
-                    "Voice & Wake Word",
-                        SettingsSection.WakePhrases -> "Voice & Wake Word"
+    var wakeEngine by remember { mutableStateOf(WakeWordSettings.engine(context)) }
     var shakeSensitivity by remember { mutableStateOf(HardwareActivationSettings.shakeSensitivity(context)) }
     var editingPhraseId by remember { mutableStateOf<String?>(null) }
     var phraseDraft by remember { mutableStateOf("") }
@@ -136,6 +318,22 @@ internal fun CapsuleSettingsScreen(
     val floatingBotPreferences = remember { com.zero.assistant.data.OverlayVisibilityPreferences(context) }
     val floatingBotModeFlow = floatingBotPreferences.mode.collectAsState(initial = com.zero.assistant.data.OverlayVisibilityMode.ON_DEMAND)
     floatingBotMode = floatingBotModeFlow.value
+    var overlayPermissionGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var floatingBotVolumeEnabled by remember { mutableStateOf(FloatingBotSettings.volumeToggleEnabled(context)) }
+    var bubbleAddMenuExpanded by remember { mutableStateOf(false) }
+    val bubbleActions = remember(context) {
+        mutableStateListOf<BotBubbleAction>().apply { addAll(BotBubbleConfigManager.actions(context)) }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                overlayPermissionGranted = Settings.canDrawOverlays(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val speechOutputReady =
         speechOutputStatus is SpeechOutputStatus.Ready || speechOutputStatus is SpeechOutputStatus.ReadyWithVoice
     val speechEngineReady = speechOutputReady || speechOutputStatus is SpeechOutputStatus.LanguageUnavailable
@@ -154,10 +352,17 @@ internal fun CapsuleSettingsScreen(
         if (section == SettingsSection.Hub) {
             Text("System Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             SettingsFeatureCard(
-                title = "Vosk Local Engine",
-                summary = activeModelId?.let { "$it (On-Device) • Hindi/English" }
-                    ?: "vosk-hi-small-0.22 (On-Device) • Hindi/English · Setting up",
-                badge = "OPEN",
+                "Emergency Quick Mode",
+                "Review configured emergency actions",
+                "OPEN",
+                highlight = false,
+                borderColor = Color(0xFFEF4444),
+                onClick = { onNavigate(Page.Emergency) },
+            )
+            SettingsFeatureCard(
+                title = "On-device Speech Recognition",
+                summary = "Android offline recognizer when installed · Android 12+",
+                badge = "INFO",
                 highlight = true,
                 onClick = { onNavigate(Page.SpeechModels) },
             )
@@ -177,7 +382,11 @@ internal fun CapsuleSettingsScreen(
                 "Built-in phrases and up to three custom phrases",
                 if (wakeWordEnabled) "ON" else "OFF",
                 onClick = { onSection(SettingsSection.WakePhrases) },
-                badgeColor = if (wakeWordEnabled) Color(0xFF56D9E7) else MaterialTheme.colorScheme.onSurfaceVariant,
+                badgeColor = if (wakeWordEnabled && MaterialTheme.colorScheme.background != Color.White) {
+                    Color(0xFF56D9E7)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
             SettingsFeatureCard(
                 "Tools & Security Vault",
@@ -192,6 +401,12 @@ internal fun CapsuleSettingsScreen(
                 onClick = { onSection(SettingsSection.HardwareEdge) },
             )
             SettingsFeatureCard(
+                "Customize Floating Bot Bubbles",
+                "System-wide dotted bot, volume-key toggle and radial actions",
+                "OPEN",
+                onClick = { onSection(SettingsSection.FloatingBot) },
+            )
+            SettingsFeatureCard(
                 "Online AI & System",
                 "Optional BYOK endpoint, diagnostics, privacy and help",
                 if (aiConfiguration.enabled) "ON" else "OPEN",
@@ -199,7 +414,7 @@ internal fun CapsuleSettingsScreen(
             )
             SettingsPanel {
                 Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
-                Text("Version ${BuildConfig.VERSION_NAME} · Made by @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Version ${BuildConfig.VERSION_NAME} · Made By Love❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             Text(
@@ -208,6 +423,7 @@ internal fun CapsuleSettingsScreen(
                     SettingsSection.WakePhrases -> "Wake Word & Phrases"
                     SettingsSection.ToolsVault -> "Tools & Security Vault"
                     SettingsSection.HardwareEdge -> "Hardware & Edge Panel"
+                    SettingsSection.FloatingBot -> "Customize Floating Bot Bubbles"
                     SettingsSection.OnlineSystem -> "Online AI & System"
                     SettingsSection.Hub -> "System Settings"
                 },
@@ -243,16 +459,15 @@ internal fun CapsuleSettingsScreen(
                         enabled = speechEngineReady,
                     )
                     SettingsFeatureCard(
-                        "Vosk Local Recognition",
-                        activeModelId?.let { "$it is active on this device. Typed commands work offline too." }
-                            ?: "The local Hindi model is installing or not ready. Typed commands remain available.",
+                        "Android On-device Recognition",
+                        "Voice commands use Android's on-device recognizer when available. Typed commands always work.",
                         "MODELS",
                         onClick = { onNavigate(Page.SpeechModels) },
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SettingsFeatureCard(
                             "Voice Library",
-                            "Browse offline Android voices",
+                            "Browse optional model downloads",
                             "OPEN",
                             onClick = { onNavigate(Page.SpeechModels) },
                             modifier = Modifier.weight(1f),
@@ -321,14 +536,14 @@ internal fun CapsuleSettingsScreen(
                     }
                     SettingsToggle(
                         "Background Wake Listening",
-                        "Uses offline English keyword spotting with the selected Vosk model as wake fallback.",
+                        "Uses bundled Sherpa offline keyword spotting for the built-in English phrases.",
                         wakeWordEnabled,
                         onWakeWordEnabled,
                     )
                     SettingsPanel {
                         Text("Wake Sensitivity", fontWeight = FontWeight.Bold)
                         Text(
-                            "AGC when supported • Normal: KWS/VAD 0.35 • Low-Voice: 0.20 + 2.8 boost. Hindi/custom use Vosk.",
+                            "Sherpa KWS sensitivity adjusts English wake-phrase detection; custom and Hindi wake phrases are not recognized.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
@@ -353,8 +568,7 @@ internal fun CapsuleSettingsScreen(
                             when {
                                 !phrase.enabled -> "Disabled"
                                 phrase.isDefault -> "Built-in phrase"
-                                activeModelId == null -> "Enabled · waiting for a local model"
-                                else -> "Enabled · included in local wake grammar"
+                                else -> "Saved phrase; bundled Sherpa recognizes only its built-in phrases"
                             },
                             phrase.enabled,
                             { enabled ->
@@ -435,17 +649,9 @@ internal fun CapsuleSettingsScreen(
                     }
                     SettingsFeatureCard("Daily Planner & Notes", "Reminders, tasks and private notes", "PLANNER", onClick = { onNavigate(Page.Planner) })
                     SettingsFeatureCard("Notes", "Browse and manage saved notes", "OPEN", onClick = { onNavigate(Page.Notes) })
-                    SettingsFeatureCard("Knowledge Scanner", "Scan text into local notes", "OPEN", onClick = { onNavigate(Page.Scanner) })
+                    SettingsFeatureCard("Offline OCR", "Scan text into local notes without a network API", "OPEN", onClick = { onNavigate(Page.Scanner) })
                     SettingsFeatureCard("My Shortcuts", "Create and launch saved commands", "OPEN", onClick = { onNavigate(Page.MyShortcuts) })
                     SettingsFeatureCard("Local Utilities & Battery Alerts", "On-device search and power notifications", "OPEN", onClick = { onNavigate(Page.LocalUtilities) })
-                    SettingsFeatureCard(
-                        "Emergency Quick Mode",
-                        "Review configured emergency actions",
-                        "OPEN",
-                        highlight = false,
-                        borderColor = Color(0xFFEF4444),
-                        onClick = { onNavigate(Page.Emergency) },
-                    )
                     SettingsFeatureCard("Battery Alerts", "Configure low and high battery notices", "OPEN", onClick = { onNavigate(Page.BatteryAlerts) })
                 }
                 SettingsSection.HardwareEdge -> {
@@ -629,70 +835,126 @@ internal fun CapsuleSettingsScreen(
                         }
                     }
                     geminiSettingsMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    SettingsToggle(
-                        "Enable Online AI (BYOK)",
-                        "Sends only text after confirmation; microphone audio is never sent.",
-                        aiConfiguration.enabled,
-                        onCheckedChange = { enabled ->
-                            aiProviderSettings.saveConfiguration(aiEndpoint, aiModel, enabled)
-                                .onSuccess { aiConfiguration = aiProviderSettings.configuration(); aiSettingsMessage = null }
-                                .onFailure { aiSettingsMessage = it.message ?: "AI settings could not be saved." }
-                        },
-                    )
-                    OutlinedTextField(
-                        value = aiEndpoint,
-                        onValueChange = { aiEndpoint = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("HTTPS Endpoint", maxLines = 1, softWrap = false) },
-                        shape = RoundedCornerShape(18.dp),
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = aiModel,
-                        onValueChange = { aiModel = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Model Identifier", maxLines = 1, softWrap = false) },
-                        shape = RoundedCornerShape(18.dp),
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = apiKeyDraft,
-                        onValueChange = { apiKeyDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("API Key (Keystore Encrypted)", maxLines = 1, softWrap = false) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = RoundedCornerShape(18.dp),
-                        singleLine = true,
-                    )
-                    ActionPillRow(
-                        listOf(
-                            Triple("Save", false, {
-                                aiProviderSettings.saveConfiguration(aiEndpoint, aiModel, aiConfiguration.enabled)
-                                    .onSuccess {
-                                        if (apiKeyDraft.isBlank() || aiProviderSettings.saveApiKey(apiKeyDraft)) {
-                                            apiKeyDraft = ""
-                                            aiConfiguration = aiProviderSettings.configuration()
-                                            aiSettingsMessage = "Settings saved. Each online question still asks before sending."
-                                        } else aiSettingsMessage = "The API key could not be encrypted by Android Keystore."
-                                    }
-                                    .onFailure { aiSettingsMessage = it.message ?: "AI settings could not be saved." }
-                                Unit
-                            }),
-                            Triple("Clear", false, {
-                                aiProviderSettings.clearApiKey()
-                                aiConfiguration = aiProviderSettings.configuration()
-                                aiSettingsMessage = "Saved API key removed from this device."
-                            }),
-                        ),
-                    )
-                    aiSettingsMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (aiConfiguration.endpoint.isNotBlank()) {
+                }
+                SettingsSection.FloatingBot -> {
+                    SettingsPanel {
+                        Text("System-wide Floating Bot", fontWeight = FontWeight.Bold)
                         Text(
-                            if (AiProviderContract.validHttpsEndpoint(aiEndpoint)) "Endpoint: HTTPS verified" else "Endpoint must use HTTPS.",
+                            if (overlayPermissionGranted) {
+                                "Display-over-other-apps access is granted."
+                            } else {
+                                "ZERO needs Android's display-over-other-apps access to draw above other apps."
+                            },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        Button(
+                            onClick = {
+                                if (overlayPermissionGranted) {
+                                    FloatingBotOverlayService.show(context)
+                                } else {
+                                    FloatingBotOverlayService.requestOverlayPermission(context)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
+                        ) {
+                            Text(if (overlayPermissionGranted) "Preview Floating Bot" else "Grant Overlay Permission")
+                        }
                     }
+                    SettingsToggle(
+                        "Volume Up + Down toggles the bot",
+                        "When enabled, the volume chord shows or hides ZERO. Disable it to restore the configured volume-shortcut action.",
+                        floatingBotVolumeEnabled,
+                        onCheckedChange = {
+                            FloatingBotSettings.setVolumeToggleEnabled(context, it)
+                            floatingBotVolumeEnabled = it
+                        },
+                    )
+                    TextButton(onClick = { onSection(SettingsSection.HardwareEdge) }) {
+                        Text("Configure the Volume Up + Down shortcut")
+                    }
+                    SettingsPanel {
+                        Text("Radial Action Bubbles", fontWeight = FontWeight.Bold)
+                        Text(
+                            "Hold the floating bot, drag to an action, then release. Keep up to ${BotBubbleConfigManager.MAX_BUBBLES} bubbles.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        bubbleActions.forEachIndexed { index, action ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${index + 1}. ${action.label}", modifier = Modifier.weight(1f))
+                                TextButton(
+                                    onClick = {
+                                        val updated = bubbleActions.toMutableList().apply {
+                                            add(index - 1, removeAt(index))
+                                        }
+                                        BotBubbleConfigManager.save(context, updated)
+                                        bubbleActions.clear()
+                                        bubbleActions.addAll(updated)
+                                    },
+                                    enabled = index > 0,
+                                ) { Text("Up") }
+                                TextButton(
+                                    onClick = {
+                                        val updated = bubbleActions.toMutableList().apply {
+                                            add(index + 1, removeAt(index))
+                                        }
+                                        BotBubbleConfigManager.save(context, updated)
+                                        bubbleActions.clear()
+                                        bubbleActions.addAll(updated)
+                                    },
+                                    enabled = index < bubbleActions.lastIndex,
+                                ) { Text("Down") }
+                                TextButton(
+                                    onClick = {
+                                        val updated = bubbleActions.toMutableList().apply { removeAt(index) }
+                                        BotBubbleConfigManager.save(context, updated)
+                                        bubbleActions.clear()
+                                        bubbleActions.addAll(updated)
+                                    },
+                                ) { Text("Remove") }
+                            }
+                        }
+                        Box {
+                            Button(
+                                onClick = { bubbleAddMenuExpanded = true },
+                                enabled = bubbleActions.size < BotBubbleConfigManager.MAX_BUBBLES,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
+                            ) { Text("Add Bubble") }
+                            DropdownMenu(
+                                expanded = bubbleAddMenuExpanded,
+                                onDismissRequest = { bubbleAddMenuExpanded = false },
+                            ) {
+                                BotBubbleAction.entries.filterNot(bubbleActions::contains).forEach { action ->
+                                    DropdownMenuItem(
+                                        text = { Text(action.label) },
+                                        onClick = {
+                                            val updated = bubbleActions + action
+                                            BotBubbleConfigManager.save(context, updated)
+                                            bubbleActions.clear()
+                                            bubbleActions.addAll(updated)
+                                            bubbleAddMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                SettingsSection.OnlineSystem -> {
+                    MultiApiProviderSettings(
+                        settings = aiProviderSettings,
+                        initialConfiguration = aiConfiguration,
+                        onConfigurationChanged = { aiConfiguration = it },
+                    )
                     SettingsFeatureCard("Self-Diagnostics", "Check local models and device services", "OPEN", onClick = { onNavigate(Page.Diagnostics) })
                     SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
                     ActionPillRow(
@@ -707,6 +969,7 @@ internal fun CapsuleSettingsScreen(
                         Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
                         Text("Version 17.07.2007 · Made by @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = { onNavigate(Page.About) }) { Text("About, privacy and diagnostics") }
+                        Text("Version ${BuildConfig.VERSION_NAME} · Made By Love❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -736,7 +999,7 @@ internal fun CapsuleSettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(phraseDraft, { phraseDraft = it }, label = { Text("Phrase") }, singleLine = true)
                     phraseEditorError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    Text("Sherpa KWS covers built-in English phrases; custom phrases use the selected Vosk model's vocabulary.", style = MaterialTheme.typography.bodySmall)
+                    Text("Sherpa KWS covers the included English phrases. Saved custom phrases are not recognized by the bundled model.", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
@@ -812,8 +1075,15 @@ private fun SettingsPanel(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        color = Color(0xFF131620),
-        border = BorderStroke(1.dp, Color(0xFF23283A)),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (MaterialTheme.colorScheme.background == Color.White) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                Color(0xFF23283A)
+            },
+        ),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
@@ -826,19 +1096,26 @@ private fun SettingsFeatureCard(
     badge: String,
     enabled: Boolean = true,
     highlight: Boolean = false,
-    borderColor: Color = if (highlight) Color(0xFF26D7E8) else Color(0xFF23283A),
+    borderColor: Color = Color.Unspecified,
     badgeColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier,
     trailingAction: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val isLight = MaterialTheme.colorScheme.background == Color.White
+    val effectiveBorderColor = when {
+        isLight -> MaterialTheme.colorScheme.onSurface
+        borderColor != Color.Unspecified -> borderColor
+        highlight -> Color(0xFF26D7E8)
+        else -> Color(0xFF23283A)
+    }
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        color = Color(0xFF131620),
-        border = BorderStroke(1.dp, borderColor),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, effectiveBorderColor),
     ) {
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 14.dp),

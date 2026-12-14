@@ -392,9 +392,9 @@ internal class VoiceAudioCapture(
         const val FRAME_SAMPLES = 512
         const val BYTES_PER_SAMPLE = 2
         const val AUDIO_BUFFER_MULTIPLIER = 4
+        const val PRE_ROLL_DURATION_MS = 1_200
         const val PRE_ROLL_FRAMES =
             (SAMPLE_RATE_HZ * PRE_ROLL_DURATION_MS / 1_000 + FRAME_SAMPLES - 1) / FRAME_SAMPLES
-        const val PRE_ROLL_DURATION_MS = 1_200
         const val STOP_JOIN_TIMEOUT_MS = 1_000L
         const val NANOS_PER_MILLI = 1_000_000L
         const val BARGE_IN_VAD_THRESHOLD = 0.65f

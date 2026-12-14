@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 interface WakeWordEngine : AutoCloseable {
     val engineType: WakeWordEngineType
     fun reload(): Boolean
-    fun close()
+    override fun close()
 }
 
 class SherpaKwsEngine(context: Context) : WakeWordEngine {

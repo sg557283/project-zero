@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.StatFs
 import android.provider.Settings
+import android.speech.SpeechRecognizer
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraCharacteristics
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,20 @@ internal fun SelfDiagnosticsScreen(modifier: Modifier, vaultManager: VaultManage
                 Text(check.message)
                 Text("Fix: ${check.fix}", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
             } }
+            val crashLog = remember(revision) {
+                File(context.filesDir, "diagnostics/crashes.log")
+                    .takeIf(File::isFile)
+                    ?.readText()
+                    ?.takeLast(6_000)
+            }
+            if (crashLog != null) {
+                androidx.compose.material3.Card {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Recent crash log", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                        Text(crashLog, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
         androidx.compose.material3.Card {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -124,8 +139,21 @@ private fun diagnostics(context: Context, vaultManager: VaultManager, activeMode
     val torchAvailable = runCatching { cameraManager.cameraIdList.any { cameraManager.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } }.getOrDefault(false)
     return listOf(
         Diagnostic("Microphone and wake word", if (mic) service else "Microphone permission is missing. $service", if (mic) "Keep ZERO open or enable the wake service; Android power controls can still stop it." else "Grant Microphone permission in app settings, then enable wake listening."),
-        Diagnostic("Speech recognition", if (activeModelId != null) "Installed recognition model: $activeModelId." else "No recognition model is reported as installed.", "Open Voice Library and install or activate an available offline model."),
-        Diagnostic("Text-to-speech", "Android local voice availability is checked by Voice Library.", "Open Voice Library to inspect installed local voices and install missing voice data in Android settings."),
+        Diagnostic(
+            "Speech recognition",
+            if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                "Android reports an on-device recognizer is available."
+            } else {
+                "Android does not report an on-device recognizer on this device."
+            },
+            "Install offline recognition data in Android voice settings, or use typed commands.",
+        ),
+        Diagnostic(
+            "Vosk speech model",
+            if (activeModelId != null) "Installed recognition model: $activeModelId." else "No recognition model is reported as installed.",
+            "Open Voice Library and install or activate an available offline model.",
+        ),
+        Diagnostic("Text-to-speech", "Spoken output uses the configured local speech engine.", "Open Voice & Audio settings to check output status."),
         Diagnostic("Vault storage", "$vaultState Available private storage: $availableMb MB.", if (availableMb < 25) "Free at least 25 MB before importing files." else "No action required."),
         Diagnostic("Notifications", if (notifications) "Notification permission is granted or not required on this Android version." else "Notification permission is missing.", "Allow Notifications in app settings so reminders and foreground controls can appear."),
         Diagnostic("Battery restrictions", if (lowMemory) "This device reports low-memory mode." else "No low-RAM device flag is reported.", "If wake listening stops, review Android battery optimization and keep the foreground notification visible."),

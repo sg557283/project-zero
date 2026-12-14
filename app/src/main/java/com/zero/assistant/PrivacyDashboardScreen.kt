@@ -18,7 +18,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +51,7 @@ internal fun PrivacyDashboardScreen(
     val installedModels by modelManager.states.collectAsState()
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Privacy & system", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        DashboardRow("Speech recognition", "Android on-device recognizer when installed; Sherpa English wake model bundled")
         DashboardRow("Speech model", activeModelId ?: "No active model")
         val installedNames = modelManager.catalog.models.filter { installedModels[it.id] is ModelTransferState.Installed }.joinToString { it.name }
         DashboardRow("Installed speech models", installedNames.ifBlank { "None installed" })
@@ -74,12 +74,12 @@ internal fun PrivacyDashboardScreen(
             TextButton(onClick = onOpenAppSettings) { Text("App permissions") }
             TextButton(onClick = { confirmClear = true }) { Text("Clear history") }
         }
+        if (installedModels.isEmpty()) Text("Model inventory is loading.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { onNavigate(Page.Planner) }) { Text("Reminders") }
             TextButton(onClick = { onNavigate(Page.Notes) }) { Text("Notes") }
             TextButton(onClick = { onNavigate(Page.MyShortcuts) }) { Text("Shortcuts") }
         }
-        if (installedModels.isEmpty()) Text("Model inventory is loading.", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false },
