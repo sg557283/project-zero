@@ -40,9 +40,19 @@ jobs:
       - name: Build debug and release APKs
         run: ./gradlew assembleDebug assembleRelease
 
+      - name: Package validated debug ZIP
+        run: ./gradlew packageDebugZip
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: ZERO-Assist-APKs
           path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: Upload validated debug ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZERO-Assist-ZIP
+          path: app/build/downloadable/Zero-Assistant.zip
           if-no-files-found: error
