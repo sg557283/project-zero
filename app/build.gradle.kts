@@ -36,6 +36,17 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests.all { test ->
+            test.testLogging {
+                events("failed")
+                showExceptions = true
+                showCauses = true
+                showStackTraces = true
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
