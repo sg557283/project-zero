@@ -71,4 +71,18 @@ class BotAvatarSpecRepositoryTest {
         assertEquals(neutral.size, surprised.size)
         assertTrue(neutral.zip(surprised).any { (still, expressive) -> still.radiusDp != expressive.radiusDp })
     }
+
+    @Test
+    fun newHomeOrbDesignsLoadExactPalettesAndGenerateProceduralArtwork() {
+        val spec = BotAvatarSpecRepository.parse(File("src/main/assets/bot_avatars_spec.json").readText())
+        val mandala = spec.avatar("sacred_mandala")
+        val muse = spec.avatar("halftone_muse")
+
+        assertEquals("MANDALA", mandala.type)
+        assertEquals("#7EC8E3", mandala.colors.outerPetal)
+        assertEquals(8.0f, mandala.animation.outerRotationDegPerSec)
+        assertEquals("HALFTONE_PORTRAIT", muse.type)
+        assertEquals("#38BDF8", muse.colors.dotAccent)
+        assertTrue(BotAvatarArtwork.dots(muse, 160f, 0f, 0f, false).size > 500)
+    }
 }

@@ -8,9 +8,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -87,6 +90,7 @@ internal fun inferOrbEmotionCue(response: String?): OrbEmotionCue {
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun AssistantOrb(
     modifier: Modifier = Modifier,
     size: Dp = 260.dp,
@@ -95,8 +99,10 @@ internal fun AssistantOrb(
     reduceMotion: Boolean = false,
     onClick: (() -> Unit)? = null,
     emotionCue: OrbEmotionCue = OrbEmotionCue.Neutral,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val haptic = LocalHapticFeedback.current
     val orbView = remember { AtomicReference<OrganicOrbView?>(null) }
 
     DisposableEffect(lifecycleOwner, orbView) {
@@ -117,8 +123,17 @@ internal fun AssistantOrb(
     val orbModifier = modifier
         .defaultMinSize(minWidth = size, minHeight = size)
         .then(
-            if (onClick != null) {
-                Modifier.clickable(role = Role.Button, onClick = onClick)
+            if (onClick != null || onLongClick != null) {
+                Modifier.combinedClickable(
+                    role = Role.Button,
+                    onClick = { onClick?.invoke() },
+                    onLongClick = onLongClick?.let {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            it()
+                        }
+                    },
+                )
             } else {
                 Modifier
             },

@@ -18,6 +18,7 @@ internal data class BotAvatarDefinition(
     val id: String = "",
     val name: String = "",
     val mode: String = "",
+    val type: String? = null,
     val grid_resolution: String? = null,
     val dot_min_radius_dp: Float? = null,
     val dot_max_radius_dp: Float? = null,
@@ -49,6 +50,19 @@ internal data class BotAvatarColors(
     val inner_lotus: String? = null,
     val mirror_dots: String? = null,
     val center_core: String? = null,
+    val outerPetal: String? = null,
+    val violetRing: String? = null,
+    val magentaRing: String? = null,
+    val softPinkBase: String? = null,
+    val cyanWave: String? = null,
+    val goldAccent: String? = null,
+    val mirrorTint: String? = null,
+    val centerSilver: String? = null,
+    val omStroke: String? = null,
+    val background: String? = null,
+    val dotPrimary: String? = null,
+    val dotAccent: String? = null,
+    val auraGlow: String? = null,
 )
 
 internal data class BotAvatarAnimation(
@@ -63,6 +77,17 @@ internal data class BotAvatarAnimation(
     val idle_pulse_duration_ms: Int? = null,
     val speaking_zoom_max: Float? = null,
     val ring_counter_rotation_deg_per_sec: Float? = null,
+    val outerRotationDegPerSec: Float? = null,
+    val innerCounterRotationDegPerSec: Float? = null,
+    val breathingMinScale: Float? = null,
+    val breathingMaxScale: Float? = null,
+    val breathingPeriodMs: Int? = null,
+    val speakingBoostMultiplier: Float? = null,
+    val hairWaveSpeed: Float? = null,
+    val hairWaveAmplitudeDp: Float? = null,
+    val winkMinIntervalMs: Int? = null,
+    val winkMaxIntervalMs: Int? = null,
+    val winkDurationMs: Int? = null,
 )
 
 internal object BotAvatarSpecRepository {
@@ -91,14 +116,16 @@ internal object BotAvatarSpecRepository {
         spec.theme_palette.values.forEach(::validateHex)
         val expectedIds = setOf(
             "halftone_side_dissolve", "stipple_3d_face", "classic_halftone_portrait",
-            "expressive_halftone_moon", "sacred_mandala_orb",
+            "expressive_halftone_moon", "sacred_mandala_orb", "sacred_mandala", "halftone_muse",
         )
         require(spec.avatars.map { it.id }.toSet() == expectedIds && spec.avatars.size == expectedIds.size) {
             "Bot avatar definitions are missing, duplicated, or unexpected"
         }
         spec.avatars.forEach { avatar ->
             require(avatar.name.isNotBlank()) { "Avatar name is missing for ${avatar.id}" }
-            require(avatar.mode in setOf("INTERACTIVE_FACE", "PUMPING_DESIGN")) {
+            require(avatar.mode in setOf("INTERACTIVE_FACE", "PUMPING_DESIGN") ||
+                avatar.type in setOf("MANDALA", "HALFTONE_PORTRAIT")
+            ) {
                 "Invalid mode for avatar ${avatar.id}"
             }
             avatar.colors.hexColors().forEach(::validateHex)
@@ -118,6 +145,16 @@ internal object BotAvatarSpecRepository {
             avatar.animation.mouth_lip_sync_gain?.let { require(it in 0f..3f) }
             avatar.animation.blink_interval_ms?.let { require(it in 500..20_000) }
             avatar.animation.idle_pulse_duration_ms?.let { require(it in 500..20_000) }
+            avatar.animation.breathingPeriodMs?.let { require(it in 500..20_000) }
+            avatar.animation.breathingMinScale?.let { require(it in 0.5f..1.5f) }
+            avatar.animation.breathingMaxScale?.let { require(it in 0.5f..1.5f) }
+            avatar.animation.winkMinIntervalMs?.let { require(it in 500..20_000) }
+            avatar.animation.winkMaxIntervalMs?.let {
+                require(it in 500..20_000 && it >= (avatar.animation.winkMinIntervalMs ?: 0))
+            }
+            avatar.animation.winkDurationMs?.let { require(it in 50..1_000) }
+            avatar.animation.hairWaveAmplitudeDp?.let { require(it in 0f..20f) }
+            avatar.animation.speakingBoostMultiplier?.let { require(it in 0.5f..3f) }
         }
         return spec
     }
@@ -130,6 +167,8 @@ internal object BotAvatarSpecRepository {
         base, primary_dots, shadow_dots, aura_glow, highlight_stipple, midtone_stipple,
         eye_focus, secondary_dots, ring_stroke, face_dots, brow_mouth_accent,
         outer_petals, mid_scallops, inner_lotus, mirror_dots, center_core,
+        outerPetal, violetRing, magentaRing, softPinkBase, cyanWave, goldAccent,
+        mirrorTint, centerSilver, omStroke, background, dotPrimary, dotAccent, auraGlow,
     )
 
     private val HEX_PATTERN = Regex("#[0-9A-Fa-f]{6}")
@@ -142,6 +181,9 @@ internal data class AvatarDot(
     val radiusDp: Float,
     val color: String,
     val alpha: Float = 1f,
+    val isHair: Boolean = false,
+    val hairPhase: Float = 0f,
+    val isLeftEye: Boolean = false,
 )
 
 internal object BotAvatarArtwork {
@@ -154,8 +196,82 @@ internal object BotAvatarArtwork {
         emotion: String? = null,
     ): List<AvatarDot> = when (avatar.id) {
         "stipple_3d_face" -> stippleDots(avatar, diameterPx, phase, amplitude, speaking)
+        "halftone_muse" -> halftoneMuseDots(avatar, diameterPx, phase)
         else -> halftoneDots(avatar, diameterPx, phase, amplitude, speaking, emotion)
     }
+
+    private fun halftoneMuseDots(
+        avatar: BotAvatarDefinition,
+        diameterPx: Float,
+        phase: Float,
+    ): List<AvatarDot> {
+        val colors = avatar.colors
+        val output = ArrayList<AvatarDot>(MUSE_GRID_SIZE * MUSE_GRID_SIZE)
+        val speed = avatar.animation.hairWaveSpeed ?: 1.8f
+        val amplitudePx = avatar.animation.hairWaveAmplitudeDp ?: 2.6f
+        val winkMinInterval = avatar.animation.winkMinIntervalMs ?: 3_400
+        val winkMaxInterval = avatar.animation.winkMaxIntervalMs ?: 6_200
+        val winkDuration = avatar.animation.winkDurationMs ?: 190
+        val elapsedMs = phase * 1_000f
+        var winkStartMs = 0f
+        var winkIndex = 0
+        while (winkIndex < MAX_WINKS_PER_CYCLE) {
+            val interval = winkMinInterval +
+                (winkIndex * WINK_INTERVAL_STEP_MS) % (winkMaxInterval - winkMinInterval + 1)
+            if (elapsedMs - winkStartMs < interval) break
+            winkStartMs += interval
+            winkIndex += 1
+        }
+        val winking = elapsedMs - winkStartMs < winkDuration
+        for (row in 0 until MUSE_GRID_SIZE) {
+            for (column in 0 until MUSE_GRID_SIZE) {
+                val x = column / (MUSE_GRID_SIZE - 1f) * 2f - 1f
+                val y = row / (MUSE_GRID_SIZE - 1f) * 2f - 1f
+                val headWidth = 0.56f + 0.08f * (1f - kotlin.math.abs(y))
+                val hairline = -0.62f + 0.10f * kotlin.math.sin(x * 5f + phase * speed)
+                val face = x in -headWidth..(headWidth * 0.78f) && y in -0.56f..0.72f
+                val hair = x in -0.72f..0.48f && y in -0.86f..hairline
+                val neck = x in -0.20f..0.30f && y in 0.56f..0.88f
+                if (!face && !hair && !neck) continue
+                val leftEye = kotlin.math.abs(x + 0.22f) < 0.10f && kotlin.math.abs(y + 0.18f) < 0.055f
+                val rightEye = kotlin.math.abs(x - 0.22f) < 0.10f && kotlin.math.abs(y + 0.18f) < 0.055f
+                val mouth = kotlin.math.abs(x) < 0.16f && kotlin.math.abs(y - 0.42f) < 0.055f
+                val wave = if (hair) {
+                    kotlin.math.sin(phase * speed + row * 0.28f) * amplitudePx /
+                        (diameterPx * 0.5f).coerceAtLeast(1f)
+                } else 0f
+                val eyeSquash = winking && leftEye
+                output += AvatarDot(
+                    x = (x + wave).coerceIn(-1f, 1f),
+                    y = y,
+                    radiusDp = when {
+                        (leftEye && !eyeSquash) || rightEye -> 1.5f
+                        mouth -> 1.15f
+                        hair -> 0.75f + ((row + column) % 4) * 0.14f
+                        else -> 0.55f + ((row * 3 + column) % 5) * 0.12f
+                    },
+                    color = if (mouth || leftEye || rightEye || ((row + column) % 9 == 0)) {
+                        colors.dotAccent ?: "#38BDF8"
+                    } else {
+                        colors.dotPrimary ?: "#E0F2FE"
+                    },
+                    alpha = when {
+                        eyeSquash -> 0.14f
+                        hair -> 0.82f
+                        else -> 0.94f
+                    },
+                    isHair = hair,
+                    hairPhase = row * 0.28f,
+                    isLeftEye = leftEye,
+                )
+            }
+        }
+        return output
+    }
+
+    private const val MUSE_GRID_SIZE = 42
+    private const val WINK_INTERVAL_STEP_MS = 733
+    private const val MAX_WINKS_PER_CYCLE = 32
 
     private fun halftoneDots(
         avatar: BotAvatarDefinition,

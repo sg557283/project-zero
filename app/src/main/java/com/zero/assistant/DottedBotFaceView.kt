@@ -196,13 +196,14 @@ internal class DottedBotFaceView(
             BotAvatarStyle.HALFTONE_PORTRAIT_FACE,
             BotAvatarStyle.HALFTONE_SIDE_DISSOLVE,
             BotAvatarStyle.CLASSIC_HALFTONE_PORTRAIT,
+            BotAvatarStyle.HALFTONE_MUSE,
             BotAvatarStyle.EXPRESSIVE_HALFTONE_MOON,
             BotAvatarStyle.PARTICLE_STIPPLE_FACE,
             -> {
                 val diameter = radius * 2f
                 val speaking = expression == BotFaceMode.Speaking
                 val amplitude = if (speaking) (sin(now / 90f) * 0.5f + 0.5f) else 0f
-                val base = avatarSpec.colors.base ?: "#080A0F"
+                val base = avatarSpec.colors.background ?: avatarSpec.colors.base ?: "#080A0F"
                 bubblePaint.color = Color.parseColor(base)
                 bubblePaint.alpha = alpha
                 canvas.drawCircle(cx, cy, radius * 0.98f, bubblePaint)
@@ -249,16 +250,28 @@ internal class DottedBotFaceView(
                     canvas.drawCircle(cx, cy, radius * 0.94f, facePaint)
                     facePaint.style = Paint.Style.FILL
                 }
+                avatarSpec.colors.auraGlow?.let { aura ->
+                    facePaint.style = Paint.Style.STROKE
+                    facePaint.strokeWidth = dp(1.2f)
+                    facePaint.color = Color.parseColor(aura)
+                    facePaint.alpha = (alpha * 0.6f).toInt()
+                    canvas.drawCircle(cx, cy, radius * 0.94f, facePaint)
+                    facePaint.style = Paint.Style.FILL
+                }
             }
-            BotAvatarStyle.MANDALA_GEOMETRIC_ORB -> {
+            BotAvatarStyle.MANDALA_GEOMETRIC_ORB,
+            BotAvatarStyle.SACRED_MANDALA,
+            -> {
                 val animation = avatarSpec.animation
-                val minZoom = animation.idle_zoom_min ?: 0.96f
-                val maxZoom = animation.idle_zoom_max ?: 1.04f
-                val pulseDuration = animation.idle_pulse_duration_ms ?: 2_400
+                val newMandala = avatarStyle == BotAvatarStyle.SACRED_MANDALA
+                val minZoom = animation.breathingMinScale ?: animation.idle_zoom_min ?: 0.96f
+                val maxZoom = animation.breathingMaxScale ?: animation.idle_zoom_max ?: 1.04f
+                val pulseDuration = animation.breathingPeriodMs ?: animation.idle_pulse_duration_ms ?: 2_400
                 val cycle = (now % pulseDuration) / pulseDuration.toFloat()
                 val breathing = minZoom + (maxZoom - minZoom) * (0.5f - 0.5f * cos(cycle * Math.PI * 2).toFloat())
                 val audioAmplitude = if (expression == BotFaceMode.Speaking) (sin(now / 90f) * 0.5f + 0.5f) else 0f
-                val speakingZoom = animation.speaking_zoom_max ?: 1.10f
+                val speakingZoom = animation.speaking_zoom_max
+                    ?: (breathing * (animation.speakingBoostMultiplier ?: 1f))
                 canvas.save()
                 canvas.scale(
                     breathing + audioAmplitude * (speakingZoom - breathing),
@@ -267,20 +280,33 @@ internal class DottedBotFaceView(
                     cy,
                 )
                 val colors = avatarSpec.colors
-                bubblePaint.color = Color.parseColor(colors.base ?: "#080A0F")
+                bubblePaint.color = Color.parseColor(
+                    if (newMandala) colors.softPinkBase ?: "#F8BBD0" else colors.base ?: "#080A0F",
+                )
                 bubblePaint.alpha = alpha
                 canvas.drawCircle(cx, cy, radius * 1.08f, bubblePaint)
                 val ringCount = avatarSpec.concentric_rings ?: 6
                 val petalsPerRing = avatarSpec.petals_per_ring ?: 12
-                val rotationSpeed = animation.ring_counter_rotation_deg_per_sec ?: 6f
+                val rotationSpeed = if (newMandala) {
+                    animation.outerRotationDegPerSec ?: 8f
+                } else {
+                    animation.ring_counter_rotation_deg_per_sec ?: 6f
+                }
                 for (ring in 1..ringCount) {
-                    val ringRotation = phase * rotationSpeed * if (ring % 2 == 0) -1f else 1f
+                    val ringRotation = if (newMandala && ring < ringCount / 2) {
+                        phase * (animation.innerCounterRotationDegPerSec ?: -5f)
+                    } else {
+                        phase * rotationSpeed * if (ring % 2 == 0) -1f else 1f
+                    }
                     val ringRadius = radius * ring / ringCount
                     facePaint.style = Paint.Style.STROKE
                     facePaint.strokeWidth = dp(0.65f + ring * 0.13f)
                     facePaint.color = Color.parseColor(
                         when {
-                            ring == 1 -> colors.inner_lotus ?: "#F43F5E"
+                            ring == 1 -> if (newMandala) colors.magentaRing ?: "#FF1E6E" else colors.inner_lotus ?: "#F43F5E"
+                            newMandala && ring % 3 == 0 -> colors.cyanWave ?: "#00B4D8"
+                            newMandala && ring % 2 == 0 -> colors.violetRing ?: "#B388FF"
+                            newMandala -> colors.outerPetal ?: "#7EC8E3"
                             ring % 2 == 0 -> colors.mid_scallops ?: "#00E5D4"
                             else -> colors.outer_petals ?: "#8B5CF6"
                         },
@@ -298,7 +324,10 @@ internal class DottedBotFaceView(
                         val innerRadius = petalRadius - radius * 0.10f
                         facePaint.color = Color.parseColor(
                             when {
-                                ring == 1 -> colors.inner_lotus ?: "#F43F5E"
+                                ring == 1 -> if (newMandala) colors.magentaRing ?: "#FF1E6E" else colors.inner_lotus ?: "#F43F5E"
+                                newMandala && ring % 3 == 0 -> colors.cyanWave ?: "#00B4D8"
+                                newMandala && ring % 2 == 0 -> colors.violetRing ?: "#B388FF"
+                                newMandala -> colors.outerPetal ?: "#7EC8E3"
                                 ring % 2 == 0 -> colors.mid_scallops ?: "#00E5D4"
                                 else -> colors.outer_petals ?: "#8B5CF6"
                             },
@@ -314,7 +343,9 @@ internal class DottedBotFaceView(
                         )
                         facePaint.color = Color.parseColor(
                             when {
-                                ring == 1 -> colors.center_core ?: "#FFFFFF"
+                                ring == 1 -> if (newMandala) colors.centerSilver ?: "#E2E8F0" else colors.center_core ?: "#FFFFFF"
+                                newMandala && ring == ringCount -> colors.goldAccent ?: "#FFD60A"
+                                newMandala -> colors.mirrorTint ?: "#E0F7FA"
                                 ring == ringCount -> colors.mirror_dots ?: "#FACC15"
                                 ring % 2 == 0 -> colors.mid_scallops ?: "#00E5D4"
                                 else -> colors.outer_petals ?: "#8B5CF6"
@@ -323,12 +354,12 @@ internal class DottedBotFaceView(
                         canvas.drawCircle(pointX, pointY, dp(0.75f + ring * 0.12f), facePaint)
                     }
                 }
-                facePaint.color = Color.parseColor(colors.inner_lotus ?: "#F43F5E")
+                facePaint.color = Color.parseColor(if (newMandala) colors.omStroke ?: "#111827" else colors.inner_lotus ?: "#F43F5E")
                 facePaint.style = Paint.Style.STROKE
                 facePaint.strokeWidth = dp(1.1f)
                 canvas.drawCircle(cx, cy, radius * 0.20f, facePaint)
                 facePaint.style = Paint.Style.FILL
-                facePaint.color = Color.parseColor(colors.center_core ?: "#FFFFFF")
+                facePaint.color = Color.parseColor(if (newMandala) colors.centerSilver ?: "#E2E8F0" else colors.center_core ?: "#FFFFFF")
                 canvas.drawCircle(cx, cy, radius * 0.11f, facePaint)
                 canvas.restore()
             }

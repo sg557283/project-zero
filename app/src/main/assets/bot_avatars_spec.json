@@ -105,6 +105,48 @@
         "speaking_zoom_max": 1.10,
         "ring_counter_rotation_deg_per_sec": 6.0
       }
+    },
+    {
+      "id": "sacred_mandala",
+      "name": "Sacred Mandala",
+      "type": "MANDALA",
+      "colors": {
+        "outerPetal": "#7EC8E3",
+        "violetRing": "#B388FF",
+        "magentaRing": "#FF1E6E",
+        "softPinkBase": "#F8BBD0",
+        "cyanWave": "#00B4D8",
+        "goldAccent": "#FFD60A",
+        "mirrorTint": "#E0F7FA",
+        "centerSilver": "#E2E8F0",
+        "omStroke": "#111827"
+      },
+      "animation": {
+        "outerRotationDegPerSec": 8.0,
+        "innerCounterRotationDegPerSec": -5.0,
+        "breathingMinScale": 0.96,
+        "breathingMaxScale": 1.04,
+        "breathingPeriodMs": 3600,
+        "speakingBoostMultiplier": 1.6
+      }
+    },
+    {
+      "id": "halftone_muse",
+      "name": "Halftone Muse",
+      "type": "HALFTONE_PORTRAIT",
+      "colors": {
+        "background": "#070B14",
+        "dotPrimary": "#E0F2FE",
+        "dotAccent": "#38BDF8",
+        "auraGlow": "#0284C7"
+      },
+      "animation": {
+        "hairWaveSpeed": 1.8,
+        "hairWaveAmplitudeDp": 2.6,
+        "winkMinIntervalMs": 3400,
+        "winkMaxIntervalMs": 6200,
+        "winkDurationMs": 190
+      }
     }
   ]
 }

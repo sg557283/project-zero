@@ -28,7 +28,7 @@ Sherpa-ONNX currently supplies Silero VAD and keyword spotting; wake-command tra
 
 - Open YouTube, WhatsApp, Camera, and Android Settings when installed.
 - Use Home's animated orb and actionable suggestions for YouTube, planner, battery, camera, time, WhatsApp, and notes. Settings and History remain accessible from the top bar.
-- Choose Classic LED, JSON-driven halftone portraits, Particle Stipple, Mandala Orb, or a gallery image from Settings → Floating Bot → Bot Face & Design Style. The selected design is shared by the Home hero and floating bot; `app/src/main/assets/bot_avatars_spec.json` defines the avatar palettes, dot grids, and motion settings. Custom images can use a talking pulse or a breathing design animation.
+- Choose Classic LED, JSON-driven halftone portraits, Particle Stipple, Mandala Orb, Sacred Mandala, Halftone Muse, or a gallery image from Settings → Floating Bot → Bot Face & Design Style. The selected design is shared by the Home hero and floating bot; long-press the Home orb for a quick switch between Sacred Mandala and Halftone Muse. `app/src/main/assets/bot_avatars_spec.json` defines the avatar palettes, dot grids, and motion settings. These procedural designs require no image assets. Custom images can use a talking pulse or a breathing design animation.
 - Use offline Hinglish controls such as `Andhera ho raha hai light jalao`, `Thoda volume badhao`, `Brightness thodi kam kar do`, and `Net band karo`. Relative volume/brightness changes are clamped to device limits; Android opens its connectivity panel for user-confirmed network changes.
 - Turn the flashlight on/off on supported hardware after runtime camera permission.
 - Tell local time and battery status, show help, and maintain up to 50 local command-history entries.

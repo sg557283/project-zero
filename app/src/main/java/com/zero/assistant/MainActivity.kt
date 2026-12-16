@@ -38,6 +38,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +49,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -80,6 +83,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -639,6 +643,7 @@ private fun StartupHomeScreen(
     onSuggestion: (HomeSuggestion) -> Unit,
     onUnavailableAction: () -> Unit,
 ) {
+    val context = LocalContext.current
     LaunchedEffect(Unit) {
         androidx.compose.runtime.withFrameNanos { }
         ZeroApplication.recordFirstFrame()
@@ -672,6 +677,9 @@ private fun StartupHomeScreen(
                 onOpenTools = { onNavigate(Page.Settings) },
                 onNavigate = onNavigate,
                 onAvatarSettings = { onNavigate(Page.Settings) },
+                onAvatarStyleSelected = { style ->
+                    BotAvatarPreferences.saveStyle(context, style)
+                },
             )
             if (failure != null) {
                 Card(
@@ -821,6 +829,7 @@ private fun ZeroApp(
     val accessibilityPreferences = remember { context.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE) }
     val themePreferences = remember { ZeroThemePreferences(context) }
     var themeMode by remember { mutableStateOf(themePreferences.mode()) }
+    var homeAvatarStyle by remember { mutableStateOf(BotAvatarPreferences.style(context)) }
     val aiProviderSettings = remember { AiProviderSettings(context) }
     val vaultManager = remember { VaultManager(context) }
     val aiRequestScope = rememberCoroutineScope()
@@ -898,6 +907,15 @@ private fun ZeroApp(
     val lines = rememberSaveable(saver = chatSaver) { mutableStateListOf(ChatLine(true, "Hi, I'm ZERO. What can I do for you?")) }
     lateinit var dispatchCommand: (String, (() -> Unit)?) -> Unit
     lateinit var dispatchCommandInternal: (String, (() -> Unit)?, Boolean) -> Unit
+
+    DisposableEffect(context) {
+        val avatarPreferences = context.getSharedPreferences("zero_bot_avatar", Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "style") homeAvatarStyle = BotAvatarPreferences.style(context)
+        }
+        avatarPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { avatarPreferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     DisposableEffect(wakePreferences) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -1629,7 +1647,7 @@ private fun ZeroApp(
                         else -> OrbActivity.Idle
                     },
                     reducedMotion = reducedMotion,
-                    avatarStyle = BotAvatarPreferences.style(context),
+                    avatarStyle = homeAvatarStyle,
                     avatarImageUri = BotAvatarPreferences.imageUri(context),
                     avatarMotion = BotAvatarPreferences.customMotion(context),
                     batteryStatus = batteryStatus,
@@ -1679,6 +1697,10 @@ private fun ZeroApp(
                     onAvatarSettings = {
                         navigateTo(Page.Settings)
                         settingsSection = SettingsSection.FloatingBot
+                    },
+                    onAvatarStyleSelected = { style ->
+                        BotAvatarPreferences.saveStyle(context, style)
+                        homeAvatarStyle = style
                     },
                 )
                 Page.History -> HistoryScreen(Modifier.padding(padding), history.recent(), onClear = { history.clear(); notice = "History cleared from this device." }, notice = notice)
@@ -2092,6 +2114,7 @@ private fun ZeroApp(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun HomeScreen(
     modifier: Modifier,
     lines: List<ChatLine>,
@@ -2119,9 +2142,11 @@ private fun HomeScreen(
     onOpenTools: () -> Unit,
     onNavigate: (Page) -> Unit,
     onAvatarSettings: () -> Unit,
+    onAvatarStyleSelected: (BotAvatarStyle) -> Unit,
 ) {
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
     var importantExpanded by rememberSaveable { mutableStateOf(true) }
+    var showOrbStyleSwitcher by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val latestAssistantResponse = lines.lastOrNull { it.fromZero }?.text
     val emotionCue = remember(latestAssistantResponse) { inferOrbEmotionCue(latestAssistantResponse) }
@@ -2180,14 +2205,20 @@ private fun HomeScreen(
                             ),
                         ),
                         RoundedCornerShape(24.dp),
-                    )
-                    .clickable(role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (isListening) onStopListening else onMic()
-                    },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.size(260.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.size(260.dp).combinedClickable(
+                        role = Role.Button,
+                        onClick = { if (isListening) onStopListening() else onMic() },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showOrbStyleSwitcher = true
+                        },
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     BotAvatarFace(
                         style = avatarStyle,
                         state = if (wakeWordError != null || notice != null) {
@@ -2241,6 +2272,58 @@ private fun HomeScreen(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
+                    }
+                }
+                if (showOrbStyleSwitcher) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.Center).width(232.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color(0xF510141D),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                        shadowElevation = 18.dp,
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "ORB DESIGNS",
+                                    modifier = Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                TextButton(onClick = { showOrbStyleSwitcher = false }) { Text("Close") }
+                            }
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 300.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                items(BotAvatarStyle.entries.toList(), key = BotAvatarStyle::name) { style ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable {
+                                            onAvatarStyleSelected(style)
+                                            showOrbStyleSwitcher = false
+                                        }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        RadioButton(
+                                            selected = avatarStyle == style,
+                                            onClick = {
+                                                onAvatarStyleSelected(style)
+                                                showOrbStyleSwitcher = false
+                                            },
+                                        )
+                                        Text(
+                                            style.title,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

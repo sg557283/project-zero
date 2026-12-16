@@ -42,15 +42,26 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+private data class CachedAvatarDot(
+    val dot: AvatarDot,
+    val color: Color,
+    val radiusPx: Float,
+)
 
 @Composable
 internal fun BotAvatarPickerScreen(modifier: Modifier = Modifier) {
@@ -188,10 +199,13 @@ internal fun BotAvatarFace(
         label = "avatar-clock",
     )
     val scale by transition.animateFloat(
-        initialValue = avatarSpec?.animation?.idle_zoom_min ?: 0.96f,
-        targetValue = avatarSpec?.animation?.idle_zoom_max ?: 1.05f,
+        initialValue = avatarSpec?.animation?.breathingMinScale
+            ?: avatarSpec?.animation?.idle_zoom_min ?: 0.96f,
+        targetValue = avatarSpec?.animation?.breathingMaxScale
+            ?: avatarSpec?.animation?.idle_zoom_max ?: 1.05f,
         animationSpec = infiniteRepeatable(
-            tween((avatarSpec?.animation?.idle_pulse_duration_ms ?: 3_200) / 2),
+            tween((avatarSpec?.animation?.breathingPeriodMs
+                ?: avatarSpec?.animation?.idle_pulse_duration_ms ?: 3_200) / 2),
             RepeatMode.Reverse,
         ),
         label = "avatar-breathe",
@@ -202,6 +216,27 @@ internal fun BotAvatarFace(
         animationSpec = infiniteRepeatable(tween(60_000, easing = androidx.compose.animation.core.LinearEasing), RepeatMode.Restart),
         label = "mandala-rotation",
     )
+    val innerRotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -360f,
+        animationSpec = infiniteRepeatable(tween(60_000, easing = androidx.compose.animation.core.LinearEasing), RepeatMode.Restart),
+        label = "mandala-inner-rotation",
+    )
+    var museWinking by remember(avatarSpec) { mutableStateOf(false) }
+    LaunchedEffect(style, avatarSpec, reduceMotion) {
+        museWinking = false
+        if (style == BotAvatarStyle.HALFTONE_MUSE && !reduceMotion && avatarSpec != null) {
+            val minInterval = avatarSpec.animation.winkMinIntervalMs ?: 3_400
+            val maxInterval = avatarSpec.animation.winkMaxIntervalMs ?: 6_200
+            val duration = avatarSpec.animation.winkDurationMs ?: 190
+            while (true) {
+                delay(Random.nextLong(minInterval.toLong(), maxInterval.toLong() + 1L))
+                museWinking = true
+                delay(duration.toLong())
+                museWinking = false
+            }
+        }
+    }
 
     if (avatarSpec == null) {
         DotMatrixBotFace(
@@ -225,7 +260,12 @@ internal fun BotAvatarFace(
             val center = Offset(size.width / 2f, size.height / 2f)
             val diameter = minOf(size.width, size.height)
             val colors = avatarSpec.colors
-            drawCircle(Color(android.graphics.Color.parseColor(colors.base ?: "#080A0F")), diameter * 0.49f, center)
+            val baseColor = if (style == BotAvatarStyle.HALFTONE_MUSE) {
+                colors.background ?: "#070B14"
+            } else {
+                colors.base ?: "#080A0F"
+            }
+            drawCircle(Color(android.graphics.Color.parseColor(baseColor)), diameter * 0.49f, center)
             colors.halo_gradient?.let { halo ->
                 drawCircle(
                     Brush.sweepGradient(halo.map { Color(android.graphics.Color.parseColor(it)) }),
@@ -266,6 +306,47 @@ internal fun BotAvatarFace(
                 )
             }
         }
+        BotAvatarStyle.HALFTONE_MUSE -> Canvas(
+            modifier.drawWithCache {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val diameter = minOf(size.width, size.height)
+                val colors = avatarSpec.colors
+                val background = Color(android.graphics.Color.parseColor(colors.background ?: "#070B14"))
+                val aura = Color(android.graphics.Color.parseColor(colors.auraGlow ?: "#0284C7"))
+                val speed = avatarSpec.animation.hairWaveSpeed ?: 1.8f
+                val amplitudePx = (avatarSpec.animation.hairWaveAmplitudeDp ?: 2.6f).dp.toPx()
+                val dots = BotAvatarArtwork.dots(
+                    avatarSpec,
+                    diameter,
+                    phase = 0.25f,
+                    amplitude = 0f,
+                    speaking = false,
+                ).map { dot ->
+                    CachedAvatarDot(
+                        dot = dot,
+                        color = Color(android.graphics.Color.parseColor(dot.color)),
+                        radiusPx = dot.radiusDp.dp.toPx(),
+                    )
+                }
+                onDrawBehind {
+                    drawCircle(background, diameter * 0.49f, center)
+                    drawCircle(aura.copy(alpha = 0.38f), diameter * 0.47f, center, style = Stroke(diameter * 0.035f))
+                    dots.forEach { cached ->
+                        val dot = cached.dot
+                        val hairOffset = if (reduceMotion || !dot.isHair) 0f else {
+                            sin(animationSeconds * speed + dot.hairPhase) * amplitudePx /
+                                (diameter * 0.45f).coerceAtLeast(1f)
+                        }
+                        val alpha = if (museWinking && dot.isLeftEye) 0.12f else dot.alpha
+                        drawCircle(
+                            cached.color.copy(alpha = alpha),
+                            cached.radiusPx,
+                            Offset(center.x + (dot.x + hairOffset) * diameter * 0.45f, center.y + dot.y * diameter * 0.45f),
+                        )
+                    }
+                }
+            },
+        ) { }
         BotAvatarStyle.PARTICLE_STIPPLE_FACE -> Canvas(modifier) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val diameter = minOf(size.width, size.height)
@@ -339,6 +420,184 @@ internal fun BotAvatarFace(
             }
             drawCircle(Color(android.graphics.Color.parseColor(colors.inner_lotus ?: "#F43F5E")).copy(alpha = 0.9f), radius * 0.20f, center, style = Stroke(1.3.dp.toPx()))
             drawCircle(Color(android.graphics.Color.parseColor(colors.center_core ?: "#FFFFFF")), radius * 0.11f, center)
+        }
+        BotAvatarStyle.SACRED_MANDALA -> Box(modifier) {
+            Canvas(
+                Modifier.fillMaxSize().graphicsLayer {
+                    val speakingBoost = if (state == BotOverlayState.SPEAKING) {
+                        amplitude.coerceIn(0f, 1f) * (avatarSpec.animation.speakingBoostMultiplier ?: 1.6f)
+                    } else 0f
+                    val pulse = if (reduceMotion) 1f else scale
+                    scaleX = pulse + speakingBoost * 0.025f
+                    scaleY = pulse + speakingBoost * 0.025f
+                    rotationZ = if (reduceMotion) 0f else rotation *
+                        (avatarSpec.animation.outerRotationDegPerSec ?: 8f) / 6f
+                    compositingStrategy = CompositingStrategy.Offscreen
+                },
+            ) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val radius = minOf(size.width, size.height) * 0.44f
+            val colors = avatarSpec.colors
+            val base = Color(android.graphics.Color.parseColor(colors.softPinkBase ?: "#F8BBD0"))
+            drawCircle(base, radius * 1.12f, center)
+            val ringColors = listOf(
+                colors.magentaRing ?: "#FF1E6E",
+                colors.violetRing ?: "#B388FF",
+                colors.cyanWave ?: "#00B4D8",
+                colors.outerPetal ?: "#7EC8E3",
+            )
+            for (ring in 1..7) {
+                val fraction = ring / 7f
+                val ringRadius = radius * fraction
+                val colorIndex = when (ring) {
+                    1, 3 -> 0
+                    2, 5 -> 1
+                    4 -> 2
+                    else -> 3
+                }
+                val color = Color(android.graphics.Color.parseColor(ringColors[colorIndex]))
+                drawCircle(color.copy(alpha = 0.75f), ringRadius, center, style = Stroke((1.1f + ring * 0.2f).dp.toPx()))
+                val petals = 16 + ring * 2
+                repeat(petals) { index ->
+                    val angle = (index * 360f / petals + (ring % 2) * 180f / petals) * PI.toFloat() / 180f
+                    val outerRadius = radius * (0.30f + fraction * 0.66f)
+                    val innerRadius = outerRadius - radius * 0.14f
+                    val outer = Offset(
+                        center.x + cos(angle) * outerRadius,
+                        center.y + sin(angle) * outerRadius,
+                    )
+                    val inner = Offset(
+                        center.x + cos(angle) * innerRadius,
+                        center.y + sin(angle) * innerRadius,
+                    )
+                    drawLine(color.copy(alpha = 0.75f), inner, outer, strokeWidth = (0.8f + ring * 0.12f).dp.toPx())
+                    val nodeColor = when (ring) {
+                        1 -> colors.centerSilver ?: "#E2E8F0"
+                        7 -> colors.goldAccent ?: "#FFD60A"
+                        else -> colors.mirrorTint ?: "#E0F7FA"
+                    }
+                    if (ring == 7) {
+                        drawCircle(
+                            Color(android.graphics.Color.parseColor(colors.goldAccent ?: "#FFD60A")),
+                            (1.3f + ring * 0.12f).dp.toPx(),
+                            Offset(
+                                center.x + cos(angle) * radius * 0.72f,
+                                center.y + sin(angle) * radius * 0.72f,
+                            ),
+                        )
+                    }
+                    drawCircle(
+                        Color(android.graphics.Color.parseColor(nodeColor)),
+                        (1f + ring * 0.16f).dp.toPx(),
+                        outer,
+                    )
+                    if (ring == 7) {
+                        val petalCenter = Offset(
+                            center.x + cos(angle) * radius * 0.86f,
+                            center.y + sin(angle) * radius * 0.86f,
+                        )
+                        drawCircle(
+                            Color(android.graphics.Color.parseColor(if (index % 2 == 0) {
+                                colors.outerPetal ?: "#7EC8E3"
+                            } else {
+                                colors.violetRing ?: "#B388FF"
+                            })).copy(alpha = 0.88f),
+                            radius * 0.045f,
+                            petalCenter,
+                        )
+                    }
+                }
+            }
+            val wavePath = androidx.compose.ui.graphics.Path()
+            val waveRadius = radius * 0.56f
+            repeat(181) { index ->
+                val angle = index * 2f * PI.toFloat() / 180f
+                val modulatedRadius = waveRadius + sin(angle * 18f) * radius * 0.018f
+                val point = Offset(
+                    center.x + cos(angle) * modulatedRadius,
+                    center.y + sin(angle) * modulatedRadius,
+                )
+                if (index == 0) wavePath.moveTo(point.x, point.y) else wavePath.lineTo(point.x, point.y)
+            }
+            wavePath.close()
+            drawPath(
+                wavePath,
+                Color(android.graphics.Color.parseColor(colors.cyanWave ?: "#00B4D8")),
+                style = Stroke(1.7.dp.toPx()),
+            )
+            repeat(16) { index ->
+                val angle = index * 2f * PI.toFloat() / 16f
+                val motif = Offset(
+                    center.x + cos(angle) * radius * 0.39f,
+                    center.y + sin(angle) * radius * 0.39f,
+                )
+                drawCircle(
+                    Color(android.graphics.Color.parseColor(colors.magentaRing ?: "#FF1E6E")),
+                    radius * 0.018f,
+                    motif,
+                )
+                drawCircle(
+                    Color(android.graphics.Color.parseColor(colors.mirrorTint ?: "#E0F7FA")),
+                    radius * 0.009f,
+                    Offset(motif.x, motif.y - radius * 0.032f),
+                )
+            }
+            val centerRadius = radius * 0.19f
+            drawCircle(
+                Color(android.graphics.Color.parseColor(colors.omStroke ?: "#111827")).copy(alpha = 0.75f),
+                centerRadius,
+                center,
+                style = Stroke(1.6.dp.toPx()),
+            )
+            drawCircle(
+                Color(android.graphics.Color.parseColor(colors.centerSilver ?: "#E2E8F0")),
+                radius * 0.075f,
+                center,
+            )
+            }
+            Canvas(
+                Modifier.fillMaxSize().graphicsLayer {
+                    rotationZ = if (reduceMotion) 0f else innerRotation *
+                        (avatarSpec.animation.innerCounterRotationDegPerSec ?: -5f) / -6f
+                    compositingStrategy = CompositingStrategy.Offscreen
+                },
+            ) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = minOf(size.width, size.height) * 0.44f
+                val centerRadius = radius * 0.19f
+                repeat(8) { index ->
+                    val angle = index * 45f * PI.toFloat() / 180f
+                    val inner = Offset(
+                        center.x + cos(angle) * centerRadius * 0.35f,
+                        center.y + sin(angle) * centerRadius * 0.35f,
+                    )
+                    val outer = Offset(
+                        center.x + cos(angle) * centerRadius * 0.88f,
+                        center.y + sin(angle) * centerRadius * 0.88f,
+                    )
+                    drawLine(
+                        Color(android.graphics.Color.parseColor(avatarSpec.colors.omStroke ?: "#111827")),
+                        inner,
+                        outer,
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                drawCircle(
+                    Color(android.graphics.Color.parseColor(avatarSpec.colors.centerSilver ?: "#E2E8F0")),
+                    minOf(size.width, size.height) * 0.083f,
+                    center,
+                )
+            }
+            Text(
+                text = "ॐ",
+                modifier = Modifier.align(Alignment.Center),
+                color = Color(android.graphics.Color.parseColor(avatarSpec.colors.omStroke ?: "#111827")),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
         BotAvatarStyle.CUSTOM_IMAGE_AVATAR -> {
             if (image == null) {
