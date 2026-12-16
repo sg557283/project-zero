@@ -13,6 +13,8 @@ data class AssistantDiagnosticMetrics(
     val intentRoutingMs: Long? = null,
     val intentRoute: String = "Not measured",
     val ttsFirstAudioByteMs: Long? = null,
+    val wakeWordSleepState: String = "Not available",
+    val wakeWordSleepReason: String? = null,
     val lastUpdatedElapsedMs: Long = 0L,
 )
 
@@ -53,6 +55,26 @@ object AssistantDiagnostics {
 
     fun recordTtsFirstAudioByte(latencyMs: Long) = update {
         it.copy(ttsFirstAudioByteMs = latencyMs.coerceAtLeast(0L))
+    }
+
+    fun recordWakeWordSleepState(
+        serviceRunning: Boolean,
+        saverEnabled: Boolean,
+        paused: Boolean,
+        reason: String? = null,
+    ) {
+        synchronized(lock) {
+            mutableMetrics.value = mutableMetrics.value.copy(
+                wakeWordSleepState = when {
+                    !saverEnabled -> "Disabled"
+                    !serviceRunning -> "Wake service stopped"
+                    paused -> "Paused"
+                    else -> "Active"
+                },
+                wakeWordSleepReason = reason.takeIf { saverEnabled && serviceRunning && paused },
+                lastUpdatedElapsedMs = SystemClock.elapsedRealtime(),
+            )
+        }
     }
 
     private fun update(transform: (AssistantDiagnosticMetrics) -> AssistantDiagnosticMetrics) {

@@ -115,6 +115,8 @@ object ServiceDiagnosticAuditor {
         val active = WakeWordSettings.active(context)
         val error = WakeWordSettings.error(context)
         val framesPerSecond = WakeWordService.framesPerSecond()
+        val smartSleepPaused = HardwareActivationSettings.smartPocketSleepEnabled(context) &&
+            PocketGuardManager.get(context).shouldPauseWakeWord.value
         if (!active) {
             try {
                 WakeVoiceAudioCapture.verifyBundledModel(context)
@@ -126,6 +128,11 @@ object ServiceDiagnosticAuditor {
         }
         if (enabled && !active) {
             return "STUCK" to (error ?: "Wake listening is enabled, but the foreground service heartbeat is stale or the service is not running.")
+        }
+        if (active && smartSleepPaused && framesPerSecond <= 0) {
+            val reason = PocketGuardManager.get(context).wakeWordPauseReason.value
+                ?: "The phone has been covered or face-down for at least three seconds."
+            return "PAUSED" to "Wake listening is intentionally paused by the Smart Pocket & Face-Down Battery Saver. $reason"
         }
         if (active && framesPerSecond <= 0) {
             return "STUCK" to "Wake service reports active, but no microphone audio frames were observed. Check AudioRecord ownership and microphone privacy access."

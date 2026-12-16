@@ -86,6 +86,9 @@ internal fun SelfDiagnosticsScreen(
                     if (backgroundStatus.batteryOptimizationExempt) "Battery optimization is disabled for ZERO."
                     else "Android may defer ZERO while it is idle.",
                 )
+                Text(
+                    "Smart pocket / face-down saver: ${if (backgroundStatus.smartPocketSleepEnabled) "Enabled" else "Disabled"}",
+                )
                 Text("${backgroundStatus.manufacturer} ${backgroundStatus.model}: ${backgroundStatus.manufacturerGuidance}")
                 Text("On Android 14 and newer, tap ZERO's resume notification after reboot or app update to restart microphone access.", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
                 Button(onClick = {
@@ -122,6 +125,10 @@ internal fun SelfDiagnosticsScreen(
                 Text("STT transcription: ${latencyMetrics.sttTranscriptionMs?.let { "$it ms" } ?: "No sample yet"}")
                 Text("Intent routing (${latencyMetrics.intentRoute}): ${latencyMetrics.intentRoutingMs?.let { "$it ms" } ?: "No sample yet"}")
                 Text("TTS first audio byte: ${latencyMetrics.ttsFirstAudioByteMs?.let { "$it ms" } ?: "No sample yet"}")
+                Text(
+                    "Wake-word power state: ${latencyMetrics.wakeWordSleepState}" +
+                        (latencyMetrics.wakeWordSleepReason?.let { " · $it" } ?: ""),
+                )
                 Text("Metrics are stored locally on this device.", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
             }
         }

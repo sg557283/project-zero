@@ -107,6 +107,8 @@ private fun diagnosticReport(
     appendLine("Active speech model: ${activeModelId ?: "none"}")
     appendLine("Wake listening enabled: ${WakeWordSettings.enabled(context)}")
     appendLine("Wake service active: ${WakeWordSettings.active(context)}")
+    appendLine("Smart pocket / face-down saver enabled: ${backgroundGuard.smartPocketSleepEnabled()}")
+    appendLine("Wake-word power state: ${metrics.wakeWordSleepState}${metrics.wakeWordSleepReason?.let { " ($it)" } ?: ""}")
     appendLine("Microphone permission: ${granted(context, Manifest.permission.RECORD_AUDIO)}")
     appendLine("Notifications permission: ${Build.VERSION.SDK_INT < 33 || granted(context, Manifest.permission.POST_NOTIFICATIONS)}")
     appendLine("Battery optimization exempt: ${backgroundGuard.status().batteryOptimizationExempt}")

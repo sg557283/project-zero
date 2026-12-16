@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +37,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.zero.assistant.data.VaultFile
 import com.zero.assistant.data.VaultManager
+import com.zero.assistant.ui.VaultPasswordSetupCard
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executor
@@ -60,6 +62,7 @@ internal fun VaultScreen(modifier: Modifier, manager: VaultManager) {
     var restoreUri by remember { mutableStateOf<Uri?>(null) }
     var restorePassword by remember { mutableStateOf("") }
     var ownerAccessDialog by remember { mutableStateOf(false) }
+    var changePasswordCard by remember { mutableStateOf(false) }
     val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { destination ->
         if (destination != null) manager.createEncryptedBackup(destination, recoveryPhrase)
             .onSuccess { notice = "Encrypted backup created. Store the recovery phrase separately." }
@@ -116,15 +119,21 @@ internal fun VaultScreen(modifier: Modifier, manager: VaultManager) {
             override fun onAuthenticationFailed() { notice = "Biometric not recognized. Try again or use the password." }
         }).authenticate(promptInfo)
     }
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             "ZERO Vault",
             style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
         )
         Text("Local encrypted storage. No cloud synchronization or account is used.")
         if (!manager.initialized()) {
-            OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("New Vault password") }, supportingText = { Text("At least 4 characters; letters, numbers, and symbols are allowed.") }, visualTransformation = PasswordVisualTransformation())
-            Button(onClick = { manager.initialize(password).onSuccess { unlocked = true; notice = "Vault initialized." }.onFailure { notice = it.message } }) { Text("Create Vault") }
+            VaultPasswordSetupCard(
+                manager = manager,
+                changeExisting = false,
+                onPasswordSet = {
+                    unlocked = true
+                    notice = "Vault initialized."
+                },
+            )
         } else if (!unlocked) {
             Button(onClick = { authenticate { unlocked = manager.unlockWithDeviceCredential(); if (!unlocked) notice = "Device authentication succeeded, but Vault storage could not be unlocked." } }) { Text("Unlock with device authentication") }
             OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Vault password") }, visualTransformation = PasswordVisualTransformation())
@@ -138,6 +147,20 @@ internal fun VaultScreen(modifier: Modifier, manager: VaultManager) {
                 TextButton(onClick = { manager.lock(); unlocked = false; password = "" }) { Text("Lock") }
             }
             TextButton(onClick = { backupPending = true }) { Text("Create encrypted backup") }
+            TextButton(onClick = { changePasswordCard = !changePasswordCard }) {
+                Text(if (changePasswordCard) "Close password change" else "Change Vault Password")
+            }
+            if (changePasswordCard) {
+                VaultPasswordSetupCard(
+                    manager = manager,
+                    changeExisting = true,
+                    onPasswordSet = {
+                        changePasswordCard = false
+                        notice = "Vault password changed. Existing encrypted files and recovery access are unchanged."
+                    },
+                    onCancel = { changePasswordCard = false },
+                )
+            }
             TextButton(onClick = { ownerAccessDialog = true }) {
                 Text(if (manager.recoveryConfigured()) "Change optional recovery passphrase" else "Set optional recovery passphrase")
             }
@@ -236,7 +259,7 @@ internal fun VaultScreen(modifier: Modifier, manager: VaultManager) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Enter a recovery phrase you will keep secure and separate from the backup."); OutlinedTextField(recoveryPhrase, { recoveryPhrase = it }, visualTransformation = PasswordVisualTransformation(), label = { Text("Recovery phrase") }) }
     }, confirmButton = { TextButton(enabled = recoveryPhrase.length >= 12, onClick = { createBackup.launch("zero-vault-backup-${System.currentTimeMillis()}.zero") }) { Text("Choose backup location") } }, dismissButton = { TextButton(onClick = { backupPending = false; recoveryPhrase = "" }) { Text("Cancel") } })
     restoreUri?.let { uri ->
-        AlertDialog(onDismissRequest = { restoreUri = null }, title = { Text("Restore into empty Vault") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Recovery restores encrypted data only. A password reset without backup data cannot recover lost files."); OutlinedTextField(recoveryPhrase, { recoveryPhrase = it }, visualTransformation = PasswordVisualTransformation(), label = { Text("Backup recovery phrase") }); OutlinedTextField(restorePassword, { restorePassword = it }, visualTransformation = PasswordVisualTransformation(), label = { Text("New Vault password") }, supportingText = { Text("At least 4 characters; letters, numbers, and symbols are allowed.") }) } }, confirmButton = { TextButton(onClick = {
+        AlertDialog(onDismissRequest = { restoreUri = null }, title = { Text("Restore into empty Vault") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Recovery restores encrypted data only. A password reset without backup data cannot recover lost files."); OutlinedTextField(recoveryPhrase, { recoveryPhrase = it }, visualTransformation = PasswordVisualTransformation(), label = { Text("Backup recovery phrase") }); OutlinedTextField(restorePassword, { restorePassword = it }, visualTransformation = PasswordVisualTransformation(), label = { Text("New Vault password") }, supportingText = { Text("Use at least 8 characters with uppercase, lowercase, a number, and a symbol.") }) } }, confirmButton = { TextButton(onClick = {
             manager.restoreEncryptedBackup(uri, recoveryPhrase, restorePassword).onSuccess { unlocked = true; notice = "Backup restored successfully." }.onFailure { notice = it.message ?: "Restore failed safely." }
             restoreUri = null; recoveryPhrase = ""; restorePassword = ""
         }) { Text("Restore") } }, dismissButton = { TextButton(onClick = { restoreUri = null }) { Text("Cancel") } })

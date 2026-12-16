@@ -10,6 +10,7 @@ import java.util.Locale
 
 data class BackgroundGuardStatus(
     val batteryOptimizationExempt: Boolean,
+    val smartPocketSleepEnabled: Boolean,
     val manufacturer: String,
     val model: String,
     val manufacturerGuidance: String,
@@ -23,10 +24,17 @@ class BackgroundGuardManager(context: Context) {
         val manufacturer = Build.MANUFACTURER.orEmpty().ifBlank { "Android" }
         return BackgroundGuardStatus(
             batteryOptimizationExempt = powerManager?.isIgnoringBatteryOptimizations(appContext.packageName) == true,
+            smartPocketSleepEnabled = smartPocketSleepEnabled(),
             manufacturer = manufacturer,
             model = Build.MODEL.orEmpty(),
             manufacturerGuidance = guidanceFor(manufacturer),
         )
+    }
+
+    fun smartPocketSleepEnabled(): Boolean = HardwareActivationSettings.smartPocketSleepEnabled(appContext)
+
+    fun setSmartPocketSleepEnabled(enabled: Boolean) {
+        HardwareActivationSettings.setSmartPocketSleepEnabled(appContext, enabled)
     }
 
     fun batteryOptimizationIntent(): Intent = if (status().batteryOptimizationExempt) {

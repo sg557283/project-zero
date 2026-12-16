@@ -47,6 +47,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,6 +64,7 @@ class WakeWordService : Service() {
     @Volatile private var prewarmedSpeechModel: Model? = null
     @Volatile private var serviceDestroyed = false
     private var serviceRunning = false
+    private var pocketSleepPaused = false
     private var awaitingCommand = false
     private var commandCapture = false
     private var oneShotCommand = false
@@ -93,8 +96,10 @@ class WakeWordService : Service() {
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             if (!serviceRunning) return
-            if (captureActive || awaitingCommand || speaking) {
+            if (captureActive || awaitingCommand || speaking || pocketSleepPaused) {
                 WakeWordSettings.recordHeartbeat(this@WakeWordService)
+            }
+            if (captureActive || awaitingCommand || speaking) {
                 acquireCpuWakeLock()
             }
             handler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
@@ -108,6 +113,12 @@ class WakeWordService : Service() {
         super.onCreate()
         runningInstance = this
         pocketGuard = PocketGuardManager.get(this).also(PocketGuardManager::start)
+        AssistantDiagnostics.initialize(this)
+        serviceScope.launch {
+            combine(pocketGuard.shouldPauseWakeWord, pocketGuard.smartSleepEnabled) { paused, enabled ->
+                paused to enabled
+            }.collect { (paused, enabled) -> applyPocketSleepState(paused, enabled) }
+        }
         warmSpeechModel()
         smartAudioFocus = SmartAudioFocusManager(this) { available ->
             handler.post {
@@ -178,7 +189,11 @@ class WakeWordService : Service() {
             handleForegroundStartFailure(startId, failure)
             return START_NOT_STICKY
         }
-        acquireCpuWakeLock()
+        applyPocketSleepState(
+            paused = pocketGuard.shouldPauseWakeWord.value,
+            saverEnabled = pocketGuard.smartSleepEnabled.value,
+        )
+        if (pocketGuard.shouldPauseWakeWord.value) releaseCpuWakeLock() else acquireCpuWakeLock()
         handler.removeCallbacks(heartbeatRunnable)
         handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
         if (oneShotCommandRequested) {
@@ -215,7 +230,7 @@ class WakeWordService : Service() {
 
     private fun beginLoadingModel() {
         if (!serviceRunning) return
-        if (!startCapture(commandMode = false)) {
+        if (!startCapture(commandMode = false) && !pocketGuard.shouldPauseWakeWord.value) {
             updateNotification("Sherpa offline wake detection could not start.")
         }
     }
@@ -223,6 +238,20 @@ class WakeWordService : Service() {
     private fun startCapture(commandMode: Boolean): Boolean {
         if (!serviceRunning || (!WakeWordSettings.enabled(this) && !oneShotCommand)) return false
         if (!microphoneAvailable) return false
+        if (!commandMode && pocketGuard.shouldPauseWakeWord.value) {
+            val reason = pocketGuard.wakeWordPauseReason.value
+                ?: "Wake-word listening paused by Smart Pocket & Face-Down Battery Saver."
+            WakeWordSettings.setActive(this, true)
+            AssistantDiagnostics.recordWakeWordSleepState(
+                serviceRunning = true,
+                saverEnabled = BackgroundGuardManager(this).smartPocketSleepEnabled(),
+                paused = true,
+                reason = reason,
+            )
+            releaseCpuWakeLock()
+            updateNotification("Wake listening paused while the phone is covered or face-down.")
+            return false
+        }
         if (!commandMode) smartAudioFocus?.releaseCommandFocus()
         stopCapture()
         return try {
@@ -233,6 +262,7 @@ class WakeWordService : Service() {
                 updateNotification("No wake phrases are enabled.")
                 return false
             }
+
             val sensitivity = WakeWordSettings.sensitivity(this)
             val oneBreathPipeline = prewarmedSpeechModel?.let { model ->
                 runCatching {
@@ -288,6 +318,29 @@ class WakeWordService : Service() {
             markEngineUnavailable("Offline audio runtime could not be loaded.")
             updateNotification("Offline audio runtime could not be loaded: ${failure.message ?: "native library unavailable"}")
             false
+        }
+    }
+
+    private fun applyPocketSleepState(paused: Boolean, saverEnabled: Boolean) {
+        val wasPaused = pocketSleepPaused
+        pocketSleepPaused = paused
+        val commandInProgress = awaitingCommand || commandCapture || oneShotCommand || speaking
+        val effectivePause = paused && !commandInProgress
+        val reason = pocketGuard.wakeWordPauseReason.value
+        AssistantDiagnostics.recordWakeWordSleepState(
+            serviceRunning = serviceRunning,
+            saverEnabled = saverEnabled,
+            paused = effectivePause,
+            reason = reason,
+        )
+        if (!serviceRunning) return
+        if (effectivePause) {
+            if (captureActive) stopCapture()
+            releaseCpuWakeLock()
+            WakeWordSettings.setActive(this, true)
+            updateNotification("Wake listening paused while the phone is covered or face-down.")
+        } else if (wasPaused && !paused && WakeWordSettings.enabled(this) && !captureActive && !speaking) {
+            startCapture(commandMode = awaitingCommand)
         }
     }
 
@@ -821,7 +874,7 @@ class WakeWordService : Service() {
             .setSmallIcon(R.drawable.ic_stat_zero)
             .setContentTitle("ZERO voice assistant is active")
             .setContentText(message)
-            .setSubText("MICROPHONE ACTIVE")
+            .setSubText(if (message.startsWith("Wake listening paused")) "SMART SLEEP" else "MICROPHONE ACTIVE")
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -844,6 +897,11 @@ class WakeWordService : Service() {
     }
 
     private fun stopListeningService() {
+        AssistantDiagnostics.recordWakeWordSleepState(
+            serviceRunning = false,
+            saverEnabled = BackgroundGuardManager(this).smartPocketSleepEnabled(),
+            paused = false,
+        )
         serviceRunning = false
         serviceDestroyed = true
         handler.removeCallbacksAndMessages(null)
@@ -863,6 +921,11 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
+        AssistantDiagnostics.recordWakeWordSleepState(
+            serviceRunning = false,
+            saverEnabled = BackgroundGuardManager(this).smartPocketSleepEnabled(),
+            paused = false,
+        )
         serviceDestroyed = true
         runCatching { unregisterReceiver(phraseChangedReceiver) }
         if (serviceRunning) {

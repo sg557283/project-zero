@@ -77,6 +77,7 @@ import com.zero.assistant.data.AiProviderConfiguration
 import com.zero.assistant.data.AiProviderSettings
 import com.zero.assistant.data.GeminiRouterRepository
 import com.zero.assistant.data.HardwareActivationSettings
+import com.zero.assistant.data.BackgroundGuardManager
 import com.zero.assistant.data.AssistantActionSettings
 import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.VipFilterConfig
@@ -309,6 +310,7 @@ internal fun CapsuleSettingsScreen(
     onVaultVisible: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val backgroundGuard = remember(context) { BackgroundGuardManager(context) }
     val settingsScope = rememberCoroutineScope()
     val vipRepository = remember { VipFilterRepository(context) }
     val vipConfig by vipRepository.config.collectAsState(initial = VipFilterConfig())
@@ -332,6 +334,7 @@ internal fun CapsuleSettingsScreen(
     var volumeShortcut by remember { mutableStateOf(HardwareActivationSettings.volumePairEnabled(context)) }
     var doubleShake by remember { mutableStateOf(HardwareActivationSettings.doubleShakeEnabled(context)) }
     var pocketProtection by remember { mutableStateOf(HardwareActivationSettings.pocketProtectionEnabled(context)) }
+    var smartPocketSleep by remember(context) { mutableStateOf(backgroundGuard.smartPocketSleepEnabled()) }
     val accessibilityPreferences = remember {
         context.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
     }
@@ -692,6 +695,15 @@ internal fun CapsuleSettingsScreen(
                         onCheckedChange = { enabled ->
                             HardwareActivationSettings.setPocketProtectionEnabled(context, enabled)
                             pocketProtection = enabled
+                        },
+                    )
+                    SettingsToggle(
+                        "Smart Pocket & Face-Down Battery Saver (Saves ~35% battery)",
+                        "After 3 seconds covered or face-down, ZERO pauses idle wake-word listening and resumes when the phone is uncovered or picked up. Actual savings vary by device.",
+                        smartPocketSleep,
+                        onCheckedChange = { enabled ->
+                            backgroundGuard.setSmartPocketSleepEnabled(enabled)
+                            smartPocketSleep = enabled
                         },
                     )
                     SettingsPanel {

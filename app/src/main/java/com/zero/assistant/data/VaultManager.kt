@@ -59,7 +59,7 @@ class VaultManager(context: Context) {
     }
 
     fun initialize(password: String): Result<Unit> = runCatching {
-        VaultSecurity.validatePassword(password)?.let { throw IllegalArgumentException(it) }
+        VaultSecurity.validateNewPassword(password)?.let { throw IllegalArgumentException(it) }
         check(!initialized()) { "The Vault is already initialized." }
         val salt = VaultSecurity.newSalt()
         val verifier = passwordVerifier(password, salt)
@@ -136,7 +136,7 @@ class VaultManager(context: Context) {
 
     fun changePassword(current: String, replacement: String, nowMillis: Long): Result<Unit> = runCatching {
         unlock(current, nowMillis).getOrThrow()
-        VaultSecurity.validatePassword(replacement)?.let { throw IllegalArgumentException(it) }
+        VaultSecurity.validateNewPassword(replacement)?.let { throw IllegalArgumentException(it) }
         val salt = VaultSecurity.newSalt()
         val verifier = passwordVerifier(replacement, salt)
         preferences.edit()
@@ -348,7 +348,7 @@ class VaultManager(context: Context) {
 
     fun restoreEncryptedBackup(source: Uri, recoveryPhrase: String, newPassword: String): Result<Unit> = runCatching {
         check(!initialized()) { "Restore is blocked: this device already has a Vault. Export existing data first; restore cannot overwrite it." }
-        VaultSecurity.validatePassword(newPassword)?.let { throw IllegalArgumentException(it) }
+        VaultSecurity.validateNewPassword(newPassword)?.let { throw IllegalArgumentException(it) }
         val input = appContext.contentResolver.openInputStream(source) ?: throw IllegalStateException("The backup is unavailable.")
         val payloadJson = input.use { it.bufferedReader(StandardCharsets.UTF_8).readText() }
         val payload = gson.fromJson(payloadJson, Map::class.java)
