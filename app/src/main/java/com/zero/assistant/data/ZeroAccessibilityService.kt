@@ -18,7 +18,6 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import com.zero.assistant.core.OnScreenAction
 import com.zero.assistant.core.OnScreenActionParser
-import com.zero.assistant.core.AssistantTrigger
 import com.zero.assistant.BotFaceMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -30,8 +29,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
-import com.zero.assistant.FloatingBotOverlayService
-import com.zero.assistant.FloatingBotSettings
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -389,29 +386,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
     }
 
     private fun activateVolumeTrigger() {
-        if (AssistantActionSettings.testModeEnabled(this)) {
-            val message = "${AssistantTrigger.VOLUME_UP_DOWN.label} detected."
-            screenReaderTts?.takeIf { screenReaderReady }
-                ?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "zero-trigger-test")
-            sendBroadcast(
-                Intent(ActionExecutor.ACTION_TRIGGER_TEST_FEEDBACK)
-                    .setPackage(packageName)
-                    .putExtra(ActionExecutor.EXTRA_TRIGGER_TEST_MESSAGE, message),
-            )
-        } else {
-            if (FloatingBotSettings.volumeToggleEnabled(this)) {
-                if (!FloatingBotOverlayService.toggle(this) &&
-                    FloatingBotOverlayService.hasOverlayPermission(this)
-                ) {
-                    WakeWordSettings.updateAssistantPanel(this, "ZERO could not display the floating bot.", 5_000L)
-                }
-            } else {
-                ActionExecutor.execute(this, AssistantActionSettings.actionFor(this, AssistantTrigger.VOLUME_UP_DOWN)) { message ->
-                    screenReaderTts?.takeIf { screenReaderReady }
-                        ?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "zero-trigger-feedback")
-                }
-            }
-        }
+        edgePanel.toggleOverlay()
     }
 
     private fun handleOnScreenAction(commandText: String) {

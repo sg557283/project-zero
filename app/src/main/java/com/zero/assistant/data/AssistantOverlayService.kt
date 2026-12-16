@@ -2,6 +2,9 @@ package com.zero.assistant.data
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -90,6 +93,11 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     private var attachedWindowType: Int? = null
     private var presentation by mutableStateOf(OverlayPresentation())
     private val dismissRunnable = Runnable { dismiss() }
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) hideOverlay()
+        }
+    }
     private val positionStore = BotBubblePositionStore(service)
     private val visibilityPreferences = OverlayVisibilityPreferences(service)
     @Volatile private var visibilityMode = OverlayVisibilityMode.ON_DEMAND
@@ -105,6 +113,12 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     private var lastBubbleYBeforeIme = bubbleY
 
     init {
+        ContextCompat.registerReceiver(
+            service,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         bubbleScope.launch {
             visibilityPreferences.mode.collectLatest { mode ->
                 visibilityMode = mode
@@ -132,6 +146,19 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             val composeView = view ?: createView().also { view = it }
             if (attach(composeView)) attached = true
         }
+    }
+
+    fun showOverlay() {
+        handler.removeCallbacks(dismissRunnable)
+        wakeBubble()
+    }
+
+    fun hideOverlay() {
+        dismiss()
+    }
+
+    fun toggleOverlay() {
+        if (attached) hideOverlay() else showOverlay()
     }
 
     fun show(
@@ -193,6 +220,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     fun destroy() {
         handler.removeCallbacksAndMessages(null)
         bubbleScope.cancel()
+        service.unregisterReceiver(screenOffReceiver)
         dismiss()
     }
 

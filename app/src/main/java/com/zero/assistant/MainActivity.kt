@@ -253,6 +253,7 @@ class MainActivity : FragmentActivity() {
                 AndroidTextToSpeechEngine(applicationContext),
                 voiceModelManager,
                 humanoidTtsManager,
+                applicationContext,
             ),
         ) { status ->
             runOnUiThread {
@@ -498,9 +499,7 @@ class MainActivity : FragmentActivity() {
             batteryAlertManager.observe(this) { status -> runOnUiThread { batteryStatus.value = status } }
             batteryStatus.value = batteryAlertManager.status()
         }
-        if (WakeWordSettings.enabled(this) && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startWakeWordService()
-        }
+        com.zero.assistant.data.ZeroStartupManager.startWakeWordServiceIfEnabled(this)
     }
 
     override fun onResume() {
@@ -509,12 +508,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun startWakeWordService() {
-        runCatching {
-            ContextCompat.startForegroundService(
-                this,
-                Intent(this, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
-            )
-        }.onFailure { WakeWordSettings.setActive(this, false, it.message ?: "Android could not start background listening.") }
+        com.zero.assistant.data.ZeroStartupManager.startWakeWordServiceIfEnabled(this)
     }
 
     private fun stopWakeWordService() {
@@ -995,35 +989,89 @@ private fun ZeroApp(
     }
 
     fun answerOnlineQuestion(query: String) {
+        val parsedIntent = LocalIntentParser().parse(query)
+        if (parsedIntent !is AssistantIntent.CloudQuery) {
+            val localResult = IntentActionExecutor(context).execute(parsedIntent)
+            showResult(query, when (localResult) {
+                is IntentActionResult.Completed -> localResult.message
+                is IntentActionResult.NeedsUserAction -> localResult.message
+                is IntentActionResult.ScreenRequestStarted -> localResult.message
+            })
+            return
+        }
         val config = aiProviderSettings.configuration()
-        if (!config.enabled || !config.hasApiKey || !hasValidatedInternet(context)) {
+        val gemini = com.zero.assistant.data.GeminiRouterRepository(context.applicationContext)
+        val geminiAvailable = gemini.isEnabled() && gemini.apiKeyIds().isNotEmpty()
+        val primaryAvailable = config.enabled && config.hasApiKey
+        if ((!primaryAvailable && !geminiAvailable) || !hasValidatedInternet(context)) {
             showResult(query, "Online AI is unavailable. ZERO can still handle supported offline commands, reminders, notes, battery status, and identity questions.")
             return
         }
-        val apiKey = try {
-            aiProviderSettings.apiKey()
-        } catch (failure: Exception) {
-            showResult(query, "The selected API key could not be decrypted (${failure.message ?: "Android Keystore error"}). Clear and save the key again in Settings.")
-            return
-        }
-        if (apiKey.isNullOrBlank()) {
-            showResult(query, "The selected API profile has no saved API key. Add one in Settings before sending an online question.")
-            return
-        }
+        val apiKeyResult = if (primaryAvailable) runCatching { aiProviderSettings.apiKey() } else Result.success(null)
         if (speechOutput && thinkingCuesEnabled) {
             speak(ConversationalVoiceEngine.thinkingCue(ConversationalVoiceEngine.languageFor(query)))
         }
         onlineRequestRunning = true
         onlineRequestJob = aiRequestScope.launch {
+            var primaryFailure: Throwable? = apiKeyResult.exceptionOrNull()
             try {
-                val provider: AssistantAiProvider = OpenAiCompatibleProvider(config.endpoint, config.model, apiKey)
-                val response = provider.answer(query)
-                showResult(query, "Online AI: $response")
+                val apiKey = apiKeyResult.getOrNull()
+                if (primaryAvailable && !apiKey.isNullOrBlank()) {
+                    try {
+                        val provider: AssistantAiProvider = OpenAiCompatibleProvider(config.endpoint, config.model, apiKey)
+                        val response = provider.answer(query)
+                        showResult(query, "Online AI: $response")
+                        return@launch
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        primaryFailure = failure
+                    }
+                }
+                if (!geminiAvailable) {
+                    throw primaryFailure ?: IllegalStateException("No enabled Gemini fallback is configured.")
+                }
+                val response = if (gemini.isPotentialDeviceAction(query)) {
+                    val tool = gemini.answerWithIntentBridge(query)
+                    if (tool.action == "ANSWER") {
+                        tool.answer
+                    } else {
+                        val localIntent = when (tool.action) {
+                            "PLAY_MUSIC" -> AssistantIntent.ToggleMediaPlayback
+                            "SEND_WHATSAPP" -> AssistantIntent.SendWhatsAppMessage(
+                                recipientName = tool.recipient,
+                                messageBody = tool.message,
+                                sendImmediately = false,
+                            )
+                            "OPEN_APP" -> AssistantIntent.OpenApp(tool.appName)
+                            "SAVE_MEMORY" -> AssistantIntent.SaveMemory(tool.memory)
+                            else -> error("Gemini returned an unsupported local intent.")
+                        }
+                        val result = IntentActionExecutor(context).execute(localIntent)
+                        showResult(query, when (result) {
+                            is IntentActionResult.Completed -> result.message
+                            is IntentActionResult.NeedsUserAction -> result.message
+                            is IntentActionResult.ScreenRequestStarted -> result.message
+                        })
+                        return@launch
+                    }
+                } else {
+                    gemini.answer(query)
+                }
+                showResult(query, "Gemini: $response")
             } catch (_: CancellationException) {
                 showResult(query, "Online request canceled. ZERO's offline commands remain available.")
             } catch (failure: Exception) {
-                val reason = failure.message ?: "network or response error"
-                showResult(query, "Online AI failed ($reason). I don't have an offline language model for that question; supported local commands still work.")
+                val fallbackReason = failure.message ?: "Gemini request failed"
+                val primaryReason = primaryFailure?.message
+                showResult(
+                    query,
+                    if (primaryReason == null) {
+                        "Online AI failed ($fallbackReason). Supported local commands still work."
+                    } else {
+                        "Online AI providers failed (primary: $primaryReason; Gemini: $fallbackReason). Supported local commands still work."
+                    },
+                )
             } finally {
                 onlineRequestRunning = false
                 onlineRequestJob = null
@@ -1284,11 +1332,15 @@ private fun ZeroApp(
                     onComplete?.invoke()
                 } else {
                     val config = aiProviderSettings.configuration()
+                    val gemini = com.zero.assistant.data.GeminiRouterRepository(context.applicationContext)
+                    val geminiReady = gemini.isEnabled() && gemini.apiKeyIds().isNotEmpty()
+                    val primaryEnabled = config.enabled && config.model.isNotBlank()
                     val route = AssistantResponseRouter.select(
                         command = parsed,
-                        onlineEnabled = config.enabled && config.model.isNotBlank(),
-                        keyConfigured = config.hasApiKey,
-                        endpointValid = com.zero.assistant.core.AiProviderContract.validHttpsEndpoint(config.endpoint),
+                        onlineEnabled = primaryEnabled || gemini.isEnabled(),
+                        keyConfigured = config.hasApiKey || geminiReady,
+                        endpointValid = (primaryEnabled &&
+                            com.zero.assistant.core.AiProviderContract.validHttpsEndpoint(config.endpoint)) || geminiReady,
                         internetAvailable = hasValidatedInternet(context),
                     )
                     if (route == AssistantResponseRoute.ConfirmOnline) {

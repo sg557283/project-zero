@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Tab
@@ -40,6 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import com.zero.assistant.core.MobileActionBrainState
 import com.zero.assistant.core.HumanoidVoiceCatalog
 import com.zero.assistant.core.HumanoidVoiceGender
@@ -51,6 +54,7 @@ import com.zero.assistant.core.VoiceModelTransferState
 import com.zero.assistant.data.HumanoidTtsManager
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.MobileActionBrainEngine
+import com.zero.assistant.data.GeminiRouterRepository
 import kotlinx.coroutines.launch
 
 @Composable
@@ -70,6 +74,9 @@ internal fun VoiceLibraryScreen(
     onSelectTtsVoice: (String) -> Boolean,
     onPreviewTtsVoice: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val geminiRouter = remember { GeminiRouterRepository(context.applicationContext) }
+    var cloudHdVoiceEnabled by remember { mutableStateOf(geminiRouter.isHdVoiceEnabled()) }
     val voiceModelState by voiceModelManager.state.collectAsState()
     val activeVoiceModelId by voiceModelManager.activeModelId.collectAsState()
     val activeHumanoidVoiceId by humanoidTtsManager.activeVoiceId.collectAsState()
@@ -94,12 +101,29 @@ internal fun VoiceLibraryScreen(
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Text("Voice Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Text(
-            "Neural voices run offline after download; downloads need internet. No speech API or key is used.",
+            "Neural voices run offline after download. Cloud HD voice is optional and disabled by default.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
             maxLines = 1,
             softWrap = false,
         )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Optional Gemini HD voice", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "When enabled and online, speech text may be sent to Gemini. Local voice is used if cloud voice is unavailable. Configure a Gemini key in Online System.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+            }
+            Switch(
+                checked = cloudHdVoiceEnabled,
+                onCheckedChange = {
+                    geminiRouter.setHdVoiceEnabled(it)
+                    cloudHdVoiceEnabled = it
+                },
+            )
+        }
         ScrollableTabRow(selectedTabIndex = VoiceLibraryCategory.entries.indexOf(selectedCategory)) {
             VoiceLibraryCategory.entries.forEach { category ->
                 Tab(

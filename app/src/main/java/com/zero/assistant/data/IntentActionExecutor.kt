@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.Uri
@@ -44,6 +45,8 @@ class IntentActionExecutor(context: Context) {
         is AssistantIntent.AdjustBrightness -> adjustBrightness(intent)
         is AssistantIntent.AdjustVolume -> adjustVolume(intent.deltaPercent)
         is AssistantIntent.ToggleConnectivity -> openConnectivityPanel(intent.type)
+        AssistantIntent.ToggleMediaPlayback -> toggleMediaPlayback()
+        is AssistantIntent.SaveMemory -> saveMemory(intent.text)
         AssistantIntent.EnableBatterySaver -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS, "Opening battery saver settings.")
         AssistantIntent.OpenUpiScanner -> openPage("Scanner", "Opening ZERO's QR scanner.")
         AssistantIntent.OpenCamera -> launch(Intent(MediaStore.ACTION_IMAGE_CAPTURE), "Opening the camera.")
@@ -163,6 +166,26 @@ class IntentActionExecutor(context: Context) {
                 IntentActionResult.NeedsUserAction("The screen text could not be saved: ${failure.message ?: "local storage failed"}.")
             }
         }
+    }
+
+    private fun saveMemory(text: String): IntentActionResult {
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) return IntentActionResult.NeedsUserAction("There is no memory text to save.")
+        return runCatching {
+            NoteRepository(ProductivityPreferences(appContext)).save(LocalNote(text = cleanText))
+            IntentActionResult.Completed("Saved that memory on this device.")
+        }.getOrElse { failure ->
+            IntentActionResult.NeedsUserAction("The memory could not be saved locally: ${failure.message ?: "storage failed"}.")
+        }
+    }
+
+    private fun toggleMediaPlayback(): IntentActionResult {
+        val audio = appContext.getSystemService(AudioManager::class.java)
+            ?: return IntentActionResult.NeedsUserAction("Media controls are unavailable.")
+        val now = android.os.SystemClock.uptimeMillis()
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
+        return IntentActionResult.Completed("Toggled music playback.")
     }
 
     private fun askAboutScreen(intent: AssistantIntent): IntentActionResult {

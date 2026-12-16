@@ -997,6 +997,7 @@ internal fun CapsuleSettingsScreen(
                         }
                     }
                     geminiSettingsMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    GeminiImageQueryCard(geminiRouter)
                     SettingsFeatureCard("Self-Diagnostics", "Check local models and device services", "OPEN", onClick = { onNavigate(Page.Diagnostics) })
                     SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
                     SettingsPanel {

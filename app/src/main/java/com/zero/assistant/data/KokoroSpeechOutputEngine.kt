@@ -1,5 +1,6 @@
 package com.zero.assistant.data
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -11,6 +12,8 @@ import com.zero.assistant.core.SpeechOutputEngine
 import com.zero.assistant.core.SpeechLanguage
 import com.zero.assistant.core.VoiceModelCatalog
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -19,7 +22,9 @@ class KokoroSpeechOutputEngine(
     private val fallback: SpeechOutputEngine,
     private val modelManager: ModelDownloadManager,
     private val humanoidManager: HumanoidTtsManager,
+    context: Context,
 ) : SpeechOutputEngine {
+    private val geminiRouter = GeminiRouterRepository(context.applicationContext)
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val lock = Any()
     @Volatile private var closed = false
@@ -146,6 +151,29 @@ class KokoroSpeechOutputEngine(
 
     override fun speak(text: String): Boolean {
         if (closed) return false
+        val requestId = ++generation
+        if (geminiRouter.isHdVoiceReady()) {
+            return try {
+                executor.execute {
+                    try {
+                        val audio = geminiRouter.synthesizeSpeechPcm(text)
+                        if (requestId != generation || closed) return@execute
+                        val samples = decodePcm16(audio.bytes, audio.mimeType)
+                        play(samples, audio.sampleRate, requestId)
+                    } catch (failure: Exception) {
+                        if (requestId == generation && !closed) speakOffline(text, requestId)
+                    }
+                }
+                true
+            } catch (_: RejectedExecutionException) {
+                false
+            }
+        }
+        return speakOffline(text, requestId)
+    }
+
+    private fun speakOffline(text: String, requestId: Long): Boolean {
+        if (closed || requestId != generation) return false
         val target = ConversationalVoiceEngine.languageFor(text)
         val piperVoiceId = selectedPiperVoiceId
         val piperVoice = piperVoiceId?.let(HumanoidVoiceCatalog::voice)
@@ -154,7 +182,6 @@ class KokoroSpeechOutputEngine(
             humanoidManager.activeVoiceId.value == piperVoice.voiceId &&
             humanoidManager.isInstalled(piperVoice.voiceId)
         ) {
-            val requestId = ++generation
             return try {
                 executor.execute { synthesizeAndPlayPiper(text, piperVoice, requestId) }
                 true
@@ -167,7 +194,6 @@ class KokoroSpeechOutputEngine(
             modelManager.activeModelId.value == VoiceModelCatalog.KOKORO_ID &&
             modelManager.isInstalled()
         ) {
-            val requestId = ++generation
             return try {
                 executor.execute { synthesizeAndPlay(text, speaker, requestId) }
                 true
@@ -181,6 +207,7 @@ class KokoroSpeechOutputEngine(
 
     override fun stop() {
         generation += 1
+        geminiRouter.cancelSpeechRequest()
         fallback.stop()
         synchronized(lock) {
             runCatching { activeTrack?.pause() }
@@ -283,6 +310,7 @@ class KokoroSpeechOutputEngine(
         val pcm = ShortArray(samples.size) { index ->
             (samples[index].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
         }
+
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -337,6 +365,13 @@ class KokoroSpeechOutputEngine(
                 track.release()
             }
         }
+    }
+
+    private fun decodePcm16(bytes: ByteArray, mimeType: String): FloatArray {
+        require(bytes.isNotEmpty() && bytes.size % 2 == 0) { "Gemini returned invalid PCM audio." }
+        val order = if (mimeType.startsWith("audio/L16", ignoreCase = true)) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+        val buffer = ByteBuffer.wrap(bytes).order(order).asShortBuffer()
+        return FloatArray(buffer.remaining()) { buffer.get() / 32768f }
     }
 
     companion object {

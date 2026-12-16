@@ -1,0 +1,110 @@
+{
+  "theme_palette": {
+    "obsidian_bg": "#080A0F",
+    "luminous_teal": "#00E5D4",
+    "deep_teal": "#0D9488",
+    "electric_purple": "#8B5CF6",
+    "royal_violet": "#7C3AED",
+    "crisp_white": "#F8FAFC",
+    "silver_mist": "#CBD5E1",
+    "warm_gold_accent": "#FACC15",
+    "rose_coral_accent": "#F43F5E"
+  },
+  "avatars": [
+    {
+      "id": "halftone_side_dissolve",
+      "name": "Dissolving Halftone Profile",
+      "mode": "INTERACTIVE_FACE",
+      "grid_resolution": "36x36",
+      "dot_min_radius_dp": 0.4,
+      "dot_max_radius_dp": 2.3,
+      "left_edge_dispersion": 0.85,
+      "colors": {
+        "base": "#080A0F",
+        "primary_dots": "#F8FAFC",
+        "shadow_dots": "#64748B",
+        "aura_glow": "#00E5D4"
+      },
+      "animation": {
+        "mouth_lip_sync_gain": 1.35,
+        "particle_drift_px": 2.5,
+        "blink_interval_ms": 3400
+      }
+    },
+    {
+      "id": "stipple_3d_face",
+      "name": "Particle Stipple Hologram",
+      "mode": "INTERACTIVE_FACE",
+      "particle_count": 650,
+      "dot_radius_dp": 0.75,
+      "colors": {
+        "base": "#080A0F",
+        "highlight_stipple": "#00E5D4",
+        "midtone_stipple": "#8B5CF6",
+        "eye_focus": "#FFFFFF"
+      },
+      "animation": {
+        "swirl_amplitude_deg": 3.5,
+        "mouth_lip_sync_gain": 1.45,
+        "eye_micro_saccade_ms": 1800
+      }
+    },
+    {
+      "id": "classic_halftone_portrait",
+      "name": "Monochrome Halftone Muse",
+      "mode": "INTERACTIVE_FACE",
+      "grid_resolution": "32x32",
+      "dot_min_radius_dp": 0.3,
+      "dot_max_radius_dp": 2.5,
+      "colors": {
+        "base": "#080A0F",
+        "primary_dots": "#FFFFFF",
+        "secondary_dots": "#94A3B8",
+        "ring_stroke": "#8B5CF6"
+      },
+      "animation": {
+        "mouth_lip_sync_gain": 1.3,
+        "blink_interval_ms": 3800
+      }
+    },
+    {
+      "id": "expressive_halftone_moon",
+      "name": "Expressive Halftone Moon",
+      "mode": "INTERACTIVE_FACE",
+      "grid_resolution": "28x28",
+      "circular_mask": true,
+      "colors": {
+        "base": "#080A0F",
+        "face_dots": "#F8FAFC",
+        "brow_mouth_accent": "#00E5D4",
+        "halo_gradient": ["#00E5D4", "#8B5CF6"]
+      },
+      "animation": {
+        "supports_emotions": ["BLINK", "WINK", "LAUGH", "SURPRISED", "SAD"],
+        "mouth_lip_sync_gain": 1.5
+      }
+    },
+    {
+      "id": "sacred_mandala_orb",
+      "name": "Sacred Mandala Resonance",
+      "mode": "PUMPING_DESIGN",
+      "concentric_rings": 6,
+      "petals_per_ring": 12,
+      "colors": {
+        "base": "#080A0F",
+        "outer_petals": "#8B5CF6",
+        "mid_scallops": "#00E5D4",
+        "inner_lotus": "#F43F5E",
+        "mirror_dots": "#FACC15",
+        "center_core": "#FFFFFF"
+      },
+      "animation": {
+        "idle_zoom_min": 0.96,
+        "idle_zoom_max": 1.04,
+        "idle_pulse_duration_ms": 2400,
+        "speaking_zoom_max": 1.10,
+        "ring_counter_rotation_deg_per_sec": 6.0
+      }
+    }
+  ]
+}

@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -165,6 +164,8 @@ internal fun BotAvatarFace(
     reduceMotion: Boolean = false,
 ) {
     val context = LocalContext.current
+    val spec = remember(context) { BotAvatarSpecRepository.load(context) }
+    val avatarSpec = remember(spec, style) { spec.avatar(style.specId()) }
     var image by remember(imageUri) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(imageUri) {
         image = imageUri?.let { uri ->
@@ -174,17 +175,29 @@ internal fun BotAvatarFace(
         }
     }
     val transition = rememberInfiniteTransition(label = "bot-avatar-motion")
-    val phase by transition.animateFloat(
+    val animationSeconds by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(if (style == BotAvatarStyle.PARTICLE_STIPPLE_FACE) 7_000 else 3_600), RepeatMode.Reverse),
-        label = "avatar-phase",
+        targetValue = 60f,
+        animationSpec = infiniteRepeatable(
+            tween(60_000, easing = androidx.compose.animation.core.LinearEasing),
+            RepeatMode.Restart,
+        ),
+        label = "avatar-clock",
     )
     val scale by transition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(tween(3_200), RepeatMode.Reverse),
+        initialValue = avatarSpec.animation.idle_zoom_min ?: 0.96f,
+        targetValue = avatarSpec.animation.idle_zoom_max ?: 1.05f,
+        animationSpec = infiniteRepeatable(
+            tween((avatarSpec.animation.idle_pulse_duration_ms ?: 3_200) / 2),
+            RepeatMode.Reverse,
+        ),
         label = "avatar-breathe",
+    )
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(60_000, easing = androidx.compose.animation.core.LinearEasing), RepeatMode.Restart),
+        label = "mandala-rotation",
     )
 
     when (style) {
@@ -194,85 +207,128 @@ internal fun BotAvatarFace(
             modifier = modifier,
             amplitude = amplitude,
         )
-        BotAvatarStyle.HALFTONE_PORTRAIT_FACE -> Canvas(modifier) {
-            val step = minOf(size.width, size.height) / 17f
+        BotAvatarStyle.HALFTONE_PORTRAIT_FACE,
+        BotAvatarStyle.HALFTONE_SIDE_DISSOLVE,
+        BotAvatarStyle.CLASSIC_HALFTONE_PORTRAIT,
+        BotAvatarStyle.EXPRESSIVE_HALFTONE_MOON,
+        -> Canvas(modifier) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(Color(0xFF080A0F), minOf(size.width, size.height) * 0.49f, center)
-            for (row in 0..16) for (column in 0..16) {
-                val x = center.x + (column - 8) * step
-                val y = center.y + (row - 8) * step
-                val nx = (column - 8) / 8f
-                val ny = (row - 8) / 8f
-                if (nx * nx + ny * ny > 0.88f) continue
-                val eyeBand = row in 5..7 && (column in 3..6 || column in 10..13)
-                val mouthBand = row in 11..13 && column in 5..11
-                val nose = column in 7..9 && row in 7..11
-                val faceShade = (1f - abs(nx) * 0.38f - abs(ny) * 0.22f).coerceIn(0.35f, 1f)
-                val pulse = if (state == BotOverlayState.SPEAKING && mouthBand) amplitude.coerceIn(0f, 1f) * 0.45f else 0f
-                val radius = step * (if (eyeBand) 0.31f else if (mouthBand) 0.23f + pulse else 0.11f + faceShade * 0.09f)
-                val color = when {
-                    eyeBand || mouthBand -> Color(0xFFE9FFFF)
-                    nose -> Color(0xFF42E8E3)
-                    (row + column) % 4 == 0 -> Color(0xFF36D7D1)
-                    else -> Color.White
-                }
-                drawCircle(color.copy(alpha = if (eyeBand || mouthBand) 0.98f else 0.58f), radius, Offset(x, y))
+            val diameter = minOf(size.width, size.height)
+            val colors = avatarSpec.colors
+            drawCircle(Color(android.graphics.Color.parseColor(colors.base ?: "#080A0F")), diameter * 0.49f, center)
+            colors.halo_gradient?.let { halo ->
+                drawCircle(
+                    Brush.sweepGradient(halo.map { Color(android.graphics.Color.parseColor(it)) }),
+                    diameter * 0.48f,
+                    center,
+                    style = Stroke(diameter * 0.018f),
+                )
             }
-            drawCircle(Color(0xFF34E5E1).copy(alpha = 0.45f), minOf(size.width, size.height) * 0.47f, center, style = Stroke(step * 0.16f))
+            colors.aura_glow?.let { aura ->
+                drawCircle(
+                    Color(android.graphics.Color.parseColor(aura)).copy(alpha = 0.5f),
+                    diameter * 0.47f,
+                    center,
+                    style = Stroke(diameter * 0.012f),
+                )
+            }
+            val dots = BotAvatarArtwork.dots(
+                avatarSpec,
+                diameter,
+                if (reduceMotion) 0f else animationSeconds,
+                amplitude,
+                state == BotOverlayState.SPEAKING,
+                state.avatarEmotion(),
+            )
+            dots.forEach { dot ->
+                drawCircle(
+                    Color(android.graphics.Color.parseColor(dot.color)).copy(alpha = dot.alpha),
+                    dot.radiusDp.dp.toPx(),
+                    Offset(center.x + dot.x * diameter * 0.45f, center.y + dot.y * diameter * 0.45f),
+                )
+            }
+            colors.ring_stroke?.let { ring ->
+                drawCircle(
+                    Color(android.graphics.Color.parseColor(ring)).copy(alpha = 0.78f),
+                    diameter * 0.47f,
+                    center,
+                    style = Stroke(diameter * 0.012f),
+                )
+            }
         }
         BotAvatarStyle.PARTICLE_STIPPLE_FACE -> Canvas(modifier) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(Color(0xFF090B13), minOf(size.width, size.height) * 0.49f, center)
-            for (index in 0 until 210) {
-                val t = index / 209f
-                val angle = index * 2.399963f + phase * if (reduceMotion) 0f else 0.2f
-                val radius = minOf(size.width, size.height) * (0.08f + (index % 37) / 48f)
-                val x = center.x + cos(angle) * radius * 0.62f
-                val y = center.y + sin(angle) * radius * 0.82f
-                val profileX = center.x + (if (y < center.y) -0.13f else 0.08f) * size.width
-                val profile = abs(x - profileX) + abs(y - center.y) * 0.19f
-                val face = profile < size.width * (0.15f + 0.015f * sin(angle * 2f))
-                val color = if (face) Color(0xFFECFFFF) else Color(0xFF00D8C8).lerpTo(Color(0xFF9B6BFF), t)
-                drawCircle(color.copy(alpha = if (face) 0.9f else 0.64f), size.minDimension * (0.0025f + (index % 4) * 0.001f), Offset(x, y))
+            val diameter = minOf(size.width, size.height)
+            drawCircle(Color(android.graphics.Color.parseColor(avatarSpec.colors.base ?: "#080A0F")), diameter * 0.49f, center)
+            BotAvatarArtwork.dots(
+                avatarSpec, diameter, if (reduceMotion) 0f else animationSeconds,
+                amplitude, state == BotOverlayState.SPEAKING, state.avatarEmotion(),
+            ).forEach { dot ->
+                drawCircle(
+                    Color(android.graphics.Color.parseColor(dot.color)).copy(alpha = dot.alpha),
+                    dot.radiusDp.dp.toPx(),
+                    Offset(center.x + dot.x * diameter * 0.45f, center.y + dot.y * diameter * 0.45f),
+                )
             }
         }
         BotAvatarStyle.MANDALA_GEOMETRIC_ORB -> Canvas(
             modifier.graphicsLayer {
-                val appliedScale = if (reduceMotion) 1f else scale
+                val speakingScale = if (state == BotOverlayState.SPEAKING) {
+                    amplitude.coerceIn(0f, 1f) * ((avatarSpec.animation.speaking_zoom_max ?: 1.10f) - scale)
+                } else 0f
+                val appliedScale = if (reduceMotion) 1f else (scale + speakingScale)
                 scaleX = appliedScale
                 scaleY = appliedScale
             },
         ) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val radius = minOf(size.width, size.height) * 0.43f
-            drawCircle(Color(0xFF080A0F), radius * 1.12f, center)
-            val breathing = if (state == BotOverlayState.SPEAKING) amplitude.coerceIn(0f, 1f) * radius * 0.08f else 0f
-            for (ring in 1..5) {
-                val ringRadius = radius * ring / 5f + if (ring == 5) breathing else 0f
-                val color = listOf(Color(0xFF29E2D6), Color(0xFF9B6BFF), Color.White)[ring % 3]
-                drawCircle(color.copy(alpha = 0.68f), ringRadius, center, style = Stroke((1.1f + ring * 0.28f).dp.toPx()))
-                val ringRotation = if (reduceMotion) 0f else phase * if (ring % 2 == 0) -24f else 24f
-                drawArc(
-                    color = color.copy(alpha = 0.88f),
-                    startAngle = ringRotation + ring * 17f,
-                    sweepAngle = 76f,
-                    useCenter = false,
-                    topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
-                    size = androidx.compose.ui.geometry.Size(ringRadius * 2f, ringRadius * 2f),
-                    style = Stroke((2.2f).dp.toPx()),
-                )
+            val colors = avatarSpec.colors
+            val bg = Color(android.graphics.Color.parseColor(colors.base ?: "#080A0F"))
+            drawCircle(bg, radius * 1.12f, center)
+            val rings = avatarSpec.concentric_rings ?: 6
+            val petals = avatarSpec.petals_per_ring ?: 12
+            val ringColors = listOf(
+                colors.inner_lotus ?: "#F43F5E",
+                colors.mid_scallops ?: "#00E5D4",
+                colors.outer_petals ?: "#8B5CF6",
+            )
+            val audioExpansion = if (state == BotOverlayState.SPEAKING) amplitude.coerceIn(0f, 1f) * radius * 0.06f else 0f
+            for (ring in 1..rings) {
+                val ringRadius = radius * ring / rings + if (ring == rings) audioExpansion else 0f
+                val colorHex = ringColors[(ring - 1) % ringColors.size]
+                val color = Color(android.graphics.Color.parseColor(colorHex))
+                val ringRotation = if (reduceMotion) 0f else rotation * if (ring % 2 == 0) -1f else 1f
+                drawCircle(color.copy(alpha = 0.84f), ringRadius, center, style = Stroke((1.1f + ring * 0.24f).dp.toPx()))
+                val petalRadius = radius * (0.36f + 0.56f * ring / rings)
+                repeat(petals) { index ->
+                    val angle = index * (360f / petals) + ringRotation + (ring % 2) * (180f / petals)
+                    val radians = angle * PI.toFloat() / 180f
+                    val point = Offset(center.x + cos(radians) * petalRadius, center.y + sin(radians) * petalRadius)
+                    val innerRadius = petalRadius - radius * 0.10f
+                    val inner = Offset(center.x + cos(radians) * innerRadius, center.y + sin(radians) * innerRadius)
+                    drawLine(color.copy(alpha = 0.72f), inner, point, strokeWidth = (0.8f + ring * 0.12f).dp.toPx())
+                    val nodeColor = when (ring) {
+                        1 -> colors.center_core ?: "#FFFFFF"
+                        rings -> colors.mirror_dots ?: "#FACC15"
+                        else -> colorHex
+                    }
+                    drawCircle(Color(android.graphics.Color.parseColor(nodeColor)), (1f + ring * 0.15f).dp.toPx(), point)
+                    if (ring == rings) {
+                        drawArc(
+                            color = color.copy(alpha = 0.76f),
+                            startAngle = angle - 360f / petals * 0.34f,
+                            sweepAngle = 360f / petals * 0.68f,
+                            useCenter = false,
+                            topLeft = Offset(center.x - petalRadius, center.y - petalRadius),
+                            size = androidx.compose.ui.geometry.Size(petalRadius * 2f, petalRadius * 2f),
+                            style = Stroke((1.2f).dp.toPx()),
+                        )
+                    }
+                }
             }
-            for (index in 0 until 24) {
-                val angle = index * (2f * PI.toFloat() / 24f) + if (reduceMotion) 0f else phase * 0.5f
-                val inner = radius * 0.28f
-                val outer = radius * (0.88f + if (state == BotOverlayState.SPEAKING) amplitude.coerceIn(0f, 1f) * 0.06f else 0f)
-                val point = Offset(center.x + cos(angle) * outer, center.y + sin(angle) * outer)
-                val innerPoint = Offset(center.x + cos(angle + PI.toFloat() / 12f) * inner, center.y + sin(angle + PI.toFloat() / 12f) * inner)
-                val tint = if (index % 2 == 0) Color(0xFF27E3D7) else Color(0xFF9B6BFF)
-                drawLine(tint.copy(alpha = 0.72f), innerPoint, point, strokeWidth = 1.dp.toPx())
-                drawCircle(Color.White.copy(alpha = 0.82f), 1.7.dp.toPx(), point)
-            }
-            drawCircle(Color.White.copy(alpha = 0.8f), radius * 0.13f, center)
+            drawCircle(Color(android.graphics.Color.parseColor(colors.inner_lotus ?: "#F43F5E")).copy(alpha = 0.9f), radius * 0.20f, center, style = Stroke(1.3.dp.toPx()))
+            drawCircle(Color(android.graphics.Color.parseColor(colors.center_core ?: "#FFFFFF")), radius * 0.11f, center)
         }
         BotAvatarStyle.CUSTOM_IMAGE_AVATAR -> {
             if (image == null) {
@@ -302,10 +358,9 @@ internal fun BotAvatarFace(
     }
 }
 
-private fun Color.lerpTo(other: Color, amount: Float): Color =
-    Color(
-        red = red + (other.red - red) * amount,
-        green = green + (other.green - green) * amount,
-        blue = blue + (other.blue - blue) * amount,
-        alpha = alpha + (other.alpha - alpha) * amount,
-    )
+private fun BotOverlayState.avatarEmotion(): String? = when (this) {
+    BotOverlayState.SURPRISED -> "SURPRISED"
+    BotOverlayState.SAD -> "SAD"
+    BotOverlayState.OFFLINE_ACTION_SUCCESS -> "LAUGH"
+    else -> null
+}

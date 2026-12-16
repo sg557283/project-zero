@@ -179,6 +179,7 @@ internal class NotificationVoiceAnnouncer(context: Context) : AutoCloseable {
             AndroidTextToSpeechEngine(appContext),
             modelManager,
             humanoidManager,
+            appContext,
         ),
         onStatusChanged = {},
     )

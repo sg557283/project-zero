@@ -26,6 +26,7 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.AdjustBrightness,
             is AssistantIntent.AdjustVolume,
             is AssistantIntent.ToggleConnectivity,
+            AssistantIntent.ToggleMediaPlayback,
             is AssistantIntent.EnableBatterySaver,
             is AssistantIntent.OpenCamera,
             is AssistantIntent.SetReminder,
@@ -45,6 +46,7 @@ class LockscreenBotController(context: Context) {
             AssistantIntent.PayUpiOnScreen -> queueAfterUnlock(intent)
 
             AssistantIntent.SaveScreenNote,
+            is AssistantIntent.SaveMemory,
             is AssistantIntent.SummarizeScreen,
             is AssistantIntent.TranslateScreen,
             is AssistantIntent.DraftScreenReply,

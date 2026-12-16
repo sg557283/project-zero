@@ -5,6 +5,8 @@ sealed interface AssistantIntent {
     data class AdjustBrightness(val levelPercent: Int, val relativeDeltaPercent: Int = 0) : AssistantIntent
     data class AdjustVolume(val deltaPercent: Int) : AssistantIntent
     data class ToggleConnectivity(val type: ConnectivityType, val enable: Boolean) : AssistantIntent
+    data object ToggleMediaPlayback : AssistantIntent
+    data class SaveMemory(val text: String) : AssistantIntent
     data object EnableBatterySaver : AssistantIntent
     data object OpenUpiScanner : AssistantIntent
     data object OpenCamera : AssistantIntent
