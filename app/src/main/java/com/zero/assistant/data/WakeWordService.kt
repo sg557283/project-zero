@@ -38,6 +38,8 @@ import com.zero.assistant.core.AssistantIdentity
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.core.WakeWord
 import com.zero.assistant.data.TorchController
+import org.vosk.Model
+import org.vosk.Recognizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,6 +57,10 @@ class WakeWordService : Service() {
     private var commandRecognizer: SpeechRecognizer? = null
     private var audioCapture: WakeVoiceAudioCapture? = null
     private val voiceCaptureEffects = VoiceCaptureEffects()
+    private lateinit var pocketGuard: PocketGuardManager
+    @Volatile private var speechModelManager: SpeechModelManager? = null
+    @Volatile private var prewarmedSpeechModel: Model? = null
+    @Volatile private var serviceDestroyed = false
     private var serviceRunning = false
     private var awaitingCommand = false
     private var commandCapture = false
@@ -62,6 +68,7 @@ class WakeWordService : Service() {
     private var oneShotCommandRequested = false
     private var captureActive = false
     private var transitioningFromWake = false
+    private var continuousCommandCapture = false
     private var speaking = false
     private var restartPending = false
     private var lastWakeAt = 0L
@@ -100,6 +107,8 @@ class WakeWordService : Service() {
     override fun onCreate() {
         super.onCreate()
         runningInstance = this
+        pocketGuard = PocketGuardManager.get(this).also(PocketGuardManager::start)
+        warmSpeechModel()
         smartAudioFocus = SmartAudioFocusManager(this) { available ->
             handler.post {
                 if (microphoneAvailable == available) return@post
@@ -225,11 +234,27 @@ class WakeWordService : Service() {
                 return false
             }
             val sensitivity = WakeWordSettings.sensitivity(this)
+            val oneBreathPipeline = prewarmedSpeechModel?.let { model ->
+                runCatching {
+                    OneBreathVoicePipeline(
+                        recognizer = Recognizer(model, WakeVoiceAudioCapture.SAMPLE_RATE_HZ.toFloat()),
+                        onCommand = { transcript ->
+                            handler.post { handleContinuousCommand(transcript) }
+                        },
+                        isWakeOnly = { transcript ->
+                            WakeWord.match(transcript, WakeWordSettings.phrases(this))
+                                ?.second?.command?.isBlank() == true
+                        },
+                    )
+                }.onFailure { Log.w(TAG, "Continuous command recognizer could not be prepared.", it) }
+                    .getOrNull()
+            }
             val capture = WakeVoiceAudioCapture(
                 context = this,
                 sensitivity = sensitivity,
                 onKeyword = { keyword -> handler.post { handleWakeKeyword(keyword) } },
                 onFailure = { failure -> handler.post { handleCaptureFailure(failure) } },
+                oneBreathPipeline = oneBreathPipeline,
             )
             if (!capture.hasKeywordSpotter) {
                 capture.stop()
@@ -313,14 +338,81 @@ class WakeWordService : Service() {
 
     private fun handleWakeKeyword(keyword: String) {
         if (!serviceRunning || !captureActive || commandCapture || speaking || transitioningFromWake) return
-        val match = WakeWord.match(keyword, WakeWordSettings.phrases(this)) ?: return
+        if (pocketGuard.isPocketLocked()) {
+            restartWakeCaptureAfterIgnoredTrigger()
+            return
+        }
+        val match = WakeWord.match(keyword, WakeWordSettings.phrases(this)) ?: run {
+            restartWakeCaptureAfterIgnoredTrigger()
+            return
+        }
         val now = System.currentTimeMillis()
-        if (now - lastWakeAt < WAKE_DEBOUNCE_MS) return
+        if (now - lastWakeAt < WAKE_DEBOUNCE_MS) {
+            restartWakeCaptureAfterIgnoredTrigger()
+            return
+        }
         lastWakeAt = now
         WakeWordSettings.recordDetection(this)
         smartAudioFocus?.requestCommandFocus()
         WakeWordSettings.updateAssistantPanel(this, "Wake phrase recognized. ZERO is getting ready.")
+        if (audioCapture?.hasOneBreathPipeline == true) {
+            awaitingCommand = true
+            commandCapture = true
+            continuousCommandCapture = true
+            handler.removeCallbacks(commandCaptureTimeout)
+            handler.postDelayed(commandCaptureTimeout, COMMAND_CAPTURE_TIMEOUT_MS.toLong())
+            updateNotification("Wake phrase recognized. Listening for your command.")
+            WakeWordSettings.updateAssistantPanel(this, "Listening. Finish your command.")
+            return
+        }
         beginCommandSession(match.second.command)
+    }
+
+    private fun restartWakeCaptureAfterIgnoredTrigger() {
+        if (serviceRunning && captureActive && !commandCapture) startCapture(commandMode = false)
+    }
+
+    private fun handleContinuousCommand(transcript: String) {
+        if (!serviceRunning || !awaitingCommand || !continuousCommandCapture) return
+        val wakeMatch = WakeWord.match(transcript, WakeWordSettings.phrases(this))
+        val command = wakeMatch?.second?.command ?: transcript.trim()
+        if (wakeMatch != null && command.isBlank()) {
+            handleCommandTimeout()
+            return
+        }
+        if (command.isBlank()) {
+            handleCommandTimeout()
+        } else {
+            handleCapturedCommand(command)
+        }
+    }
+
+    private fun warmSpeechModel() {
+        serviceScope.launch(Dispatchers.IO) {
+            val manager = runCatching { SpeechModelManager(applicationContext) }
+                .onFailure { Log.i(TAG, "Continuous Vosk recognition is unavailable.", it) }
+                .getOrNull() ?: return@launch
+            if (serviceDestroyed) {
+                manager.close()
+                return@launch
+            }
+            speechModelManager = manager
+            manager.loadActiveModel { result ->
+                if (serviceDestroyed) {
+                    manager.close()
+                    speechModelManager = null
+                    return@loadActiveModel
+                }
+                result.fold(
+                    onSuccess = { prewarmedSpeechModel = it },
+                    onFailure = {
+                        Log.i(TAG, "No installed offline speech model is ready for one-breath capture.", it)
+                        manager.close()
+                        speechModelManager = null
+                    },
+                )
+            }
+        }
     }
 
     private fun handleCaptureFailure(failure: Exception) {
@@ -407,11 +499,17 @@ class WakeWordService : Service() {
             AssistantCommand.ToggleFlashlight -> {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                     requestForegroundReview(text, "Camera permission is needed. Tap the ZERO notification to review this command.")
+                } else if (pocketGuard.isPocketLocked() && TorchController.state(this) != true) {
+                    Log.w(TAG, "Blocked accidental pocket flashlight trigger")
+                    respondAndResume("Flashlight blocked while the phone is in a pocket.")
                 } else respondAndResume(toggleFlashlight())
             }
             is AssistantCommand.SetFlashlight -> {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                     requestForegroundReview(text, "Camera permission is needed. Tap the ZERO notification to review this command.")
+                } else if (command.enabled && pocketGuard.isPocketLocked()) {
+                    Log.w(TAG, "Blocked accidental pocket flashlight trigger")
+                    respondAndResume("Flashlight blocked while the phone is in a pocket.")
                 } else respondAndResume(setFlashlight(command.enabled))
             }
             else -> requestForegroundReview(text, "Command captured. Tap the ZERO notification to review and continue.")
@@ -555,6 +653,7 @@ class WakeWordService : Service() {
 
     private fun stopCapture() {
         captureActive = false
+        continuousCommandCapture = false
         handler.removeCallbacks(commandCaptureTimeout)
         commandCapture = false
         val currentCommandRecognizer = commandRecognizer
@@ -746,9 +845,11 @@ class WakeWordService : Service() {
 
     private fun stopListeningService() {
         serviceRunning = false
+        serviceDestroyed = true
         handler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         stopCapture()
+        releaseWarmedSpeechModel()
         localTts?.stop()
         localTts?.shutdown()
         localTts = null
@@ -762,6 +863,7 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
+        serviceDestroyed = true
         runCatching { unregisterReceiver(phraseChangedReceiver) }
         if (serviceRunning) {
             serviceRunning = false
@@ -775,8 +877,16 @@ class WakeWordService : Service() {
             WakeWordSettings.setActive(this, false)
             WakeWordSettings.dismissAssistantPanel(this)
         }
+        releaseWarmedSpeechModel()
+        if (::pocketGuard.isInitialized) pocketGuard.stop()
         if (runningInstance === this) runningInstance = null
         super.onDestroy()
+    }
+
+    private fun releaseWarmedSpeechModel() {
+        prewarmedSpeechModel = null
+        speechModelManager?.close()
+        speechModelManager = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

@@ -331,6 +331,7 @@ internal fun CapsuleSettingsScreen(
     var keywordDraft by remember { mutableStateOf("") }
     var volumeShortcut by remember { mutableStateOf(HardwareActivationSettings.volumePairEnabled(context)) }
     var doubleShake by remember { mutableStateOf(HardwareActivationSettings.doubleShakeEnabled(context)) }
+    var pocketProtection by remember { mutableStateOf(HardwareActivationSettings.pocketProtectionEnabled(context)) }
     val accessibilityPreferences = remember {
         context.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
     }
@@ -684,6 +685,15 @@ internal fun CapsuleSettingsScreen(
                     SettingsFeatureCard("Battery Alerts", "Configure low and high battery notices", "OPEN", onClick = { onNavigate(Page.BatteryAlerts) })
                 }
                 SettingsSection.HardwareEdge -> {
+                    SettingsToggle(
+                        "Pocket Protection (Anti-Accidental Torch)",
+                        "When the proximity sensor detects the phone is covered and the screen is off, wake and movement triggers are ignored.",
+                        pocketProtection,
+                        onCheckedChange = { enabled ->
+                            HardwareActivationSettings.setPocketProtectionEnabled(context, enabled)
+                            pocketProtection = enabled
+                        },
+                    )
                     SettingsPanel {
                         Text("Floating Bot Display Mode", fontWeight = FontWeight.Bold)
                         Text("Choose whether ZERO appears only for triggers or stays visible across apps.", style = MaterialTheme.typography.bodySmall)

@@ -34,6 +34,7 @@ class DoubleShakeService : Service(), SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
     private var sensorManager: SensorManager? = null
     private var detector: DoubleShakeDetector? = null
+    private lateinit var pocketGuard: PocketGuardManager
     private val tapPulseDetector = BackTapPulseDetector()
     private val tapSequenceDetector = BackTapSequenceDetector()
     private var lastSensorAt = 0L
@@ -45,6 +46,7 @@ class DoubleShakeService : Service(), SensorEventListener {
 
     override fun onCreate() {
         super.onCreate()
+        pocketGuard = PocketGuardManager.get(this).also(PocketGuardManager::start)
         speech = TextToSpeech(applicationContext) { status ->
             val engine = speech ?: return@TextToSpeech
             val localVoice = engine.voices.orEmpty().firstOrNull {
@@ -92,6 +94,12 @@ class DoubleShakeService : Service(), SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+        if (pocketGuard.isPocketLocked()) {
+            detector?.reset()
+            tapSequenceDetector.reset()
+            handler.removeCallbacks(finishTapSequence)
+            return
+        }
         val now = System.currentTimeMillis()
         if (now - lastSensorAt < 35L) return
         lastSensorAt = now
@@ -165,6 +173,7 @@ class DoubleShakeService : Service(), SensorEventListener {
     override fun onDestroy() {
         handler.removeCallbacks(finishTapSequence)
         sensorManager?.unregisterListener(this)
+        if (::pocketGuard.isInitialized) pocketGuard.stop()
         speech?.stop()
         speech?.shutdown()
         speech = null

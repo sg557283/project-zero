@@ -8,6 +8,7 @@ object HardwareActivationSettings {
     private const val KEY_VOLUME = "volume_pair_enabled"
     private const val KEY_SHAKE = "double_shake_enabled"
     private const val KEY_SENSITIVITY = "shake_sensitivity"
+    private const val KEY_POCKET_PROTECTION = "pocket_protection_enabled"
 
     fun volumePairEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_VOLUME, false)
     fun setVolumePairEnabled(context: Context, enabled: Boolean) { prefs(context).edit().putBoolean(KEY_VOLUME, enabled).apply() }
@@ -19,6 +20,13 @@ object HardwareActivationSettings {
         ShakeSensitivity.valueOf(prefs(context).getString(KEY_SENSITIVITY, ShakeSensitivity.NORMAL.name) ?: ShakeSensitivity.NORMAL.name)
     }.getOrDefault(ShakeSensitivity.NORMAL)
     fun setShakeSensitivity(context: Context, sensitivity: ShakeSensitivity) { prefs(context).edit().putString(KEY_SENSITIVITY, sensitivity.name).apply() }
+
+    fun pocketProtectionEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_POCKET_PROTECTION, true)
+
+    fun setPocketProtectionEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_POCKET_PROTECTION, enabled).apply()
+    }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 }

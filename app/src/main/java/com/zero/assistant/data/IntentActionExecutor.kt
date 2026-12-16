@@ -266,6 +266,10 @@ class IntentActionExecutor(context: Context) {
     }
 
     private fun toggleFlashlight(enabled: Boolean): IntentActionResult {
+        if (enabled && PocketGuardManager.get(appContext).isPocketLocked()) {
+            android.util.Log.w("ZERO-PocketGuard", "Blocked accidental pocket flashlight trigger")
+            return IntentActionResult.Completed("Flashlight blocked while the phone is in a pocket.")
+        }
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             return IntentActionResult.NeedsUserAction("Camera permission is needed to control the flashlight. Open ZERO to grant it.")
         }

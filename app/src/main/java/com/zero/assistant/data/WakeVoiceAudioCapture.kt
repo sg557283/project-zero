@@ -15,21 +15,15 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.tanh
-
-internal object WakeVoiceAudioProcessing {
-    fun applyPreGain(sample: Short): Float = tanh(sample.toDouble() / PCM_SCALE * SOFTWARE_PRE_GAIN).toFloat()
-
-    private const val SOFTWARE_PRE_GAIN = 1.6
-    private const val PCM_SCALE = 32_768.0
-}
 
 internal class WakeVoiceAudioCapture(
     context: Context,
     private val sensitivity: WakeWordSettings.Sensitivity,
     private val onKeyword: (String) -> Unit,
     private val onFailure: (Exception) -> Unit,
+    private val oneBreathPipeline: OneBreathVoicePipeline? = null,
 ) {
+    private val pocketGuard = PocketGuardManager.get(context)
     private val capturedFrames = AtomicLong(0L)
     @Volatile private var captureStartedElapsedMs = 0L
 
@@ -49,10 +43,13 @@ internal class WakeVoiceAudioCapture(
 
     val hasKeywordSpotter: Boolean
         get() = keywordSpotter != null
+    val hasOneBreathPipeline: Boolean
+        get() = oneBreathPipeline != null
 
     private val running = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
     private val warnings = mutableListOf<String>()
+    private val normalizer = AutomaticGainController()
     private var keywordSpotter = createKeywordSpotter(context, sensitivity)
     private var keywordStream: OnlineStream? = createKeywordStream()
     private val audioRecord: AudioRecord
@@ -137,6 +134,9 @@ internal class WakeVoiceAudioCapture(
     private fun captureLoop() {
         val samples = ShortArray(FRAME_SAMPLES)
         val boostedSamples = FloatArray(FRAME_SAMPLES)
+        val pcm = ByteArray(FRAME_SAMPLES * BYTES_PER_SAMPLE)
+        var wakeTriggered = false
+        OneBreathVoicePipeline.prioritizeAudioThread()
         try {
             while (running.get()) {
                 var captured = 0
@@ -154,10 +154,17 @@ internal class WakeVoiceAudioCapture(
                     captured += read
                 }
                 if (!running.get() || captured != samples.size) continue
+                normalizer.process(samples, boostedSamples)
                 for (index in samples.indices) {
-                    boostedSamples[index] = WakeVoiceAudioProcessing.applyPreGain(samples[index])
+                    val normalized = (boostedSamples[index] * PCM_SCALE).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    pcm[index * BYTES_PER_SAMPLE] = normalized.toByte()
+                    pcm[index * BYTES_PER_SAMPLE + 1] = (normalized shr 8).toByte()
                 }
                 capturedFrames.incrementAndGet()
+                if (pocketGuard.isPocketLocked()) continue
+                oneBreathPipeline?.acceptFrame(pcm)
+                if (wakeTriggered) continue
                 val spotter = keywordSpotter ?: continue
                 val stream = keywordStream ?: continue
                 stream.acceptWaveform(boostedSamples, SAMPLE_RATE_HZ)
@@ -165,8 +172,11 @@ internal class WakeVoiceAudioCapture(
                     spotter.decode(stream)
                     val keyword = spotter.getResult(stream).keyword
                     if (keyword.isNotBlank()) {
+                        wakeTriggered = true
+                        oneBreathPipeline?.beginCommand()
                         onKeyword(keyword)
                         spotter.reset(stream)
+                        break
                     }
                 }
             }
@@ -242,6 +252,7 @@ internal class WakeVoiceAudioCapture(
 
     private fun releaseResources() {
         if (!released.compareAndSet(false, true)) return
+        oneBreathPipeline?.close()
         releaseModels()
         audioRecord.release()
     }
@@ -252,6 +263,7 @@ internal class WakeVoiceAudioCapture(
         const val FRAME_SAMPLES = 512
         const val BYTES_PER_SAMPLE = 2
         const val AUDIO_BUFFER_MULTIPLIER = 4
+        const val PCM_SCALE = 32_768.0
         const val STOP_JOIN_TIMEOUT_MS = 1_000L
         const val KWS_FEATURE_DIM = 80
         const val KWS_MAX_ACTIVE_PATHS = 4

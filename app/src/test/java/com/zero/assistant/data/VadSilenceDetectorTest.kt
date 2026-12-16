@@ -6,12 +6,12 @@ import org.junit.Test
 
 class VadSilenceDetectorTest {
     @Test
-    fun keepsSpeechOpenForEndpointGraceThenClosesAfter450Milliseconds() {
+    fun keepsSpeechOpenForEndpointGraceThenClosesAfter320Milliseconds() {
         val detector = VadSilenceDetector(speechThreshold = 0.5f)
 
         assertTrue(detector.update(0.8f, 1_000L))
-        assertTrue(detector.update(0.1f, 1_449L))
-        assertFalse(detector.update(0.1f, 1_451L))
+        assertTrue(detector.update(0.1f, 1_319L))
+        assertFalse(detector.update(0.1f, 1_321L))
     }
 
     @Test
@@ -19,8 +19,8 @@ class VadSilenceDetectorTest {
         val detector = VadSilenceDetector(speechThreshold = 0.5f)
 
         assertTrue(detector.update(0.8f, 1_000L))
-        assertTrue(detector.update(0.8f, 1_400L))
-        assertTrue(detector.update(0.1f, 1_849L))
-        assertFalse(detector.update(0.1f, 1_851L))
+        assertTrue(detector.update(0.8f, 1_300L))
+        assertTrue(detector.update(0.1f, 1_619L))
+        assertFalse(detector.update(0.1f, 1_621L))
     }
 }

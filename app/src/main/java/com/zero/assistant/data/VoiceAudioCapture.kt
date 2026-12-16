@@ -20,15 +20,6 @@ import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
-import kotlin.math.tanh
-
-internal object VoiceAudioProcessing {
-    fun applyPreGain(sample: Short): Float =
-        tanh(sample.toDouble() / PCM_SCALE * SOFTWARE_PRE_GAIN).toFloat()
-
-    private const val SOFTWARE_PRE_GAIN = 1.6
-    private const val PCM_SCALE = 32_768.0
-}
 
 internal class VoiceAudioCapture(
     private val appContext: Context,
@@ -57,6 +48,7 @@ internal class VoiceAudioCapture(
     private val running = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
     private val warnings = CopyOnWriteArrayList<String>()
+    private val normalizer = AutomaticGainController()
     private val audioRecord: AudioRecord
     private var vad: Vad? = createVad(appContext, sensitivity)
     private var keywordSpotter: KeywordSpotter? =
@@ -177,10 +169,10 @@ internal class VoiceAudioCapture(
                 if (!running.get()) break
                 if (captured != samples.size) continue
 
+                val inputRms = normalizer.process(samples, boostedSamples)
                 for (index in samples.indices) {
-                    val boosted = VoiceAudioProcessing.applyPreGain(samples[index])
-                    boostedSamples[index] = boosted
-                    val pcmSample = (boosted * PCM_SCALE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    val pcmSample = (boostedSamples[index] * PCM_SCALE).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                     pcm[index * BYTES_PER_SAMPLE] = pcmSample.toByte()
                     pcm[index * BYTES_PER_SAMPLE + 1] = (pcmSample shr 8).toByte()
                 }
@@ -211,7 +203,7 @@ internal class VoiceAudioCapture(
 
                 val speechProbability = vad?.compute(boostedSamples)
                 val now = System.nanoTime() / NANOS_PER_MILLI
-                val speechDetected = speechProbability?.let { silenceDetector.update(it, now) } ?: true
+                val speechDetected = speechProbability?.let { silenceDetector.update(it, now, inputRms) } ?: true
                 if (bargeInDetectionEnabled) {
                     if (speechProbability != null && speechProbability >= BARGE_IN_VAD_THRESHOLD) {
                         bargeInFrames += 1

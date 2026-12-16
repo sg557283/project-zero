@@ -1,27 +1,17 @@
 package com.zero.assistant.data
 
-import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceAudioProcessingTest {
     @Test
-    fun preGainRaisesSoftInputAndKeepsSamplesBounded() {
-        val input = 3_277
+    fun softSpeechExtendsVadEnvelopeWhileNormalCommandsUseFastEndpoint() {
+        val detector = VadSilenceDetector(speechThreshold = 0.5f)
 
-        val boosted = VoiceAudioProcessing.applyPreGain(input.toShort())
-
-        assertTrue(boosted > input / 32_768f)
-        assertTrue(boosted < 1f)
-        assertEquals(-boosted, VoiceAudioProcessing.applyPreGain((-input).toShort()), 0.0001f)
-        assertEquals(0f, VoiceAudioProcessing.applyPreGain(0), 0f)
-    }
-
-    @Test
-    fun fullScaleInputSoftClipsInsteadOfExceedingPcmRange() {
-        val boosted = VoiceAudioProcessing.applyPreGain(Short.MAX_VALUE)
-
-        assertTrue(boosted in 0f..1f)
-        assertTrue(boosted < 1f)
+        assertTrue(detector.update(0.4f, 1_000L, inputRms = 0.02f))
+        assertTrue(detector.update(0f, 1_400L, inputRms = 0f))
+        assertTrue(detector.update(0.8f, 2_000L))
+        assertFalse(detector.update(0f, 2_321L))
     }
 }

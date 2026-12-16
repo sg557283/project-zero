@@ -37,8 +37,7 @@ object ActionExecutor {
                     "Opening the camera."
                 }
             }
-            AssistantAction.TOGGLE_FLASHLIGHT -> TorchController.toggle(context)
-                .fold({ if (it) "Flashlight on." else "Flashlight off." }, { it.message ?: "Flashlight could not be changed." })
+            AssistantAction.TOGGLE_FLASHLIGHT -> toggleFlashlight(context)
             AssistantAction.AUTO_CLICK_TARGET -> {
                 val response = startCommandListening(context)
                 if (response.startsWith("ZERO is listening")) {
@@ -99,6 +98,16 @@ object ActionExecutor {
         manager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
         manager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
         return "Toggled media playback."
+    }
+
+    private fun toggleFlashlight(context: Context): String {
+        val guard = PocketGuardManager.get(context)
+        if (guard.isPocketLocked() && TorchController.state(context) != true) {
+            android.util.Log.w("ZERO-PocketGuard", "Blocked accidental pocket flashlight trigger")
+            return "Flashlight blocked while the phone is in a pocket."
+        }
+        return TorchController.toggle(context)
+            .fold({ if (it) "Flashlight on." else "Flashlight off." }, { it.message ?: "Flashlight could not be changed." })
     }
 
     private fun startCommandListening(context: Context): String =
