@@ -42,6 +42,7 @@ class IntentActionExecutor(context: Context) {
     fun execute(intent: AssistantIntent): IntentActionResult = when (intent) {
         is AssistantIntent.ToggleFlashlight -> toggleFlashlight(intent.turnOn)
         is AssistantIntent.AdjustBrightness -> adjustBrightness(intent)
+        is AssistantIntent.AdjustVolume -> adjustVolume(intent.deltaPercent)
         is AssistantIntent.ToggleConnectivity -> openConnectivityPanel(intent.type)
         AssistantIntent.EnableBatterySaver -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS, "Opening battery saver settings.")
         AssistantIntent.OpenUpiScanner -> openPage("Scanner", "Opening ZERO's QR scanner.")
@@ -59,6 +60,8 @@ class IntentActionExecutor(context: Context) {
         is AssistantIntent.DraftScreenReply -> askAboutScreen(intent)
         is AssistantIntent.ScreenContextQuery -> askAboutScreen(intent)
         is AssistantIntent.CloudQuery -> IntentActionResult.NeedsUserAction("This request needs an online answer.")
+        is AssistantIntent.RecallPersonalMemory ->
+            IntentActionResult.Completed(OfflineDocVaultRepository(appContext).answerBlocking(intent.question))
         is AssistantIntent.ReadNotifications -> readNotifications(intent)
         is AssistantIntent.ReplyToNotification -> replyToNotification(intent)
         is AssistantIntent.AddVipSender -> addVipSender(intent)
@@ -277,6 +280,22 @@ class IntentActionExecutor(context: Context) {
             check(Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS, level))
             IntentActionResult.Completed("Screen brightness set to $targetPercent percent.")
         }.getOrElse { IntentActionResult.Completed("Brightness could not be changed: ${it.message.orEmpty()}") }
+    }
+
+    private fun adjustVolume(deltaPercent: Int): IntentActionResult {
+        val audio = appContext.getSystemService(android.media.AudioManager::class.java)
+            ?: return IntentActionResult.NeedsUserAction("Audio controls are unavailable on this device.")
+        val maximum = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+        if (maximum <= 0) return IntentActionResult.NeedsUserAction("Media volume is unavailable on this device.")
+        val current = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        val targetPercent = (current * 100 / maximum + deltaPercent).coerceIn(0, 100)
+        val target = (targetPercent * maximum / 100).coerceIn(0, maximum)
+        return runCatching {
+            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, android.media.AudioManager.FLAG_SHOW_UI)
+            IntentActionResult.Completed("Media volume set to $targetPercent percent.")
+        }.getOrElse {
+            IntentActionResult.NeedsUserAction("Android could not change media volume: ${it.message ?: "audio unavailable"}.")
+        }
     }
 
     private fun callContact(name: String): IntentActionResult {

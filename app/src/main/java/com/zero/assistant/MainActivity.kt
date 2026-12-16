@@ -1,6 +1,12 @@
 package com.zero.assistant
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -90,6 +96,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -98,6 +105,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -192,6 +200,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
@@ -702,8 +711,20 @@ private fun ZeroApp(
     var pendingCallNumberContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingCallContact by remember { mutableStateOf<String?>(null) }
     var pendingCallContactContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingCallContactCandidates by remember { mutableStateOf<List<com.zero.assistant.data.ContactDisambiguationManager.ContactMatch>>(emptyList()) }
+    var pendingCallContactSearchComplete by remember { mutableStateOf(false) }
+    var contactPermissionGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
+    }
+    var pendingContactVoicePrompt by remember { mutableStateOf<String?>(null) }
+    val conversationSession = remember { com.zero.assistant.core.ConversationSessionManager() }
     var pendingWhatsAppDraft by remember { mutableStateOf<AssistantCommand.DraftWhatsAppMessage?>(null) }
     var pendingWhatsAppContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingIntentWhatsApp by remember { mutableStateOf<AssistantIntent.SendWhatsAppMessage?>(null) }
+    var pendingMessageRecipient by remember { mutableStateOf<AssistantIntent.SendWhatsAppMessage?>(null) }
+    var pendingIntentWhatsAppCandidates by remember { mutableStateOf<List<com.zero.assistant.data.ContactDisambiguationManager.ContactMatch>>(emptyList()) }
+    var pendingWhatsAppSearchComplete by remember { mutableStateOf(false) }
+    var pendingIntentWhatsAppContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
     var plannerDraftTitle by remember { mutableStateOf<String?>(null) }
     var plannerVoiceCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var notificationsGranted by remember {
@@ -813,6 +834,10 @@ private fun ZeroApp(
         if (granted && callback != null) startListening({ callback(it) }, { isListening = it })
         else if (!granted) notice = "Microphone permission was denied. You can type the reminder title instead."
     }
+    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        contactPermissionGranted = granted
+        if (!granted) notice = "Contacts permission was denied. ZERO did not search your contacts."
+    }
     val wakeWordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             requestWakeWordStart()
@@ -825,6 +850,148 @@ private fun ZeroApp(
         lines.add(ChatLine(true, response))
         history.add(command, response)
         if (speechOutput) speak(response)
+    }
+
+    fun finishContactCall(match: com.zero.assistant.data.ContactDisambiguationManager.ContactMatch) {
+        val requested = pendingCallContact.orEmpty()
+        pendingCallContact = null
+        pendingContactVoicePrompt = null
+        pendingCallContactCandidates = emptyList()
+        pendingCallContactSearchComplete = false
+        conversationSession.completeIntent()
+        val opened = runCatching {
+            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", match.phoneNumber, null)))
+            showResult("Call $requested", "Opened the dialer for ${match.displayName}. Review the number before calling.")
+            true
+        }.getOrElse {
+            notice = it.message ?: "The dialer could not be opened."
+            false
+        }
+        val continuation = pendingCallContactContinuation
+        pendingCallContactContinuation = null
+        if (opened) continuation?.invoke()
+    }
+
+    fun finishWhatsAppMessage(match: com.zero.assistant.data.ContactDisambiguationManager.ContactMatch) {
+        val intent = pendingIntentWhatsApp ?: return
+        pendingIntentWhatsApp = null
+        pendingContactVoicePrompt = null
+        pendingIntentWhatsAppCandidates = emptyList()
+        pendingWhatsAppSearchComplete = false
+        conversationSession.completeIntent()
+        val target = com.zero.assistant.data.WhatsAppActionHandler.WhatsAppTarget(match.displayName, match.phoneNumber)
+        val result = com.zero.assistant.data.WhatsAppActionHandler(context).launchChat(target, intent.messageBody)
+        result.fold(
+            onSuccess = { showResult("WhatsApp ${match.displayName}", it) },
+            onFailure = { showResult("WhatsApp ${match.displayName}", it.message ?: "WhatsApp could not be opened.") },
+        )
+        val continuation = pendingIntentWhatsAppContinuation
+        pendingIntentWhatsAppContinuation = null
+        if (result.isSuccess) continuation?.invoke()
+    }
+
+    LaunchedEffect(pendingCallContact, contactPermissionGranted) {
+        val requested = pendingCallContact ?: return@LaunchedEffect
+        if (!contactPermissionGranted) return@LaunchedEffect
+        val matches = try {
+            withContext(Dispatchers.IO) {
+                com.zero.assistant.data.ContactDisambiguationManager(context).findMatches(requested)
+            }
+        } catch (failure: Exception) {
+            notice = failure.message ?: "Contacts could not be searched."
+            emptyList()
+        }
+        pendingCallContactCandidates = matches
+        pendingCallContactSearchComplete = true
+        when (matches.size) {
+            0 -> showResult("Call $requested", "I couldn't find $requested in your contacts.")
+            1 -> showResult("Call $requested", "I found ${matches.first().displayName}. Choose it below to open the dialer for review.")
+            else -> {
+                val options = matches.take(2).joinToString(" or ") { it.displayName }
+                val prompt = "Multiple contacts found for $requested. Should I call $options?"
+                showResult("Call $requested", prompt)
+                pendingContactVoicePrompt = prompt
+            }
+        }
+    }
+
+    LaunchedEffect(pendingIntentWhatsApp, contactPermissionGranted) {
+            val intent = pendingIntentWhatsApp ?: return@LaunchedEffect
+            if (!contactPermissionGranted) return@LaunchedEffect
+            val matches = try {
+                withContext(Dispatchers.IO) {
+                    com.zero.assistant.data.ContactDisambiguationManager(context).findMatches(intent.recipientName)
+                }
+            } catch (failure: Exception) {
+                notice = failure.message ?: "Contacts could not be searched."
+                emptyList()
+            }
+            pendingIntentWhatsAppCandidates = matches
+            pendingWhatsAppSearchComplete = true
+            when (matches.size) {
+                0 -> {
+                    showResult("Message ${intent.recipientName}", "I couldn't find ${intent.recipientName} in your contacts.")
+                    pendingIntentWhatsApp = null
+                    pendingIntentWhatsAppContinuation?.invoke()
+                    pendingIntentWhatsAppContinuation = null
+                }
+                1 -> Unit
+                else -> {
+                    val options = matches.take(2).joinToString(" or ") { it.displayName }
+                    val prompt = "Multiple contacts found for ${intent.recipientName}. Should I message $options?"
+                    showResult("Message ${intent.recipientName}", prompt)
+                    pendingContactVoicePrompt = prompt
+            }
+        }
+    }
+
+    LaunchedEffect(pendingContactVoicePrompt) {
+        val prompt = pendingContactVoicePrompt ?: return@LaunchedEffect
+        if (speechOutput) {
+            val speechStarted = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                snapshotFlow { speechOutputStatus }.first { it == SpeechOutputStatus.Speaking }
+            }
+            if (speechStarted != null) {
+                snapshotFlow { speechOutputStatus }.first { it != SpeechOutputStatus.Speaking }
+            }
+        }
+        conversationSession.openFollowUpWindow()
+        startListening({ spoken ->
+            if (!conversationSession.acceptsFollowUp()) {
+                notice = "That contact choice timed out. Ask ZERO to call the contact again."
+                return@startListening
+            }
+            val recipientDraft = pendingMessageRecipient
+            if (recipientDraft != null) {
+                pendingMessageRecipient = null
+                pendingContactVoicePrompt = null
+                pendingIntentWhatsApp = recipientDraft.copy(messageBody = spoken.trim(), sendImmediately = false)
+                pendingIntentWhatsAppCandidates = emptyList()
+                if (!contactPermissionGranted) contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+                return@startListening
+            }
+            val contactManager = com.zero.assistant.data.ContactDisambiguationManager(context)
+            val candidates = if (pendingIntentWhatsApp != null) {
+                pendingIntentWhatsAppCandidates
+            } else {
+                pendingCallContactCandidates
+            }
+            val selected = contactManager.resolveSpokenChoice(spoken, candidates)
+            if (selected == null) {
+                notice = "I didn't match that choice. Tap a contact below or repeat the call request."
+            } else if (pendingIntentWhatsApp != null) {
+                finishWhatsAppMessage(selected)
+            } else {
+                finishContactCall(selected)
+            }
+        }, { isListening = it })
+        kotlinx.coroutines.delay(com.zero.assistant.core.ConversationSessionManager.DEFAULT_FOLLOW_UP_WINDOW_MILLIS)
+        if (conversationSession.acceptsFollowUp()) {
+            conversationSession.completeIntent()
+            stopListening()
+            pendingContactVoicePrompt = null
+            notice = "Contact selection timed out. Ask ZERO to call the contact again."
+        }
     }
 
     fun answerOnlineQuestion(query: String) {
@@ -881,6 +1048,63 @@ private fun ZeroApp(
             showResult(command, response)
             onComplete?.invoke()
             return@commandDispatch
+        }
+        when (val offlineIntent = LocalIntentParser().parse(command)) {
+            is AssistantIntent.AdjustVolume,
+            is AssistantIntent.AdjustBrightness,
+            is AssistantIntent.ToggleConnectivity -> {
+                val response = when (val result = IntentActionExecutor(context).execute(offlineIntent)) {
+                    is IntentActionResult.Completed -> result.message
+                    is IntentActionResult.NeedsUserAction -> result.message
+                    is IntentActionResult.ScreenRequestStarted -> result.message
+                }
+                showResult(command, response)
+                onComplete?.invoke()
+                return@commandDispatch
+            }
+            is AssistantIntent.RecallPersonalMemory -> {
+                aiRequestScope.launch {
+                    val response = withContext(Dispatchers.IO) {
+                        com.zero.assistant.data.OfflineDocVaultRepository(context).answer(offlineIntent.question)
+                    }
+                    showResult(command, response)
+                    onComplete?.invoke()
+                }
+                return@commandDispatch
+            }
+            is AssistantIntent.ToggleFlashlight -> {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    pendingFlashlightCommand = if (offlineIntent.turnOn) "torch on" else "torch off"
+                    pendingShortcutContinuation = onComplete
+                    cameraPermission.launch(Manifest.permission.CAMERA)
+                } else {
+                    val result = IntentActionExecutor(context).execute(offlineIntent)
+                    val response = when (result) {
+                        is IntentActionResult.Completed -> result.message
+                        is IntentActionResult.NeedsUserAction -> result.message
+                        is IntentActionResult.ScreenRequestStarted -> result.message
+                    }
+                    showResult(command, response)
+                    onComplete?.invoke()
+                }
+                return@commandDispatch
+            }
+            is AssistantIntent.SendWhatsAppMessage -> {
+                pendingIntentWhatsAppContinuation = onComplete
+                if (offlineIntent.messageBody.isBlank()) {
+                    pendingMessageRecipient = offlineIntent
+                    val prompt = "What should I message ${offlineIntent.recipientName}?"
+                    showResult(command, prompt)
+                    pendingContactVoicePrompt = prompt
+                } else {
+                    pendingIntentWhatsApp = offlineIntent
+                    pendingIntentWhatsAppCandidates = emptyList()
+                    pendingWhatsAppSearchComplete = false
+                    if (!contactPermissionGranted) contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+                }
+                return@commandDispatch
+            }
+            else -> Unit
         }
         val deterministicCommand = CommandParser.parse(conversationMemory.resolveFollowUp(command))
         val isCompoundCommand = com.zero.assistant.core.MultitaskCommandExecutor.split(command).size > 1
@@ -955,6 +1179,10 @@ private fun ZeroApp(
             is AssistantCommand.DraftCallContact -> {
                 pendingCallContact = parsed.contact
                 pendingCallContactContinuation = onComplete
+                pendingCallContactCandidates = emptyList()
+                pendingCallContactSearchComplete = false
+                pendingCallContactSearchComplete = false
+                if (!contactPermissionGranted) contactsPermission.launch(Manifest.permission.READ_CONTACTS)
             }
             is AssistantCommand.SearchYouTube -> {
                 val response = openYouTubeSearch(context, parsed.query)
@@ -1183,6 +1411,9 @@ private fun ZeroApp(
                         else -> OrbActivity.Idle
                     },
                     reducedMotion = reducedMotion,
+                    avatarStyle = BotAvatarPreferences.style(context),
+                    avatarImageUri = BotAvatarPreferences.imageUri(context),
+                    avatarMotion = BotAvatarPreferences.customMotion(context),
                     batteryStatus = batteryStatus,
                     wakeWordEnabled = wakeWordEnabled,
                     wakeWordServiceActive = wakeWordActive,
@@ -1227,6 +1458,10 @@ private fun ZeroApp(
                         settingsSection = SettingsSection.ToolsVault
                     },
                     onNavigate = { navigateTo(it) },
+                    onAvatarSettings = {
+                        navigateTo(Page.Settings)
+                        settingsSection = SettingsSection.FloatingBot
+                    },
                 )
                 Page.History -> HistoryScreen(Modifier.padding(padding), history.recent(), onClear = { history.clear(); notice = "History cleared from this device." }, notice = notice)
                 Page.Settings -> CapsuleSettingsScreen(
@@ -1463,30 +1698,91 @@ private fun ZeroApp(
                 onDismissRequest = {
                     pendingCallContact = null
                     pendingCallContactContinuation = null
+                    pendingCallContactCandidates = emptyList()
+                    pendingCallContactSearchComplete = false
+                    pendingContactVoicePrompt = null
+                    conversationSession.completeIntent()
                 },
-                title = { Text("Review call request") },
-                text = { Text("ZERO cannot match “$contact” to a saved phone number without contact selection. Continue to the phone app to choose the contact; no call will be placed by ZERO.") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        pendingCallContact = null
-                        val opened = runCatching {
-                            context.startActivity(Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            showResult("Call $contact", "Opened the phone app. Choose $contact and review the number before calling.")
-                            true
-                        }.getOrElse {
-                            notice = it.message ?: "The phone app could not be opened."
-                            false
+                title = { Text(if (pendingCallContactCandidates.size > 1) "Choose a contact" else "Review call request") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        when {
+                            !contactPermissionGranted -> Text("Allow Contacts access so ZERO can find $contact. Your contacts remain on this device.")
+                            pendingCallContactCandidates.isEmpty() && !pendingCallContactSearchComplete -> Text("Searching contacts for $contact…")
+                            pendingCallContactCandidates.isEmpty() -> Text("I couldn't find $contact in your contacts.")
+                            pendingCallContactCandidates.size > 1 -> Text(
+                                "Multiple contacts found for $contact. Say “First” or a contact name, or choose below.",
+                            )
+                            else -> Text("Choose ${pendingCallContactCandidates.first().displayName} to open the dialer for review.")
                         }
-                        val continuation = pendingCallContactContinuation
-                        pendingCallContactContinuation = null
-                        if (opened) continuation?.invoke()
-                    }) { Text("Open phone") }
+                        pendingCallContactCandidates.forEachIndexed { index, candidate ->
+                            TextButton(
+                                onClick = { finishContactCall(candidate) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("${index + 1}. ${candidate.displayName}", modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
                 },
-                dismissButton = {
-                    TextButton(onClick = {
-                        pendingCallContact = null
-                        pendingCallContactContinuation = null
-                    }) { Text("Cancel") }
+                confirmButton = {
+                    if (!contactPermissionGranted) {
+                        TextButton(onClick = { contactsPermission.launch(Manifest.permission.READ_CONTACTS) }) { Text("Allow Contacts") }
+                    } else {
+                        TextButton(onClick = {
+                            pendingCallContact = null
+                            pendingCallContactContinuation = null
+                            pendingContactVoicePrompt = null
+                            pendingCallContactCandidates = emptyList()
+                            pendingCallContactSearchComplete = false
+                            conversationSession.completeIntent()
+                        }) { Text("Cancel") }
+                    }
+                },
+            )
+        }
+        pendingIntentWhatsApp?.let { intent ->
+            AlertDialog(
+                onDismissRequest = {
+                    pendingIntentWhatsApp = null
+                    pendingIntentWhatsAppContinuation = null
+                    pendingIntentWhatsAppCandidates = emptyList()
+                    pendingWhatsAppSearchComplete = false
+                    pendingContactVoicePrompt = null
+                    conversationSession.completeIntent()
+                },
+                title = { Text("Choose WhatsApp contact") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        when {
+                            !contactPermissionGranted -> Text("Allow Contacts access so ZERO can find ${intent.recipientName}.")
+                            pendingIntentWhatsAppCandidates.isEmpty() && !pendingWhatsAppSearchComplete -> Text("Searching contacts for ${intent.recipientName}…")
+                            pendingIntentWhatsAppCandidates.size > 1 -> Text(
+                                "Multiple contacts found. Say “First” or a contact name, or choose below. Review the message in WhatsApp before sending.",
+                            )
+                            else -> Text("Open a WhatsApp draft for ${pendingIntentWhatsAppCandidates.first().displayName}? You will review and send it in WhatsApp.")
+                        }
+                        pendingIntentWhatsAppCandidates.forEachIndexed { index, candidate ->
+                            TextButton(
+                                onClick = { finishWhatsAppMessage(candidate) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("${index + 1}. ${candidate.displayName}", modifier = Modifier.fillMaxWidth()) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (!contactPermissionGranted) {
+                        TextButton(onClick = { contactsPermission.launch(Manifest.permission.READ_CONTACTS) }) { Text("Allow Contacts") }
+                    } else {
+                        TextButton(onClick = {
+                            pendingIntentWhatsApp = null
+                            pendingIntentWhatsAppContinuation = null
+                            pendingIntentWhatsAppCandidates = emptyList()
+                            pendingWhatsAppSearchComplete = false
+                            pendingContactVoicePrompt = null
+                            conversationSession.completeIntent()
+                        }) { Text("Cancel") }
+                    }
                 },
             )
         }
@@ -1581,6 +1877,9 @@ private fun HomeScreen(
     isListening: Boolean,
     orbActivity: OrbActivity,
     reducedMotion: Boolean,
+    avatarStyle: BotAvatarStyle,
+    avatarImageUri: Uri?,
+    avatarMotion: CustomAvatarMotion,
     batteryStatus: BatteryStatus,
     wakeWordEnabled: Boolean,
     wakeWordServiceActive: Boolean,
@@ -1594,6 +1893,7 @@ private fun HomeScreen(
     onNotificationReply: (ImportantNotificationItem, Boolean) -> Unit,
     onOpenTools: () -> Unit,
     onNavigate: (Page) -> Unit,
+    onAvatarSettings: () -> Unit,
 ) {
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
     var importantExpanded by rememberSaveable { mutableStateOf(true) }
@@ -1663,31 +1963,60 @@ private fun HomeScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Box(Modifier.size(260.dp), contentAlignment = Alignment.Center) {
-                    Row(
-                        Modifier.align(Alignment.TopCenter).padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("✨", fontSize = 18.sp)
-                        Text("⚡", fontSize = 18.sp)
-                        Text("💜", fontSize = 18.sp)
-                    }
-                    DotMatrixBotFace(
-                        mode = if (wakeWordError != null || notice != null) {
-                            BotFaceMode.Sad
+                    BotAvatarFace(
+                        style = avatarStyle,
+                        state = if (wakeWordError != null || notice != null) {
+                            BotOverlayState.SAD
                         } else {
                             when (orbActivity) {
-                                OrbActivity.Idle -> BotFaceMode.Idle
-                                OrbActivity.Listening -> BotFaceMode.Listening
-                                OrbActivity.Processing -> BotFaceMode.Thinking
-                                OrbActivity.Speaking -> BotFaceMode.Speaking
+                                OrbActivity.Idle -> BotOverlayState.IDLE
+                                OrbActivity.Listening -> BotOverlayState.LISTENING
+                                OrbActivity.Processing -> BotOverlayState.THINKING
+                                OrbActivity.Speaking -> BotOverlayState.SPEAKING
                             }
                         },
-                        reduceMotion = reducedMotion,
                         modifier = Modifier.size(210.dp),
-                        amplitude = 0.72f,
-                        active = true,
-                        onFaceTap = if (isListening) onStopListening else onMic,
+                        imageUri = avatarImageUri,
+                        customMotion = avatarMotion,
+                        amplitude = if (orbActivity == OrbActivity.Speaking) 0.72f else 0f,
+                        reduceMotion = reducedMotion,
                     )
+                    if (avatarStyle == BotAvatarStyle.CLASSIC_LED_BOT) {
+                        val orbit = rememberInfiniteTransition(label = "classic-avatar-emojis")
+                        val orbitDegrees by orbit.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                tween(12_000, easing = LinearEasing),
+                                RepeatMode.Restart,
+                            ),
+                            label = "avatar-emoji-orbit",
+                        )
+                        Box(
+                            Modifier.fillMaxSize().graphicsLayer {
+                                rotationZ = if (reducedMotion) 0f else orbitDegrees
+                            },
+                        ) {
+                            Text("✨", Modifier.align(Alignment.TopCenter).offset(y = 12.dp), fontSize = 15.sp)
+                            Text("⚡", Modifier.align(Alignment.CenterEnd).offset(x = (-8).dp), fontSize = 15.sp)
+                            Text("💜", Modifier.align(Alignment.BottomStart).offset(x = 12.dp, y = (-10).dp), fontSize = 15.sp)
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                            .clickable(onClick = onAvatarSettings),
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xDD080A0F),
+                        border = BorderStroke(1.dp, Color(0xFF25DCD3).copy(alpha = 0.5f)),
+                    ) {
+                        Text(
+                            "BOT FACE & STYLE",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
             val activityMessage = when (orbActivity) {

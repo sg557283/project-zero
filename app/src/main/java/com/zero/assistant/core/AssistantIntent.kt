@@ -3,6 +3,7 @@ package com.zero.assistant.core
 sealed interface AssistantIntent {
     data class ToggleFlashlight(val turnOn: Boolean) : AssistantIntent
     data class AdjustBrightness(val levelPercent: Int, val relativeDeltaPercent: Int = 0) : AssistantIntent
+    data class AdjustVolume(val deltaPercent: Int) : AssistantIntent
     data class ToggleConnectivity(val type: ConnectivityType, val enable: Boolean) : AssistantIntent
     data object EnableBatterySaver : AssistantIntent
     data object OpenUpiScanner : AssistantIntent
@@ -20,6 +21,7 @@ sealed interface AssistantIntent {
     data class DraftScreenReply(val toneOrInstruction: String) : AssistantIntent
     data class ScreenContextQuery(val userQuestion: String) : AssistantIntent
     data class CloudQuery(val rawPrompt: String) : AssistantIntent
+    data class RecallPersonalMemory(val question: String) : AssistantIntent
     data class ReadNotifications(val appFilter: String? = null, val vipOnly: Boolean = false) : AssistantIntent
     data class ReplyToNotification(
         val targetAppOrSender: String?,

@@ -658,6 +658,9 @@ internal fun CapsuleSettingsScreen(
                     )
                 }
                 SettingsSection.ToolsVault -> {
+                    SettingsPanel {
+                        OfflineDocVaultScreen()
+                    }
                     Box {
                         SettingsFeatureCard(
                             "ZERO Vault",
@@ -1003,6 +1006,9 @@ internal fun CapsuleSettingsScreen(
                     }
                 }
                 SettingsSection.FloatingBot -> {
+                    SettingsPanel {
+                        BotAvatarPickerScreen()
+                    }
                     SettingsPanel {
                         Text("System-wide Floating Bot", fontWeight = FontWeight.Bold)
                         Text(

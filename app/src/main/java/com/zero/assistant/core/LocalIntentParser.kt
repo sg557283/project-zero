@@ -24,16 +24,18 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
         parseWhatsAppMessage(rawText)?.let { return it }
         parseScreenIntent(rawText, text)?.let { return it }
         parseNotificationIntent(rawText, text)?.let { return it }
+        parseVolume(text)?.let { return it }
+        parsePersonalMemory(rawText, text)?.let { return it }
 
         return when {
             text.containsAny("upi", "scan", "scanner", "qr", "pay") ->
                 AssistantIntent.OpenUpiScanner
 
-            text.containsAny("brightness", "screen brightness", "display brightness", "roshni", "चमक", "ब्राइटनेस") ->
+            text.containsAny("brightness", "screen brightness", "display brightness", "bright", "roshni", "चमक", "ब्राइटनेस") ->
                 parseBrightness(rawText) ?: AssistantIntent.CloudQuery(rawText)
 
-            text.containsAny("flash", "flashlight", "flash light", "torch", "light", "टॉर्च", "फ्लैशलाइट") -> {
-                val turnOn = !text.containsAny("off", "band", "close", "disable", "बंद", "बुझाओ")
+            text.containsAny("flash", "flashlight", "flash light", "torch", "light", "andhera", "अंधेरा", "टॉर्च", "फ्लैशलाइट") -> {
+                val turnOn = !text.containsAny("off", "band", "close", "disable", "bujhao", "बंद", "बुझाओ")
                 AssistantIntent.ToggleFlashlight(turnOn)
             }
 
@@ -52,7 +54,7 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
             text.containsAny("hotspot", "tethering", "हॉटस्पॉट") ->
                 AssistantIntent.ToggleConnectivity(ConnectivityType.HOTSPOT, connectivityEnabled(text))
 
-            text.containsAny("mobile data", "cellular data", "cell data", "internet data", "मोबाइल डेटा") ->
+            text.containsAny("mobile data", "cellular data", "cell data", "internet data", "data chalu", "data band", "net chalu", "net band", "मोबाइल डेटा") ->
                 AssistantIntent.ToggleConnectivity(ConnectivityType.MOBILE_DATA, connectivityEnabled(text))
 
             text.containsAny("bluetooth", "blue tooth", "ब्लूटूथ", "ब्लू टूथ") ->
@@ -170,13 +172,26 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
                 return AssistantIntent.SendWhatsAppMessage(recipient, message, sendImmediately = true)
             }
         }
+        val missingMessagePatterns = listOf(
+            Regex("^\\s*(.{1,80}?)\\s+ko\\s+WhatsApp\\s+par\\s+(?:message|msg)\\s+bhejo\\s*$", RegexOption.IGNORE_CASE),
+            Regex("^\\s*(?:open\\s+)?WhatsApp\\s+(?:and\\s+)?(?:text|message)\\s+([^:]{1,80})\\s*$", RegexOption.IGNORE_CASE),
+            Regex("^\\s*send\\s+(?:a\\s+)?(?:WhatsApp\\s+)?(?:message|msg)\\s+(?:to\\s+)?(.{1,80}?)\\s*$", RegexOption.IGNORE_CASE),
+            Regex("^\\s*(?:WhatsApp|message)\\s+(?:to\\s+)?(.{1,80}?)\\s*$", RegexOption.IGNORE_CASE),
+        )
+        missingMessagePatterns.forEach { pattern ->
+            val match = pattern.matchEntire(text) ?: return@forEach
+            val recipient = match.groupValues[1].trim().replace(Regex("(?i)^to\\s+"), "")
+            if (recipient.isNotBlank()) {
+                return AssistantIntent.SendWhatsAppMessage(recipient, messageBody = "", sendImmediately = false)
+            }
+        }
         return null
     }
 
     private fun parseBrightness(rawText: String): AssistantIntent.AdjustBrightness? {
         val normalized = normalize(rawText)
-        val increase = normalized.containsAny("increase", "raise", "up", "badhao", "badhाओ", "बढ़ाओ", "ज्यादा")
-        val decrease = normalized.containsAny("decrease", "lower", "down", "kam karo", "कम करो", "घटाओ")
+        val increase = normalized.containsAny("increase", "raise", "up", "bright karo", "bright kar do", "badhao", "badhाओ", "बढ़ाओ", "ज्यादा")
+        val decrease = normalized.containsAny("decrease", "lower", "down", "thodi kam", "thoda kam", "kam karo", "kam kar do", "कम करो", "घटाओ")
         if (increase || decrease) {
             val amount = Regex("\\b(\\d{1,2})\\s*(?:%|percent)?\\b").find(normalized)
                 ?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 100) ?: DEFAULT_BRIGHTNESS_STEP
@@ -200,6 +215,27 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
 
     private fun connectivityEnabled(text: String): Boolean =
         !text.containsAny("off", "band", "close", "disable", "bujhao", "बंद", "बुझाओ")
+
+    private fun parseVolume(text: String): AssistantIntent.AdjustVolume? {
+        val mentionsVolume = text.containsAny("volume", "aawaz", "awaz", "आवाज़", "आवाज")
+        if (!mentionsVolume) return null
+        val increase = text.containsAny("increase", "raise", "up", "badhao", "badhाओ", "बढ़ाओ", "full", "ज्यादा", "ऊपर")
+        val decrease = text.containsAny("decrease", "lower", "down", "kam", "कम", "घटाओ")
+        if (!increase && !decrease) return null
+        val amount = when {
+            text.containsAny("full", "maximum", "max") -> 100
+            text.containsAny("thoda", "thodi", "slightly", "थोड़ा", "थोड़ी") -> 10
+            else -> Regex("\\b(\\d{1,3})\\s*(?:%|percent)?\\b").find(text)?.groupValues?.get(1)
+                ?.toIntOrNull()?.coerceIn(1, 100) ?: 10
+        }
+        return AssistantIntent.AdjustVolume(if (increase) amount else -amount)
+    }
+
+    private fun parsePersonalMemory(rawText: String, text: String): AssistantIntent.RecallPersonalMemory? {
+        val personalReference = text.containsAny("my", "meri", "mera", "mere", "kal", "timetable", "train", "lecture", "ticket", "notes", "personal memory")
+        val question = text.containsAny("where", "when", "which", "what", "kab", "kahan", "kaunsa", "kis", "kya", "batao", "hai")
+        return if (personalReference && question) AssistantIntent.RecallPersonalMemory(rawText.trim()) else null
+    }
 
     private fun reminderTask(rawText: String): String {
         var task = rawText.trim()

@@ -235,7 +235,7 @@ internal fun DotMatrixBotFace(
                         BotOverlayState.OFFLINE_ACTION_SUCCESS -> if (accent) Color(0xFF00E5FF) else Color(0xFF00E676)
                         BotOverlayState.SPEAKING -> if (accent) Color(0xFF00E5FF) else Color(0xFF79F2C0)
                         BotOverlayState.SAD -> if (accent) Color(0xFF8B5CF6) else Color(0xFF94A3B8)
-                        else -> if (accent) Color(0xFFF43F9E) else Color(0xFF22D3EE)
+                        else -> if (accent) Color(0xFF8B5CF6) else Color(0xFF22D3EE)
                     }
                     val alpha = if (activeDot) 0.96f else 0.08f
                     val radiusScale = if (activeDot) {

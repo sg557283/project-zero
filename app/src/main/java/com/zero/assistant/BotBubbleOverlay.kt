@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.offset
@@ -51,6 +52,7 @@ internal fun BotBubbleOverlay(
     onDoubleTap: () -> Unit,
     onLongPressAction: (RadialBubbleAction) -> Unit = {},
 ) {
+    val context = LocalContext.current
     val transition = rememberInfiniteTransition(label = "bubble-glow")
     val glowPhase by transition.animateFloat(
         initialValue = 0f,
@@ -91,11 +93,13 @@ internal fun BotBubbleOverlay(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            DotMatrixBotFace(
+            BotAvatarFace(
+                style = BotAvatarPreferences.style(context),
                 state = state,
-                reduceMotion = reduceMotion,
-                active = true,
+                imageUri = BotAvatarPreferences.imageUri(context),
+                customMotion = BotAvatarPreferences.customMotion(context),
                 amplitude = amplitude,
+                reduceMotion = reduceMotion,
                 modifier = Modifier.size(52.dp),
             )
             Canvas(Modifier.fillMaxSize()) {

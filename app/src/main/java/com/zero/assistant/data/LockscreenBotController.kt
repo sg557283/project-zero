@@ -24,6 +24,7 @@ class LockscreenBotController(context: Context) {
         when (intent) {
             is AssistantIntent.ToggleFlashlight,
             is AssistantIntent.AdjustBrightness,
+            is AssistantIntent.AdjustVolume,
             is AssistantIntent.ToggleConnectivity,
             is AssistantIntent.EnableBatterySaver,
             is AssistantIntent.OpenCamera,
@@ -48,6 +49,7 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.TranslateScreen,
             is AssistantIntent.DraftScreenReply,
             is AssistantIntent.ScreenContextQuery -> Unit
+            is AssistantIntent.RecallPersonalMemory -> Unit
         }
     }
 

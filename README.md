@@ -26,6 +26,8 @@ Sherpa-ONNX currently supplies Silero VAD and keyword spotting; speech transcrip
 
 - Open YouTube, WhatsApp, Camera, and Android Settings when installed.
 - Use Home's animated orb and actionable suggestions for YouTube, planner, battery, camera, time, WhatsApp, and notes. Settings and History remain accessible from the top bar.
+- Choose Classic LED, Halftone Portrait, Particle Stipple, Mandala Orb, or a gallery image from Settings → Floating Bot → Bot Face & Design Style. The selected design is shared by the Home hero and floating bot; custom images can use a talking pulse or a breathing design animation.
+- Use offline Hinglish controls such as `Andhera ho raha hai light jalao`, `Thoda volume badhao`, `Brightness thodi kam kar do`, and `Net band karo`. Relative volume/brightness changes are clamped to device limits; Android opens its connectivity panel for user-confirmed network changes.
 - Turn the flashlight on/off on supported hardware after runtime camera permission.
 - Tell local time and battery status, show help, and maintain up to 50 local command-history entries.
 - Save notes with `note <text>`, open the planner with `reminders`, `tasks`, or `planner`, and create a reminder draft with `remind me to <title>`. Spoken text is shown for review; date/time/repeat are set in the planner form.
@@ -33,7 +35,8 @@ Sherpa-ONNX currently supplies Silero VAD and keyword spotting; speech transcrip
 - Use ZERO Vault for locally encrypted files. Vault passwords accept letters, numbers, and symbols with a four-character minimum; choose a longer, unique password for better protection.
 - An owner may optionally configure a separate Vault recovery passphrase after unlocking. Vault access has no shared or universal password; encrypted-backup recovery phrases remain separate.
 - Request a call to a parsed phone number. ZERO displays and confirms the target first, requests runtime `CALL_PHONE` only after confirmation, and opens the dialer for review if permission or direct calling is unavailable.
-- Contact-based calls and WhatsApp drafts require optional Contacts permission. WhatsApp messages open pre-filled for review; ZERO never taps Send automatically.
+- Contact-based calls and WhatsApp drafts require optional Contacts permission. When names are ambiguous, ZERO displays numbered choices and listens for a name or ordinal during an 8-second, no-wake-word follow-up; calls open the dialer and WhatsApp opens a draft for review. ZERO never taps Send automatically.
+- Personal Offline Memory accepts PDFs, TXT, and Markdown plus typed notes. PDF pages are OCR-processed on-device; extracted text is stored in Room chunks and searched locally for ticket, timetable, and study-note questions.
 - Keep typed commands available offline regardless of speech model or voice availability.
 
 Reminders are stored locally and scheduled with WorkManager. Scheduling is inexact; Android can delay delivery. Reminder and battery notifications use a minimal ZERO-branded local style. Notification permission is requested when needed. WorkManager reschedules across reboot, and ZERO recalculates reminders after time/time-zone changes. No exact-alarm permission is requested. Battery alerts support a 1-100% threshold and alert once per above-to-at/below crossing; they re-arm after recovery. Background checks are periodic (15 minutes minimum) and can be delayed or stopped by Android force-stop/power management. Charging-start and full alerts are optional.
@@ -47,13 +50,15 @@ Requirements: JDK 17 or 21, Android SDK platform 36, Android Gradle Plugin 8.13.
 
 ```sh
 ./gradlew testDebugUnitTest
+./gradlew compileDebugKotlin
+./gradlew assembleDebug
 ./gradlew lintDebug
 ./gradlew packageDebugZip
 ```
 
 The normal debug APK remains at `app/build/outputs/apk/debug/app-debug.apk`. `packageDebugZip` stages `app/build/downloadable/Zero-Assistant.apk` and creates a validated `app/build/downloadable/Zero-Assistant.zip` for local downloads. GitHub Actions uploads both the generated APKs and the validated `Zero-Assistant.zip` artifact. Install the APK with `adb install -r Zero-Assistant.apk`.
 
-Unit tests cover command parsing/history and offline identity, TTS initialization/language/speaking states, streamed sentence boundaries, PCM ring-buffer ordering, the VAD silence endpoint, the exact two Voice Library categories, wake phrase limits/validation/migration/matching/heartbeat freshness, online route gating and HTTPS endpoint validation, actionable Home suggestions, catalog validation, model transfers, bundled installation, checksum/path-traversal rejection, cancellation, Vosk validation gates, active-model persistence, planner recurrence/persistence, battery crossing/re-arming, and note/shortcut action validation. They do not replace physical-device verification of background microphone capture, Android TTS voices, speech accuracy, Android Keystore behavior, HTTP provider interoperability, WorkManager delivery, or battery broadcasts.
+Unit tests cover command parsing/history and offline identity, Hinglish relative controls, follow-up session expiry, contact-choice resolution, TTS initialization/language/speaking states, streamed sentence boundaries, PCM ring-buffer ordering, the VAD silence endpoint, the exact two Voice Library categories, wake phrase limits/validation/migration/matching/heartbeat freshness, online route gating and HTTPS endpoint validation, actionable Home suggestions, catalog validation, model transfers, bundled installation, checksum/path-traversal rejection, cancellation, Vosk validation gates, active-model persistence, planner recurrence/persistence, battery crossing/re-arming, and note/shortcut action validation. They do not replace physical-device verification of background microphone capture, Android TTS voices, speech accuracy, Android Keystore behavior, HTTP provider interoperability, Room/PDF import on device, WorkManager delivery, or battery broadcasts.
 
 ## Privacy and terms
 

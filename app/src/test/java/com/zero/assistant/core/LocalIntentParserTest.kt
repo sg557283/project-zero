@@ -79,10 +79,53 @@ class LocalIntentParserTest {
             AssistantIntent.ToggleConnectivity(ConnectivityType.BLUETOOTH, true),
             parser.parse("Bluetooth on"),
         )
+        assertEquals(
+            AssistantIntent.ToggleConnectivity(ConnectivityType.MOBILE_DATA, false),
+            parser.parse("Net band karo"),
+        )
+        assertEquals(
+            AssistantIntent.ToggleConnectivity(ConnectivityType.MOBILE_DATA, true),
+            parser.parse("Data chalu karo"),
+        )
         assertEquals(AssistantIntent.EnableBatterySaver, parser.parse("Enable battery saver"))
         assertEquals(
             AssistantIntent.CloudQuery("Turn battery saver off"),
             parser.parse("Turn battery saver off"),
+        )
+    }
+
+    @Test
+    fun parsesHinglishRelativeDeviceAdjustmentsOffline() {
+        assertEquals(AssistantIntent.ToggleFlashlight(true), parser.parse("Andhera ho raha hai light jalao"))
+        assertEquals(AssistantIntent.ToggleFlashlight(true), parser.parse("Flash chalu kar"))
+        assertEquals(AssistantIntent.AdjustVolume(10), parser.parse("Thoda volume badhao"))
+        assertEquals(AssistantIntent.AdjustVolume(-10), parser.parse("Aawaz kam karo"))
+        assertEquals(AssistantIntent.AdjustVolume(100), parser.parse("Full volume"))
+        assertEquals(AssistantIntent.AdjustBrightness(0, -10), parser.parse("Brightness thodi kam kar do"))
+        assertEquals(AssistantIntent.AdjustBrightness(0, 10), parser.parse("Screen bright karo"))
+    }
+
+    @Test
+    fun asksForMissingWhatsAppMessageText() {
+        assertEquals(
+            AssistantIntent.SendWhatsAppMessage("Rahul Jio", "", sendImmediately = false),
+            parser.parse("Rahul Jio ko WhatsApp par message bhejo"),
+        )
+        assertEquals(
+            AssistantIntent.SendWhatsAppMessage("Rahul", "", sendImmediately = false),
+            parser.parse("Send a WhatsApp message to Rahul"),
+        )
+    }
+
+    @Test
+    fun routesPersonalDocumentQuestionsToOfflineMemory() {
+        assertEquals(
+            AssistantIntent.RecallPersonalMemory("Meri train kis platform par hai?"),
+            parser.parse("Meri train kis platform par hai?"),
+        )
+        assertEquals(
+            AssistantIntent.RecallPersonalMemory("Kal pehla lecture kab hai?"),
+            parser.parse("Kal pehla lecture kab hai?"),
         )
     }
 

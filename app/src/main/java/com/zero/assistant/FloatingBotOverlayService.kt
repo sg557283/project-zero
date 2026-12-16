@@ -62,6 +62,7 @@ class FloatingBotOverlayService : Service() {
             onTap = { executeBubble(BotBubbleAction.Voice) },
             onDragBy = ::dragVertically,
         )
+        face.setAvatar(BotAvatarPreferences.style(this), BotAvatarPreferences.imageUri(this))
         val params = createLayoutParams()
         try {
             manager.addView(face, params)
@@ -171,6 +172,13 @@ class FloatingBotOverlayService : Service() {
         faceView?.setExpression(mode)
     }
 
+    private fun refreshAvatar() {
+        faceView?.setAvatar(
+            BotAvatarPreferences.style(this),
+            BotAvatarPreferences.imageUri(this),
+        )
+    }
+
     private fun createLayoutParams(): WindowManager.LayoutParams {
         val screenHeight = resources.displayMetrics.heightPixels
         val size = dp(COLLAPSED_SIZE_DP)
@@ -261,6 +269,12 @@ class FloatingBotOverlayService : Service() {
             val service = runningService ?: return
             val actions = BotBubbleConfigManager.actions(context)
             service.mainHandler.post { service.faceView?.setBubbleActions(actions) }
+        }
+
+        fun refreshAvatar(context: Context) {
+            if (!isVisible(context)) return
+            val service = runningService ?: return
+            service.mainHandler.post { service.refreshAvatar() }
         }
 
         private fun start(context: Context, action: String): Boolean {

@@ -7,7 +7,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Rect
 import android.os.SystemClock
+import android.net.Uri
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -51,6 +57,9 @@ internal class DottedBotFaceView(
     private var exit = 0f
     private var winkStartedAt = 0L
     private var expression = BotFaceMode.Idle
+    private var avatarStyle = BotAvatarStyle.CLASSIC_LED_BOT
+    private var customAvatar: Bitmap? = null
+    private var customMotion = CustomAvatarMotion.TALKING_FACE
     private var animation: ValueAnimator? = null
     private val longPressRunnable = Runnable {
         if (trackingTouch && !movedTouch && !expanded) {
@@ -75,6 +84,18 @@ internal class DottedBotFaceView(
     fun setExpression(mode: BotFaceMode) {
         expression = mode
         if (mode == BotFaceMode.Success) playWinkAnimation()
+        invalidate()
+    }
+
+    fun setAvatar(style: BotAvatarStyle, imageUri: Uri?) {
+        avatarStyle = style
+        customAvatar = if (style == BotAvatarStyle.CUSTOM_IMAGE_AVATAR && imageUri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(imageUri)?.use(BitmapFactory::decodeStream)
+            }.onFailure { android.util.Log.e("ZERO-FloatingBot", "Custom avatar image could not be decoded.", it) }
+                .getOrNull()
+        } else null
+        customMotion = BotAvatarPreferences.customMotion(context)
         invalidate()
     }
 
@@ -130,6 +151,10 @@ internal class DottedBotFaceView(
         val centerY = height / 2f
         val radius = dp(33f)
         val phase = now / 1_000f
+        if (avatarStyle != BotAvatarStyle.CLASSIC_LED_BOT) {
+            drawAvatarDesign(canvas, centerX, centerY, radius, phase, alpha, now)
+            return
+        }
         val tiltY = sin(phase * 0.47f) * 5.5f
         val tiltX = cos(phase * 0.39f) * 3.2f
         val orbitColor = if (isNightMode()) Color.rgb(97, 222, 238) else Color.BLACK
@@ -156,6 +181,116 @@ internal class DottedBotFaceView(
         canvas.restore()
     }
 
+    private fun drawAvatarDesign(canvas: Canvas, cx: Float, cy: Float, radius: Float, phase: Float, alpha: Int, now: Long) {
+        bubblePaint.color = android.graphics.Color.rgb(8, 10, 15)
+        bubblePaint.alpha = alpha
+        canvas.drawCircle(cx, cy, radius * 1.08f, bubblePaint)
+        when (avatarStyle) {
+            BotAvatarStyle.CLASSIC_LED_BOT -> Unit
+            BotAvatarStyle.HALFTONE_PORTRAIT_FACE -> {
+                val spacing = radius / 5.8f
+                for (row in -5..5) for (column in -5..5) {
+                    if (column * column + row * row > 30) continue
+                    val eye = row in -2..-1 && (column in -3..-1 || column in 1..3)
+                    val mouth = row in 2..3 && column in -2..2
+                    val faceDepth = (1f - abs(column) / 10f - abs(row) / 15f).coerceIn(0.35f, 1f)
+                    val talkingPulse = if (expression == BotFaceMode.Speaking && mouth) {
+                        (sin(now / 90f) * 0.5f + 0.5f) * 0.22f
+                    } else 0f
+                    facePaint.color = if (eye || mouth) Color.WHITE else if ((row + column) % 4 == 0) Color.rgb(53, 225, 219) else Color.rgb(218, 250, 250)
+                    facePaint.alpha = (alpha * if (eye || mouth) 0.96f else 0.48f).toInt()
+                    val dot = spacing * (if (eye) 0.38f else if (mouth) 0.2f + talkingPulse else 0.09f + faceDepth * 0.14f)
+                    canvas.drawCircle(cx + column * spacing, cy + row * spacing, dot, facePaint)
+                }
+            }
+            BotAvatarStyle.PARTICLE_STIPPLE_FACE -> {
+                for (index in 0 until 84) {
+                    val angle = index * 2.399963f + phase * 0.2f
+                    val distance = radius * (0.2f + (index % 17) / 19f)
+                    val x = cx + cos(angle) * distance * 0.7f
+                    val y = cy + sin(angle) * distance * 0.86f
+                    val face = abs(x - cx) + abs(y - cy) * 0.2f < radius * 0.45f
+                    facePaint.color = if (face) Color.WHITE else if (index % 2 == 0) Color.rgb(38, 222, 211) else Color.rgb(155, 107, 255)
+                    facePaint.alpha = (alpha * if (expression == BotFaceMode.Thinking) (0.5f + 0.5f * sin(phase * 2f + index)) else 0.82f).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(x, y, dp(0.9f + (index % 3) * 0.25f), facePaint)
+                }
+            }
+            BotAvatarStyle.MANDALA_GEOMETRIC_ORB -> {
+                val breathing = 1f + sin(phase * 1.5f) * 0.045f
+                canvas.save()
+                canvas.scale(breathing, breathing, cx, cy)
+                for (ring in 1..5) {
+                    facePaint.style = Paint.Style.STROKE
+                    facePaint.strokeWidth = dp(0.8f + ring * 0.22f)
+                    facePaint.color = when (ring % 3) {
+                        0 -> Color.WHITE
+                        1 -> Color.rgb(38, 222, 211)
+                        else -> Color.rgb(155, 107, 255)
+                    }
+                    facePaint.alpha = (alpha * 0.65f).toInt()
+                    canvas.drawCircle(cx, cy, radius * ring / 5f, facePaint)
+                }
+                facePaint.style = Paint.Style.FILL
+                for (index in 0 until 20) {
+                    val angle = index * (Math.PI * 2.0 / 20.0) + phase * 0.18
+                    val innerX = cx + cos(angle + Math.PI / 20).toFloat() * radius * 0.3f
+                    val innerY = cy + sin(angle + Math.PI / 20).toFloat() * radius * 0.3f
+                    val outerX = cx + cos(angle).toFloat() * radius * (0.86f + if (expression == BotFaceMode.Speaking) 0.04f else 0f)
+                    val outerY = cy + sin(angle).toFloat() * radius * (0.86f + if (expression == BotFaceMode.Speaking) 0.04f else 0f)
+                    facePaint.color = if (index % 2 == 0) Color.rgb(38, 222, 211) else Color.rgb(155, 107, 255)
+                    facePaint.alpha = alpha
+                    facePaint.strokeWidth = dp(0.75f)
+                    canvas.drawLine(innerX, innerY, outerX, outerY, facePaint)
+                    canvas.drawCircle(outerX, outerY, dp(1.1f), facePaint)
+                }
+                canvas.restore()
+            }
+            BotAvatarStyle.CUSTOM_IMAGE_AVATAR -> {
+                val bitmap = customAvatar
+                if (bitmap == null) {
+                    drawFaceFeatures(canvas, cx, cy, Color.WHITE, alpha, now)
+                    return
+                }
+                val destination = RectF(cx - radius * 0.87f, cy - radius * 0.87f, cx + radius * 0.87f, cy + radius * 0.87f)
+                val path = Path().apply { addCircle(cx, cy, radius * 0.87f, Path.Direction.CW) }
+                canvas.save()
+                canvas.clipPath(path)
+                val sourceSize = minOf(bitmap.width, bitmap.height)
+                val sourceLeft = (bitmap.width - sourceSize) / 2
+                val sourceTop = (bitmap.height - sourceSize) / 2
+                canvas.drawBitmap(
+                    bitmap,
+                    Rect(sourceLeft, sourceTop, sourceLeft + sourceSize, sourceTop + sourceSize),
+                    destination,
+                    facePaint.also { it.alpha = alpha },
+                )
+                canvas.restore()
+                facePaint.style = Paint.Style.STROKE
+                facePaint.strokeWidth = dp(1.5f)
+                facePaint.color = Color.rgb(38, 222, 211)
+                facePaint.alpha = alpha
+                canvas.drawCircle(cx, cy, radius * 0.87f, facePaint)
+                facePaint.style = Paint.Style.FILL
+                if (customMotion == CustomAvatarMotion.TALKING_FACE && expression == BotFaceMode.Speaking) {
+                    facePaint.color = Color.rgb(38, 222, 211)
+                    facePaint.alpha = (alpha * 0.55f).toInt()
+                    canvas.drawCircle(cx, cy + radius * 0.4f, radius * 0.12f, facePaint)
+                } else if (customMotion == CustomAvatarMotion.PUMPING_DESIGN) {
+                    facePaint.color = Color.WHITE
+                    facePaint.alpha = (alpha * 0.75f).toInt()
+                    canvas.drawCircle(cx, cy, radius * (0.76f + sin(phase * 1.5f) * 0.025f), facePaint.apply { style = Paint.Style.STROKE; strokeWidth = dp(0.7f) })
+                    facePaint.style = Paint.Style.FILL
+                }
+            }
+        }
+        facePaint.style = Paint.Style.STROKE
+        facePaint.color = Color.rgb(38, 222, 211)
+        facePaint.alpha = (alpha * 0.55f).toInt()
+        facePaint.strokeWidth = dp(1.1f)
+        canvas.drawCircle(cx, cy, radius, facePaint)
+        facePaint.style = Paint.Style.FILL
+    }
+
     private fun drawOrbit(canvas: Canvas, cx: Float, cy: Float, radius: Float, phase: Float, color: Int, alpha: Int) {
         for (index in 0 until 36) {
             val angle = (index * (Math.PI * 2.0 / 36.0) + phase * 0.24).toFloat()
@@ -163,6 +298,20 @@ internal class DottedBotFaceView(
             val y = cy + sin(angle) * radius * 0.79f
             val depth = 0.55f + ((sin(angle) + 1f) * 0.22f)
             drawDot(canvas, x, y, dp(1.55f) * depth, color, (alpha * depth).toInt())
+        }
+        val statusEmojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            textSize = dp(6f)
+            this.alpha = alpha
+        }
+        listOf("✨", "⚡", "💜").forEachIndexed { index, emoji ->
+            val angle = phase * 0.34f + index * (Math.PI * 2.0 / 3.0).toFloat()
+            canvas.drawText(
+                emoji,
+                cx + cos(angle) * radius * 0.84f,
+                cy + sin(angle) * radius * 0.84f,
+                statusEmojiPaint,
+            )
         }
     }
 
