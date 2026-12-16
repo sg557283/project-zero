@@ -58,9 +58,16 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         }
 
     fun download(): Boolean {
-        if (closed || isInstalled() || state.value is VoiceModelTransferState.Downloading ||
+        return queueDownload(allowInstalled = false)
+    }
+
+    fun redownload(): Boolean = queueDownload(allowInstalled = true)
+
+    private fun queueDownload(allowInstalled: Boolean): Boolean {
+        if (closed || (!allowInstalled && isInstalled()) || state.value is VoiceModelTransferState.Downloading ||
             state.value == VoiceModelTransferState.Paused || state.value == VoiceModelTransferState.Installing ||
-            state.value == VoiceModelTransferState.Removing || state.value is VoiceModelTransferState.RemoveFailed
+            state.value == VoiceModelTransferState.Removing ||
+            (!allowInstalled && state.value is VoiceModelTransferState.RemoveFailed)
         ) return false
         if (executor.isShutdown) return false
         cancelled.set(false)

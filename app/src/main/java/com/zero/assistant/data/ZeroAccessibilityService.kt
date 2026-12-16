@@ -155,6 +155,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
             throw IllegalStateException("Unlock your phone before using screen actions.")
         }
+
         val root = rootInActiveWindow ?: return null
         val packageName = root.packageName?.toString().orEmpty()
         val lockText = buildString {
@@ -215,6 +216,12 @@ open class ZeroAccessibilityService : AccessibilityService() {
         return screenText.takeIf(String::isNotBlank)?.let {
             ScreenSnapshot(it, packageName, focusedFieldId)
         }
+    }
+
+    internal fun hasActiveWindow(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        root.recycle()
+        return true
     }
 
     internal fun insertDraftIntoActiveField(

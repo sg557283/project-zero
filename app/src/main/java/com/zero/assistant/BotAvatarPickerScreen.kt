@@ -164,8 +164,11 @@ internal fun BotAvatarFace(
     reduceMotion: Boolean = false,
 ) {
     val context = LocalContext.current
-    val spec = remember(context) { BotAvatarSpecRepository.load(context) }
-    val avatarSpec = remember(spec, style) { spec.avatar(style.specId()) }
+    var spec by remember(context) { mutableStateOf<BotAvatarSpec?>(null) }
+    LaunchedEffect(context) {
+        spec = withContext(Dispatchers.IO) { BotAvatarSpecRepository.load(context) }
+    }
+    val avatarSpec = remember(spec, style) { spec?.avatar(style.specId()) }
     var image by remember(imageUri) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(imageUri) {
         image = imageUri?.let { uri ->
@@ -185,10 +188,10 @@ internal fun BotAvatarFace(
         label = "avatar-clock",
     )
     val scale by transition.animateFloat(
-        initialValue = avatarSpec.animation.idle_zoom_min ?: 0.96f,
-        targetValue = avatarSpec.animation.idle_zoom_max ?: 1.05f,
+        initialValue = avatarSpec?.animation?.idle_zoom_min ?: 0.96f,
+        targetValue = avatarSpec?.animation?.idle_zoom_max ?: 1.05f,
         animationSpec = infiniteRepeatable(
-            tween((avatarSpec.animation.idle_pulse_duration_ms ?: 3_200) / 2),
+            tween((avatarSpec?.animation?.idle_pulse_duration_ms ?: 3_200) / 2),
             RepeatMode.Reverse,
         ),
         label = "avatar-breathe",
@@ -200,7 +203,14 @@ internal fun BotAvatarFace(
         label = "mandala-rotation",
     )
 
-    when (style) {
+    if (avatarSpec == null) {
+        DotMatrixBotFace(
+            state = state,
+            reduceMotion = reduceMotion,
+            modifier = modifier,
+            amplitude = amplitude,
+        )
+    } else when (style) {
         BotAvatarStyle.CLASSIC_LED_BOT -> DotMatrixBotFace(
             state = state,
             reduceMotion = reduceMotion,

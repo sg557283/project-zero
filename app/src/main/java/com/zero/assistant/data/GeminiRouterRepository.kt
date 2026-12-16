@@ -88,6 +88,25 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
 
     fun apiKeyIds(): List<String> = loadKeys().map(::keyId)
 
+    fun diagnosticKeyState(): Pair<Int, String?> {
+        return try {
+            val saved = preferences.getString(KEYS, null) ?: return 0 to null
+            val encryptedKeys = JSONArray(saved)
+            var usableKeys = 0
+            for (index in 0 until encryptedKeys.length()) {
+                try {
+                    decrypt(encryptedKeys.getString(index))
+                    usableKeys++
+                } catch (failure: Exception) {
+                    return usableKeys to "Saved Gemini key #${index + 1} could not be decrypted: ${failure.message ?: failure.javaClass.simpleName}"
+                }
+            }
+            usableKeys to null
+        } catch (failure: Exception) {
+            0 to "Gemini key storage could not be read: ${failure.message ?: failure.javaClass.simpleName}"
+        }
+    }
+
     @Synchronized
     fun addApiKey(apiKey: String): Result<String> = runCatching {
         val cleanKey = apiKey.trim()

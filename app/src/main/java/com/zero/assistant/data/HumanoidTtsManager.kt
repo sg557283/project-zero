@@ -92,8 +92,17 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     fun download(voiceId: String): Boolean {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
+        return queueDownload(spec, allowInstalled = false)
+    }
+
+    fun redownload(voiceId: String): Boolean {
+        val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
+        return queueDownload(spec, allowInstalled = true)
+    }
+
+    private fun queueDownload(spec: HumanoidVoiceSpec, allowInstalled: Boolean): Boolean {
         synchronized(operationLock) {
-            if (closed || activeOperationId != null || isInstalled(spec) || executor.isShutdown) return false
+            if (closed || activeOperationId != null || (!allowInstalled && isInstalled(spec)) || executor.isShutdown) return false
             cancelled.set(false)
             activeOperationId = spec.voiceId
             stateFlow(spec).value = VoiceModelTransferState.Downloading(0L, spec.archiveSizeBytes)

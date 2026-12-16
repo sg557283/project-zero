@@ -14,7 +14,6 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraCharacteristics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,10 +33,20 @@ import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.BackgroundGuardManager
 import com.zero.assistant.data.AssistantDiagnostics
 import com.zero.assistant.data.VaultManager
+import com.zero.assistant.data.SpeechModelManager
+import com.zero.assistant.data.ModelDownloadManager
+import com.zero.assistant.data.HumanoidTtsManager
 import java.io.File
 
 @Composable
-internal fun SelfDiagnosticsScreen(modifier: Modifier, vaultManager: VaultManager, activeModelId: String?) {
+internal fun SelfDiagnosticsScreen(
+    modifier: Modifier,
+    vaultManager: VaultManager,
+    activeModelId: String?,
+    speechModels: SpeechModelManager,
+    kokoroModels: ModelDownloadManager,
+    humanoidVoices: HumanoidTtsManager,
+) {
     val context = LocalContext.current
     val backgroundGuard = remember { BackgroundGuardManager(context) }
     AssistantDiagnostics.initialize(context)
@@ -45,9 +54,10 @@ internal fun SelfDiagnosticsScreen(modifier: Modifier, vaultManager: VaultManage
     var revision by remember { mutableStateOf(0) }
     val checks = remember(revision, activeModelId) { diagnostics(context, vaultManager, activeModelId) }
     val backgroundStatus = remember(revision) { backgroundGuard.status() }
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Self-diagnostics", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+    Column(modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("System Health & Diagnostics", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
         Text("Results are generated locally and are not uploaded.", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+        SystemHealthScreen(speechModels, kokoroModels, humanoidVoices)
         checks.forEach { check ->
             androidx.compose.material3.Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(check.title, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)

@@ -35,7 +35,7 @@ class WakeWordFileManager(context: Context) {
     }
 
     private fun copyAssetIfMissing(assetPath: String, destination: File) {
-        if (destination.isFile) return
+        if (destination.isFile && destination.length() > 0L) return
         val parent = destination.parentFile ?: error("Asset destination has no parent directory.")
         ensureDirectory(parent)
         val temporary = File(parent, "${destination.name}.tmp")

@@ -78,6 +78,8 @@ internal object BotAvatarSpecRepository {
         }
     }
 
+    fun preload(context: Context): BotAvatarSpec = load(context)
+
     fun parse(json: String): BotAvatarSpec {
         val spec = Gson().fromJson(json, BotAvatarSpec::class.java)
             ?: throw IllegalArgumentException("Bot avatar spec is empty")

@@ -144,7 +144,10 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         handler.postDelayed(inactivitySleepRunnable, 15_000L)
         if (!attached) {
             val composeView = view ?: createView().also { view = it }
-            if (attach(composeView)) attached = true
+            if (attach(composeView)) {
+                attached = true
+                overlayAttachedCount.incrementAndGet()
+            }
         }
     }
 
@@ -183,6 +186,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         if (!attached) {
             if (!attach(composeView)) return
             attached = true
+            overlayAttachedCount.incrementAndGet()
         } else {
             val updatedParams = layoutParams(attachedWindowType).also { bubbleParams = it }
             val updateFailure = runCatching { windowManager.updateViewLayout(composeView, updatedParams) }.exceptionOrNull()
@@ -209,6 +213,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             runCatching { windowManager.removeView(current) }
                 .onFailure { Log.e(TAG, "Could not remove the assistant overlay window.", it) }
             attached = false
+            overlayAttachedCount.updateAndGet { (it - 1).coerceAtLeast(0) }
             attachedWindowType = null
         }
         owner?.destroy()
@@ -485,7 +490,10 @@ internal class AssistantOverlayService(private val service: AccessibilityService
 
     private fun dp(value: Int): Int = (value * service.resources.displayMetrics.density).toInt()
 
-    private companion object {
+    internal companion object {
+        private val overlayAttachedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        fun isAnyOverlayAttached(): Boolean = overlayAttachedCount.get() > 0
+
         const val TAG = "ZERO-Overlay"
     }
 }

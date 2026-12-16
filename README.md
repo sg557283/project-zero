@@ -2,6 +2,8 @@
 
 ZERO is a native Android personal assistant built with Kotlin, Jetpack Compose, and Material 3. Typed commands, command parsing, app launching, flashlight control, local time, battery status, call intents, command history, notes, reminders, battery alerts, and shortcuts run on-device. Optional online AI is disabled by default; core commands and identity do not depend on it.
 
+Startup renders a lightweight, usable Home shell before loading model catalogs, avatar JSON, preferences, and background services on worker threads. The queued text command is handed to the full Home experience when startup finishes. System Health & Diagnostics reports measured cold-start-to-first-frame time; the sub-250 ms target depends on device and Android state and must be measured on-device.
+
 ## Speech
 
 The app bundles Sherpa-ONNX for English keyword spotting. Its three built-in wake phrases are "Hey ZERO", "OK ZERO", and "Hey Shree". Wake listening is opt-in and uses a foreground microphone service. The KWS model does not recognize Hindi or custom wake phrases.
@@ -10,7 +12,7 @@ Push-to-talk and command transcription use Android's on-device `SpeechRecognizer
 
 The Voice Library lists downloadable Humanoid Female and Male Piper VITS voices, plus an optional Kokoro v1.1 multi-speaker pack. Voice archives require internet for the initial download, then synthesize on-device with Sherpa-ONNX without a cloud speech API or API key. Archives are size- and SHA-256-verified and installed under `filesDir/tts_models/`; none of the voice models are bundled in the APK. Kokoro v1.1 supports English and Chinese and has 103 speakers, but only its three documented English voices (Maple, Sol, and Vale) are exposed as English presets here; it does not support Hindi. Hindi/Hinglish voices are provided by the dedicated Piper Hindi models. Android system TTS voices are not shown in the Voice Library; the Android engine remains a spoken-output fallback when a neural voice is not selected or does not match the output language. Optional Gemini HD voice is off by default; enabling it can send spoken text to Gemini when online, with local speech used when cloud voice is unavailable.
 
-The startup migration removes the old Vosk speech-model directory, Vosk cache files, and previous Kokoro model files. It does not scan or delete user documents or unrelated model directories. ZERO does not retain raw microphone audio.
+The startup migration preserves the current offline speech-model directory and removes only legacy Vosk/Kokoro caches and obsolete voice-model paths. It does not scan or delete user documents or active TTS models. ZERO does not retain raw microphone audio.
 
 ## Reminders, Vault, and privacy
 
@@ -37,6 +39,7 @@ Sherpa-ONNX currently supplies Silero VAD and keyword spotting; speech transcrip
 - Request a call to a parsed phone number. ZERO displays and confirms the target first, requests runtime `CALL_PHONE` only after confirmation, and opens the dialer for review if permission or direct calling is unavailable.
 - Contact-based calls and WhatsApp drafts require optional Contacts permission. When names are ambiguous, ZERO displays numbered choices and listens for a name or ordinal during an 8-second, no-wake-word follow-up; calls open the dialer and WhatsApp opens a draft for review. ZERO never taps Send automatically.
 - Personal Offline Memory accepts PDFs, TXT, and Markdown plus typed notes. PDF pages are OCR-processed on-device; extracted text is stored in Room chunks and searched locally for ticket, timetable, and study-note questions.
+- Settings → System Health & Diagnostics shows local service/model status, microphone frame flow, silent offline voice health checks, and exact available failure details. The repair action restores missing bundled wake assets and can re-download selected STT/TTS models only after an explicit tap; copying the full report never uploads it.
 - Keep typed commands available offline regardless of speech model or voice availability.
 
 Reminders are stored locally and scheduled with WorkManager. Scheduling is inexact; Android can delay delivery. Reminder and battery notifications use a minimal ZERO-branded local style. Notification permission is requested when needed. WorkManager reschedules across reboot, and ZERO recalculates reminders after time/time-zone changes. No exact-alarm permission is requested. Battery alerts support a 1-100% threshold and alert once per above-to-at/below crossing; they re-arm after recovery. Background checks are periodic (15 minutes minimum) and can be delayed or stopped by Android force-stop/power management. Charging-start and full alerts are optional.

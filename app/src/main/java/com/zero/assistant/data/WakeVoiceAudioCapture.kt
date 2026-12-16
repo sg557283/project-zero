@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.SystemClock
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
@@ -13,6 +14,7 @@ import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.tanh
 
 internal object WakeVoiceAudioProcessing {
@@ -28,6 +30,17 @@ internal class WakeVoiceAudioCapture(
     private val onKeyword: (String) -> Unit,
     private val onFailure: (Exception) -> Unit,
 ) {
+    private val capturedFrames = AtomicLong(0L)
+    @Volatile private var captureStartedElapsedMs = 0L
+
+    val framesPerSecond: Int
+        get() {
+            val startedAt = captureStartedElapsedMs
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (startedAt == 0L || elapsed <= 0L) return 0
+            return (capturedFrames.get() * 1_000L / elapsed).toInt()
+        }
+
     val audioSessionId: Int
         get() = audioRecord.audioSessionId
 
@@ -83,6 +96,7 @@ internal class WakeVoiceAudioCapture(
     fun start() {
         check(running.compareAndSet(false, true)) { "Microphone capture is already running." }
         try {
+            captureStartedElapsedMs = SystemClock.elapsedRealtime()
             audioRecord.startRecording()
             if (audioRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 throw IOException("Android did not start microphone recording.")
@@ -143,6 +157,7 @@ internal class WakeVoiceAudioCapture(
                 for (index in samples.indices) {
                     boostedSamples[index] = WakeVoiceAudioProcessing.applyPreGain(samples[index])
                 }
+                capturedFrames.incrementAndGet()
                 val spotter = keywordSpotter ?: continue
                 val stream = keywordStream ?: continue
                 stream.acceptWaveform(boostedSamples, SAMPLE_RATE_HZ)
@@ -231,7 +246,7 @@ internal class WakeVoiceAudioCapture(
         audioRecord.release()
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "ZERO-Wake"
         const val SAMPLE_RATE_HZ = 16_000
         const val FRAME_SAMPLES = 512
@@ -249,5 +264,36 @@ internal class WakeVoiceAudioCapture(
         const val KWS_TOKENS_ASSET = "voice-models/sherpa-kws/tokens.txt"
         const val KWS_BPE_ASSET = "voice-models/sherpa-kws/bpe.model"
         const val KWS_KEYWORDS_ASSET = "voice-models/sherpa-kws/keywords.txt"
+
+        fun verifyBundledModel(context: Context) {
+            val spotter = KeywordSpotter(
+                context.applicationContext.assets,
+                KeywordSpotterConfig(
+                    featConfig = FeatureConfig(sampleRate = SAMPLE_RATE_HZ, featureDim = KWS_FEATURE_DIM),
+                    modelConfig = OnlineModelConfig(
+                        transducer = OnlineTransducerModelConfig(
+                            encoder = KWS_ENCODER_ASSET,
+                            decoder = KWS_DECODER_ASSET,
+                            joiner = KWS_JOINER_ASSET,
+                        ),
+                        tokens = KWS_TOKENS_ASSET,
+                        numThreads = 1,
+                        provider = CPU_PROVIDER,
+                        modelingUnit = BPE_MODELING_UNIT,
+                        bpeVocab = KWS_BPE_ASSET,
+                    ),
+                    maxActivePaths = KWS_MAX_ACTIVE_PATHS,
+                    keywordsFile = KWS_KEYWORDS_ASSET,
+                    keywordsScore = WakeWordSettings.Sensitivity.Normal.keywordBoost,
+                    keywordsThreshold = WakeWordSettings.Sensitivity.Normal.keywordThreshold,
+                    numTrailingBlanks = KWS_TRAILING_BLANKS,
+                ),
+            )
+            try {
+                spotter.createStream().release()
+            } finally {
+                spotter.release()
+            }
+        }
     }
 }

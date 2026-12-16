@@ -29,6 +29,16 @@ class ZeroNotificationListenerService : NotificationListenerService() {
         announcer = NotificationVoiceAnnouncer(this)
     }
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        bound.set(true)
+    }
+
+    override fun onListenerDisconnected() {
+        bound.set(false)
+        super.onListenerDisconnected()
+    }
+
     override fun onNotificationPosted(notification: StatusBarNotification?) {
         val sbn = notification ?: return
         scope.launch {
@@ -72,9 +82,15 @@ class ZeroNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        bound.set(false)
         scope.cancel()
         announcer.close()
         super.onDestroy()
+    }
+
+    companion object {
+        private val bound = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun isBound(): Boolean = bound.get()
     }
 
     private fun announce(item: ImportantNotificationItem) {

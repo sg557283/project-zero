@@ -93,6 +93,21 @@ class SpeechModelManager(context: Context) : AutoCloseable {
     fun download(modelId: String): Boolean {
         val spec = catalog.model(modelId) ?: return false
         if (spec.bundledAsset != null || modelId in store.installedIds() || closed) return false
+        return queueDownload(spec)
+    }
+
+    fun redownload(modelId: String): Boolean {
+        val spec = catalog.model(modelId) ?: return false
+        if (spec.bundledAsset != null) return repairBundledModel()
+        if (closed) return false
+        return queueDownload(spec, replaceLoadedModel = true)
+    }
+
+    private fun queueDownload(
+        spec: com.zero.assistant.core.SpeechModelSpec,
+        replaceLoadedModel: Boolean = false,
+    ): Boolean {
+        val modelId = spec.id
         if (!transferMachine.begin(modelId)) return false
         val cancelled = AtomicBoolean(false)
         synchronized(this) {
@@ -104,7 +119,27 @@ class SpeechModelManager(context: Context) : AutoCloseable {
             downloadCancelled = cancelled
         }
         publish(modelId, ModelTransferState.Downloading(0, spec.archiveSizeBytes))
-        executor.execute { downloadAndInstall(spec, cancelled) }
+        try {
+            executor.execute {
+                if (replaceLoadedModel) {
+                    synchronized(this) {
+                        if (loadedModelId == modelId) {
+                            loadedModel?.close()
+                            loadedModel = null
+                            loadedModelId = null
+                        }
+                    }
+                }
+                downloadAndInstall(spec, cancelled)
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            synchronized(this) {
+                activeDownloadId = null
+                downloadCancelled = null
+            }
+            complete(spec, ModelTransferState.Failed("Speech model download worker is unavailable."))
+            return false
+        }
         return true
     }
 
@@ -123,6 +158,36 @@ class SpeechModelManager(context: Context) : AutoCloseable {
     }.isSuccess
 
     fun currentActiveModelId(): String? = store.activeModelId()
+
+    fun diagnosticModelDirectory(): File? = currentActiveModelId()
+        ?.let(store::modelDirectory)
+        ?.takeIf(File::isDirectory)
+
+    fun repairBundledModel(): Boolean {
+        val spec = catalog.models.firstOrNull { it.bundledAsset != null } ?: return false
+        if (closed || !transferMachine.begin(spec.id)) return false
+        publish(spec.id, ModelTransferState.Installing)
+        return try {
+            executor.execute {
+                try {
+                    synchronized(this) {
+                        loadedModel?.close()
+                        loadedModel = null
+                        loadedModelId = null
+                    }
+                    val asset = requireNotNull(spec.bundledAsset)
+                    store.installBundled(spec.id, appContext.assets.open(asset))
+                    complete(spec, ModelTransferState.Installed)
+                } catch (failure: Exception) {
+                    complete(spec, ModelTransferState.Failed(failure.message ?: "Bundled model repair failed"))
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            complete(spec, ModelTransferState.Failed("Bundled model repair worker is unavailable."))
+            false
+        }
+    }
 
     fun uninstall(modelId: String): Boolean = runCatching {
         val previousActive = store.activeModelId()

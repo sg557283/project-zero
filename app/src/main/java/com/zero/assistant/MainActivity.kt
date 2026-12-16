@@ -29,6 +29,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -89,6 +90,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -100,6 +102,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -163,6 +166,7 @@ import com.zero.assistant.data.HumanoidTtsManager
 import com.zero.assistant.data.KokoroSpeechOutputEngine
 import com.zero.assistant.data.WakeWordService
 import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.data.ZeroStartupManager
 import com.zero.assistant.data.ImportantNotificationHub
 import com.zero.assistant.data.ImportantNotificationItem
 import com.zero.assistant.data.IntentActionExecutor
@@ -241,70 +245,162 @@ class MainActivity : FragmentActivity() {
         recognitionStateMachine = OfflineRecognitionStateMachine { state ->
             runOnUiThread { offlineRecognitionState.value = state }
         }
-        val initialLanguage = if (Locale.getDefault().language == "hi") SpeechLanguage.Hindi else SpeechLanguage.English
-        voiceModelManager = ModelDownloadManager(this)
-        speechModelManager = SpeechModelManager(this)
-        speechModelManager.ensureBundledModel()
-        humanoidTtsManager = HumanoidTtsManager(this)
-        smartAudioFocus = SmartAudioFocusManager(applicationContext) {}.also(SmartAudioFocusManager::start)
-        actionBrainEngine = com.zero.assistant.data.MobileActionBrainEngine(this)
-        speechOutputController = SpeechOutputController(
-            KokoroSpeechOutputEngine(
-                AndroidTextToSpeechEngine(applicationContext),
-                voiceModelManager,
-                humanoidTtsManager,
-                applicationContext,
-            ),
-        ) { status ->
-            runOnUiThread {
-                speechOutputStatus.value = status
-                offlineTtsVoices.value = speechOutputController?.availableOfflineVoices().orEmpty()
+        var runtimeReady by mutableStateOf(false)
+        var startupFailure by mutableStateOf<String?>(null)
+        var startupAttempt by mutableIntStateOf(0)
+        var startupCommand by mutableStateOf("")
+        setContent {
+            if (!runtimeReady) {
+                StartupHomeScreen(
+                    command = startupCommand,
+                    onCommandChange = { startupCommand = it },
+                    onSubmit = {
+                        if (startupCommand.isNotBlank()) pendingVoiceCommand.value = startupCommand.trim()
+                    },
+                    failure = startupFailure,
+                    onRetry = { startupAttempt++ },
+                    onNavigate = { page -> pendingActionPage.value = page.name },
+                    onSuggestion = { suggestion -> pendingVoiceCommand.value = suggestion.command },
+                    onUnavailableAction = {
+                        startupFailure = "Offline services are still starting. Try again shortly."
+                    },
+                )
+                LaunchedEffect(startupAttempt) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    ZeroApplication.recordFirstFrame()
+                    startupFailure = null
+                    try {
+                        val components = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            val speechModels = SpeechModelManager(applicationContext)
+                            var voiceModels: ModelDownloadManager? = null
+                            var humanoidVoices: HumanoidTtsManager? = null
+                            var actionBrain: com.zero.assistant.data.MobileActionBrainEngine? = null
+                            try {
+                                voiceModels = ModelDownloadManager(applicationContext)
+                                humanoidVoices = HumanoidTtsManager(applicationContext)
+                                actionBrain = com.zero.assistant.data.MobileActionBrainEngine(applicationContext)
+                                val batteryAlerts = BatteryAlertManager(applicationContext)
+                                speechModels.ensureBundledModel()
+                                batteryAlerts.synchronizeWorker()
+                                BotAvatarSpecRepository.preload(applicationContext)
+                                listOf(
+                                    "zero_theme",
+                                    "zero_wake_word",
+                                    "zero_tts",
+                                    "zero_accessibility",
+                                    "zero_vault_visibility",
+                                    "zero_bot_avatar",
+                                ).forEach { name ->
+                                    applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE).all
+                                }
+                                ZeroStartupManager.startWakeWordServiceIfEnabled(applicationContext)
+                                StartupComponents(
+                                    speechModels,
+                                    requireNotNull(voiceModels),
+                                    requireNotNull(humanoidVoices),
+                                    requireNotNull(actionBrain),
+                                    batteryAlerts,
+                                )
+                            } catch (failure: Exception) {
+                                speechModels.close()
+                                voiceModels?.close()
+                                humanoidVoices?.close()
+                                actionBrain?.close()
+                                throw failure
+                            }
+                        }
+                        speechModelManager = components.speechModels
+                        voiceModelManager = components.voiceModels
+                        humanoidTtsManager = components.humanoidVoices
+                        actionBrainEngine = components.actionBrain
+                        batteryAlertManager = components.batteryAlerts
+                        smartAudioFocus = SmartAudioFocusManager(applicationContext) {}
+                            .also(SmartAudioFocusManager::start)
+                        val initialLanguage = if (Locale.getDefault().language == "hi") {
+                            SpeechLanguage.Hindi
+                        } else {
+                            SpeechLanguage.English
+                        }
+                        speechOutputController = SpeechOutputController(
+                            KokoroSpeechOutputEngine(
+                                AndroidTextToSpeechEngine(applicationContext),
+                                voiceModelManager,
+                                humanoidTtsManager,
+                                applicationContext,
+                            ),
+                        ) { status ->
+                            runOnUiThread {
+                                speechOutputStatus.value = status
+                            }
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                val voices = speechOutputController?.availableOfflineVoices().orEmpty()
+                                withContext(Dispatchers.Main) { offlineTtsVoices.value = voices }
+                            }
+                        }
+                        speechOutputController?.setLanguage(initialLanguage)
+                        speechOutputController?.initialize()
+                        batteryAlertManager.observe(this@MainActivity) { status ->
+                            runOnUiThread { batteryStatus.value = status }
+                        }
+                        batteryStatus.value = batteryAlertManager.status()
+                        runtimeReady = true
+                        ZeroApplication.startDeferredMaintenance(application)
+                    } catch (failure: Exception) {
+                        startupFailure = failure.message ?: "ZERO's offline services could not initialize."
+                    }
+                }
+            } else {
+                ZeroApp(
+                    modelManager = speechModelManager,
+                    voiceModelManager = voiceModelManager,
+                    humanoidTtsManager = humanoidTtsManager,
+                    actionBrainEngine = actionBrainEngine,
+                    refreshTtsVoices = {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val voices = speechOutputController?.availableOfflineVoices().orEmpty()
+                            withContext(Dispatchers.Main) { offlineTtsVoices.value = voices }
+                        }
+                    },
+                    prepareForVoiceModelRemoval = { onReady ->
+                        speechOutputController?.prepareForVoiceModelRemoval {
+                            runOnUiThread { onReady() }
+                        } ?: onReady()
+                    },
+                    prepareForHumanoidVoiceRemoval = { voiceId, onReady ->
+                        speechOutputController?.prepareForVoiceModelRemoval(voiceId) {
+                            runOnUiThread { onReady() }
+                        } ?: onReady()
+                    },
+                    speak = { message -> speechOutputController?.speak(message) },
+                    setSpeechLanguage = { language -> speechOutputController?.setLanguage(language) },
+                    testSpeech = { language -> speechOutputController?.testSpeech(language) },
+                    stopSpeech = { speechOutputController?.stop() },
+                    startListening = { onResult, onStateChanged ->
+                        startOfflineRecognition(onResult, onStateChanged)
+                    },
+                    stopListening = { stopOfflineRecognition() },
+                    recognitionState = offlineRecognitionState.value,
+                    batteryAlertManager = batteryAlertManager,
+                    batteryStatus = batteryStatus.value,
+                    speechOutputStatus = speechOutputStatus.value,
+                    offlineTtsVoices = offlineTtsVoices.value,
+                    selectTtsVoice = { voiceId -> speechOutputController?.selectVoice(voiceId) == true },
+                    voiceCommand = pendingVoiceCommand.value,
+                    onVoiceCommandConsumed = { pendingVoiceCommand.value = null },
+                    requestedPage = pendingActionPage.value,
+                    onPageRequestConsumed = { pendingActionPage.value = null },
+                )
             }
         }
-        speechOutputController?.setLanguage(initialLanguage)
-        speechOutputController?.initialize()
-        batteryAlertManager = BatteryAlertManager(this)
-        batteryAlertManager.synchronizeWorker()
-        setContent {
-            ZeroApp(
-                modelManager = speechModelManager,
-                voiceModelManager = voiceModelManager,
-                humanoidTtsManager = humanoidTtsManager,
-                actionBrainEngine = actionBrainEngine,
-                refreshTtsVoices = {
-                    offlineTtsVoices.value = speechOutputController?.availableOfflineVoices().orEmpty()
-                },
-                prepareForVoiceModelRemoval = { onReady ->
-                    speechOutputController?.prepareForVoiceModelRemoval {
-                        runOnUiThread { onReady() }
-                    } ?: onReady()
-                },
-                prepareForHumanoidVoiceRemoval = { voiceId, onReady ->
-                    speechOutputController?.prepareForVoiceModelRemoval(voiceId) {
-                        runOnUiThread { onReady() }
-                    } ?: onReady()
-                },
-                speak = { message -> speechOutputController?.speak(message) },
-                setSpeechLanguage = { language -> speechOutputController?.setLanguage(language) },
-                testSpeech = { language -> speechOutputController?.testSpeech(language) },
-                stopSpeech = { speechOutputController?.stop() },
-                startListening = { onResult, onStateChanged ->
-                    startOfflineRecognition(onResult, onStateChanged)
-                },
-                stopListening = { stopOfflineRecognition() },
-                recognitionState = offlineRecognitionState.value,
-                batteryAlertManager = batteryAlertManager,
-                batteryStatus = batteryStatus.value,
-                speechOutputStatus = speechOutputStatus.value,
-                offlineTtsVoices = offlineTtsVoices.value,
-                selectTtsVoice = { voiceId -> speechOutputController?.selectVoice(voiceId) == true },
-                voiceCommand = pendingVoiceCommand.value,
-                onVoiceCommandConsumed = { pendingVoiceCommand.value = null },
-                requestedPage = pendingActionPage.value,
-                onPageRequestConsumed = { pendingActionPage.value = null },
-            )
-        }
     }
+
+    private data class StartupComponents(
+        val speechModels: SpeechModelManager,
+        val voiceModels: ModelDownloadManager,
+        val humanoidVoices: HumanoidTtsManager,
+        val actionBrain: com.zero.assistant.data.MobileActionBrainEngine,
+        val batteryAlerts: BatteryAlertManager,
+    )
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -480,35 +576,45 @@ class MainActivity : FragmentActivity() {
         speechOutputController = null
         smartAudioFocus?.close()
         smartAudioFocus = null
-        voiceModelManager.close()
-        speechModelManager.close()
-        humanoidTtsManager.close()
-        actionBrainEngine.close()
+        if (::voiceModelManager.isInitialized) voiceModelManager.close()
+        if (::speechModelManager.isInitialized) speechModelManager.close()
+        if (::humanoidTtsManager.isInitialized) humanoidTtsManager.close()
+        if (::actionBrainEngine.isInitialized) actionBrainEngine.close()
         super.onDestroy()
     }
 
     override fun onStop() {
         finishRecognition("Voice input was stopped when ZERO left the screen. Tap the microphone to try again.")
-        batteryAlertManager.stopObserving(this)
+        if (::batteryAlertManager.isInitialized) batteryAlertManager.stopObserving(this)
         super.onStop()
     }
 
     override fun onStart() {
         super.onStart()
         if (::batteryAlertManager.isInitialized) {
-            batteryAlertManager.observe(this) { status -> runOnUiThread { batteryStatus.value = status } }
-            batteryStatus.value = batteryAlertManager.status()
+            window.decorView.post {
+                if (!isFinishing && ::batteryAlertManager.isInitialized) {
+                    batteryAlertManager.observe(this) { status ->
+                        runOnUiThread { batteryStatus.value = status }
+                    }
+                    batteryStatus.value = batteryAlertManager.status()
+                }
+            }
         }
-        com.zero.assistant.data.ZeroStartupManager.startWakeWordServiceIfEnabled(this)
     }
 
     override fun onResume() {
         super.onResume()
-        offlineTtsVoices.value = speechOutputController?.availableOfflineVoices().orEmpty()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val voices = speechOutputController?.availableOfflineVoices().orEmpty()
+            withContext(Dispatchers.Main) { offlineTtsVoices.value = voices }
+        }
     }
 
     private fun startWakeWordService() {
-        com.zero.assistant.data.ZeroStartupManager.startWakeWordServiceIfEnabled(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            ZeroStartupManager.startWakeWordServiceIfEnabled(applicationContext)
+        }
     }
 
     private fun stopWakeWordService() {
@@ -520,6 +626,66 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+}
+
+@Composable
+private fun StartupHomeScreen(
+    command: String,
+    onCommandChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    failure: String?,
+    onRetry: () -> Unit,
+    onNavigate: (Page) -> Unit,
+    onSuggestion: (HomeSuggestion) -> Unit,
+    onUnavailableAction: () -> Unit,
+) {
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        ZeroApplication.recordFirstFrame()
+    }
+    ZeroTheme(ZeroThemeMode.System) {
+        Box(Modifier.fillMaxSize()) {
+            HomeScreen(
+                modifier = Modifier.fillMaxSize(),
+                lines = emptyList(),
+                input = command,
+                onInput = onCommandChange,
+                notice = null,
+                recognitionState = OfflineRecognitionState.Idle,
+                isListening = false,
+                orbActivity = OrbActivity.Idle,
+                reducedMotion = false,
+                avatarStyle = BotAvatarStyle.CLASSIC_LED_BOT,
+                avatarImageUri = null,
+                avatarMotion = CustomAvatarMotion.TALKING_FACE,
+                batteryStatus = BatteryStatus(0, false),
+                wakeWordEnabled = false,
+                wakeWordServiceActive = false,
+                wakeWordError = null,
+                importantNotifications = emptyList(),
+                onToggleWakeWord = onUnavailableAction,
+                onSend = onSubmit,
+                onMic = onUnavailableAction,
+                onStopListening = onUnavailableAction,
+                onSuggestion = onSuggestion,
+                onNotificationReply = { _, _ -> },
+                onOpenTools = { onNavigate(Page.Settings) },
+                onNavigate = onNavigate,
+                onAvatarSettings = { onNavigate(Page.Settings) },
+            )
+            if (failure != null) {
+                Card(
+                    Modifier.align(Alignment.TopCenter).padding(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                ) {
+                    Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(failure, color = MaterialTheme.colorScheme.onErrorContainer)
+                        TextButton(onClick = onRetry) { Text("Retry startup") }
+                    }
+                }
+            }
+        }
+    }
 }
 
 internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputEngine {
@@ -1427,7 +1593,7 @@ private fun ZeroApp(
                             Page.Dashboard -> "Privacy & system"
                             Page.Vault -> "ZERO Vault"
                             Page.Emergency -> "Emergency Quick Mode"
-                            Page.Diagnostics -> "Self-diagnostics"
+                            Page.Diagnostics -> "System Health & Diagnostics"
                             Page.TriggerTest -> "Gesture & Shortcut Test"
                             else -> page.name
                         },
@@ -1705,7 +1871,14 @@ private fun ZeroApp(
                 )
                 Page.Vault -> VaultScreen(Modifier.padding(padding), vaultManager)
                 Page.Emergency -> EmergencyScreen(Modifier.padding(padding))
-                Page.Diagnostics -> SelfDiagnosticsScreen(Modifier.padding(padding), vaultManager, activeModelId)
+                Page.Diagnostics -> SelfDiagnosticsScreen(
+                    Modifier.padding(padding),
+                    vaultManager,
+                    activeModelId,
+                    modelManager,
+                    voiceModelManager,
+                    humanoidTtsManager,
+                )
                 Page.TriggerTest -> TriggerTestScreen(Modifier.padding(padding))
                 Page.Help -> TextPage(Modifier.padding(padding), "Help and troubleshooting", "Try commands like:\n\n• Open YouTube / YouTube kholo\n• Torch chalu karo / Torch band karo\n• Abhi kitne baje hain? / battery status\n• note buy milk\n• remind me to call Sam, then set its date and time in Planner\n• planner / notes\n• call followed by a phone number (ZERO asks you to confirm)\n\nTo enable background wake listening, open Settings, enable Background wake listening, and grant microphone and notification permissions. Keep the persistent ZERO notification visible; its Stop action ends microphone use. Sherpa recognizes the included English wake phrases. After a wake phrase, command transcription requires Android's on-device speech recognizer (Android 12+ with an offline recognizer installed).\n\nAndroid and device manufacturers may pause or stop microphone use because of battery management, privacy controls, force-stop, or reboot policy. After reboot, Android requires you to tap a notification and reopen ZERO before microphone capture resumes. Battery optimization guidance opens Android system settings. Speech transcripts and actions are handled locally; unsupported or sensitive commands may require review in ZERO.")
                 Page.Privacy -> TextPage(Modifier.padding(padding), "Privacy and permissions", "Typed commands, command execution, history, speech recognition, notes, reminders, shortcuts, and model inference run on this device. ZERO does not upload commands, audio, notes, reminders, or history; it has no account, analytics, or ads. Local records and downloaded models use app-private storage. ZERO does not retain raw audio.\n\nMicrophone capture starts after you tap Mic or explicitly enable wake listening and grant permission. When enabled, the foreground service continues Sherpa keyword spotting after the Home screen closes and shows a persistent notification. Command transcription uses Android's on-device recognizer when available. ZERO does not request network recognition. Optional online AI sends only a confirmed text query to the configured provider; microphone audio and local history are not sent.\n\nAndroid may interrupt the foreground service or defer notifications because of battery management, permission changes, force-stop, or reboot policy. After reboot, ZERO requires a user tap before microphone access resumes. Android TTS uses an installed voice that reports it does not require a network connection.")

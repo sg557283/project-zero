@@ -99,6 +99,7 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        runningInstance = this
         smartAudioFocus = SmartAudioFocusManager(this) { available ->
             handler.post {
                 if (microphoneAvailable == available) return@post
@@ -774,12 +775,18 @@ class WakeWordService : Service() {
             WakeWordSettings.setActive(this, false)
             WakeWordSettings.dismissAssistantPanel(this)
         }
+        if (runningInstance === this) runningInstance = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private companion object {
+    internal companion object {
+        @Volatile
+        private var runningInstance: WakeWordService? = null
+
+        fun framesPerSecond(): Int = runningInstance?.audioCapture?.framesPerSecond ?: 0
+
         const val TAG = "ZERO-Voice"
         const val RESTART_DELAY_MS = 1_500L
         const val SPEECH_WATCHDOG_MS = 8_000L

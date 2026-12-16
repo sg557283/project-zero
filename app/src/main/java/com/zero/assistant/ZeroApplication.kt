@@ -1,15 +1,18 @@
 package com.zero.assistant
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ZeroApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        processStartElapsedMs = SystemClock.elapsedRealtime()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
             runCatching {
@@ -26,22 +29,35 @@ class ZeroApplication : Application() {
                 kotlin.system.exitProcess(10)
             }
         }
-        Thread({
-            LegacyModelCleanup.remove(appContext = this)
-        }, "ZERO-LegacyModelCleanup").apply {
-            isDaemon = true
-            start()
-        }
     }
 
     companion object {
         private const val TAG = "ZERO-CrashLog"
+        @Volatile private var processStartElapsedMs: Long = 0L
+        @Volatile private var firstFrameElapsedMs: Long? = null
+        private val maintenanceStarted = AtomicBoolean(false)
+
+        fun recordFirstFrame() {
+            if (firstFrameElapsedMs == null) firstFrameElapsedMs = SystemClock.elapsedRealtime()
+        }
+
+        fun coldStartToFirstFrameMs(): Long? =
+            firstFrameElapsedMs?.let { it - processStartElapsedMs }
+
+        fun startDeferredMaintenance(context: Application) {
+            if (!maintenanceStarted.compareAndSet(false, true)) return
+            Thread({
+                LegacyModelCleanup.remove(appContext = context)
+            }, "ZERO-LegacyModelCleanup").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     private object LegacyModelCleanup {
         fun remove(appContext: Application) {
             val legacyModelDirectories = listOf(
-                File(appContext.filesDir, "speech-models"),
                 File(appContext.filesDir, "voice_models/kokoro"),
                 File(appContext.cacheDir, "kokoro-int8-multi-lang-v1-0.tar.bz2.part"),
                 File(appContext.getExternalFilesDir("voice_models"), "kokoro"),
