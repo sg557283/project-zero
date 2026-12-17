@@ -578,20 +578,22 @@ internal fun CapsuleSettingsScreen(
                     SettingsPanel {
                         Text("Wake Sensitivity", fontWeight = FontWeight.Bold)
                         Text(
-                            "Sherpa KWS sensitivity adjusts English wake-phrase detection; custom and Hindi wake phrases are not recognized.",
+                            "Sensitivity adjusts English wake-phrase detection; High favors whispers, while adaptive VAD responds to room noise.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            softWrap = false,
                         )
                         ActionPillRow(
                             listOf(
+                                Triple("Low", wakeSensitivity == WakeWordSettings.Sensitivity.Low, {
+                                    wakeSensitivity = WakeWordSettings.Sensitivity.Low
+                                    WakeWordSettings.setSensitivity(context, wakeSensitivity)
+                                }),
                                 Triple("Normal", wakeSensitivity == WakeWordSettings.Sensitivity.Normal, {
                                     wakeSensitivity = WakeWordSettings.Sensitivity.Normal
                                     WakeWordSettings.setSensitivity(context, wakeSensitivity)
                                 }),
-                                Triple("Low-Voice / Whisper", wakeSensitivity == WakeWordSettings.Sensitivity.LowVoice, {
-                                    wakeSensitivity = WakeWordSettings.Sensitivity.LowVoice
+                                Triple("High", wakeSensitivity == WakeWordSettings.Sensitivity.High, {
+                                    wakeSensitivity = WakeWordSettings.Sensitivity.High
                                     WakeWordSettings.setSensitivity(context, wakeSensitivity)
                                 }),
                             ),

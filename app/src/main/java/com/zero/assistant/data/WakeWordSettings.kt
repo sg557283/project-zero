@@ -18,8 +18,9 @@ object WakeWordSettings {
         val keywordThreshold: Float,
         val keywordBoost: Float,
     ) {
+        Low(vadThreshold = 0.45f, keywordThreshold = 0.45f, keywordBoost = 0.8f),
         Normal(vadThreshold = 0.35f, keywordThreshold = 0.35f, keywordBoost = 1.0f),
-        LowVoice(vadThreshold = 0.20f, keywordThreshold = 0.20f, keywordBoost = 2.8f),
+        High(vadThreshold = 0.20f, keywordThreshold = 0.20f, keywordBoost = 2.8f),
     }
     const val ACTION_START = "com.zero.assistant.action.START_WAKE_WORD"
     const val ACTION_ACTIVATE = "com.zero.assistant.action.ACTIVATE_ZERO"
@@ -64,8 +65,13 @@ object WakeWordSettings {
     fun enabled(context: Context): Boolean = preferences(context).getBoolean(KEY_ENABLED, false)
 
     fun sensitivity(context: Context): Sensitivity =
-        runCatching { Sensitivity.valueOf(preferences(context).getString(KEY_SENSITIVITY, null) ?: Sensitivity.Normal.name) }
+        sensitivityFromStoredValue(preferences(context).getString(KEY_SENSITIVITY, null))
+
+    internal fun sensitivityFromStoredValue(stored: String?): Sensitivity {
+        if (stored == "LowVoice") return Sensitivity.High
+        return runCatching { Sensitivity.valueOf(stored ?: Sensitivity.Normal.name) }
             .getOrDefault(Sensitivity.Normal)
+    }
 
     fun engine(context: Context): Engine =
         runCatching { Engine.valueOf(preferences(context).getString(KEY_ENGINE, null) ?: Engine.SherpaOnnx.name) }

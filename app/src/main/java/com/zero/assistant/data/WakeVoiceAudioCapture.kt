@@ -42,7 +42,9 @@ internal class WakeVoiceAudioCapture(
         get() = warnings.toList()
 
     val hasKeywordSpotter: Boolean
-        get() = keywordSpotter != null
+        get() = neuralWakeWordEngine != null
+    val hasNeuralVoiceGatekeeper: Boolean
+        get() = voiceGatekeeper != null
     val hasOneBreathPipeline: Boolean
         get() = oneBreathPipeline != null
 
@@ -52,6 +54,8 @@ internal class WakeVoiceAudioCapture(
     private val normalizer = AutomaticGainController()
     private var keywordSpotter = createKeywordSpotter(context, sensitivity)
     private var keywordStream: OnlineStream? = createKeywordStream()
+    private var voiceGatekeeper: NeuralVoiceGatekeeper? = createVoiceGatekeeper(context)
+    private var neuralWakeWordEngine: NeuralWakeWordEngine? = createNeuralWakeWordEngine(sensitivity)
     private val audioRecord: AudioRecord
     private var worker: Thread? = null
 
@@ -134,7 +138,7 @@ internal class WakeVoiceAudioCapture(
     private fun captureLoop() {
         val samples = ShortArray(FRAME_SAMPLES)
         val boostedSamples = FloatArray(FRAME_SAMPLES)
-        val pcm = ByteArray(FRAME_SAMPLES * BYTES_PER_SAMPLE)
+        val normalizedPcmSamples = ShortArray(FRAME_SAMPLES)
         var wakeTriggered = false
         OneBreathVoicePipeline.prioritizeAudioThread()
         try {
@@ -154,30 +158,25 @@ internal class WakeVoiceAudioCapture(
                     captured += read
                 }
                 if (!running.get() || captured != samples.size) continue
-                normalizer.process(samples, boostedSamples)
+                val inputRms = normalizer.process(samples, boostedSamples)
                 for (index in samples.indices) {
                     val normalized = (boostedSamples[index] * PCM_SCALE).toInt()
                         .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                    pcm[index * BYTES_PER_SAMPLE] = normalized.toByte()
-                    pcm[index * BYTES_PER_SAMPLE + 1] = (normalized shr 8).toByte()
+                    normalizedPcmSamples[index] = normalized.toShort()
                 }
                 capturedFrames.incrementAndGet()
                 if (pocketGuard.isPocketLocked()) continue
-                oneBreathPipeline?.acceptFrame(pcm)
+                oneBreathPipeline?.acceptFrame(normalizedPcmSamples)
                 if (wakeTriggered) continue
-                val spotter = keywordSpotter ?: continue
-                val stream = keywordStream ?: continue
-                stream.acceptWaveform(boostedSamples, SAMPLE_RATE_HZ)
-                while (spotter.isReady(stream)) {
-                    spotter.decode(stream)
-                    val keyword = spotter.getResult(stream).keyword
-                    if (keyword.isNotBlank()) {
-                        wakeTriggered = true
-                        oneBreathPipeline?.beginCommand()
-                        onKeyword(keyword)
-                        spotter.reset(stream)
-                        break
-                    }
+                val keyword = neuralWakeWordEngine?.processFrame(
+                    input = boostedSamples,
+                    inputRms = inputRms,
+                    nowMillis = SystemClock.elapsedRealtime(),
+                )
+                if (!keyword.isNullOrBlank()) {
+                    wakeTriggered = true
+                    oneBreathPipeline?.beginCommand()
+                    onKeyword(keyword)
                 }
             }
         } catch (failure: Exception) {
@@ -234,16 +233,42 @@ internal class WakeVoiceAudioCapture(
             warnings += "Sherpa keyword stream unavailable: ${failure.message ?: "wake phrases could not be initialized"}"
             Log.e(TAG, "Sherpa keyword stream could not be initialized.", failure)
             spotter.release()
+            keywordSpotter = null
             null
         } catch (failure: LinkageError) {
             warnings += "Sherpa keyword stream unavailable: offline runtime could not be loaded"
             Log.e(TAG, "Sherpa keyword stream native runtime could not be loaded.", failure)
             spotter.release()
+            keywordSpotter = null
             null
         }
     }
 
+    private fun createVoiceGatekeeper(context: Context): NeuralVoiceGatekeeper? =
+        try {
+            NeuralVoiceGatekeeper.create(context)
+        } catch (failure: Exception) {
+            warnings += "Silero voice gatekeeper unavailable: ${failure.message ?: "VAD model could not be loaded"}"
+            Log.e(TAG, "Silero voice gatekeeper could not be initialized.", failure)
+            null
+        } catch (failure: LinkageError) {
+            warnings += "Silero voice gatekeeper unavailable: offline runtime could not be loaded"
+            Log.e(TAG, "Silero voice gatekeeper native runtime could not be loaded.", failure)
+            null
+        }
+
+    private fun createNeuralWakeWordEngine(sensitivity: WakeWordSettings.Sensitivity): NeuralWakeWordEngine? {
+        val gatekeeper = voiceGatekeeper ?: return null
+        val spotter = keywordSpotter ?: return null
+        val stream = keywordStream ?: return null
+        return NeuralWakeWordEngine(gatekeeper, spotter, stream, sensitivity)
+    }
+
     private fun releaseModels() {
+        neuralWakeWordEngine?.close()
+        neuralWakeWordEngine = null
+        voiceGatekeeper?.close()
+        voiceGatekeeper = null
         keywordStream?.release()
         keywordStream = null
         keywordSpotter?.release()
@@ -278,33 +303,38 @@ internal class WakeVoiceAudioCapture(
         const val KWS_KEYWORDS_ASSET = "voice-models/sherpa-kws/keywords.txt"
 
         fun verifyBundledModel(context: Context) {
-            val spotter = KeywordSpotter(
-                context.applicationContext.assets,
-                KeywordSpotterConfig(
-                    featConfig = FeatureConfig(sampleRate = SAMPLE_RATE_HZ, featureDim = KWS_FEATURE_DIM),
-                    modelConfig = OnlineModelConfig(
-                        transducer = OnlineTransducerModelConfig(
-                            encoder = KWS_ENCODER_ASSET,
-                            decoder = KWS_DECODER_ASSET,
-                            joiner = KWS_JOINER_ASSET,
-                        ),
-                        tokens = KWS_TOKENS_ASSET,
-                        numThreads = 1,
-                        provider = CPU_PROVIDER,
-                        modelingUnit = BPE_MODELING_UNIT,
-                        bpeVocab = KWS_BPE_ASSET,
-                    ),
-                    maxActivePaths = KWS_MAX_ACTIVE_PATHS,
-                    keywordsFile = KWS_KEYWORDS_ASSET,
-                    keywordsScore = WakeWordSettings.Sensitivity.Normal.keywordBoost,
-                    keywordsThreshold = WakeWordSettings.Sensitivity.Normal.keywordThreshold,
-                    numTrailingBlanks = KWS_TRAILING_BLANKS,
-                ),
-            )
+            val gatekeeper = NeuralVoiceGatekeeper.create(context)
             try {
-                spotter.createStream().release()
+                val spotter = KeywordSpotter(
+                    context.applicationContext.assets,
+                    KeywordSpotterConfig(
+                        featConfig = FeatureConfig(sampleRate = SAMPLE_RATE_HZ, featureDim = KWS_FEATURE_DIM),
+                        modelConfig = OnlineModelConfig(
+                            transducer = OnlineTransducerModelConfig(
+                                encoder = KWS_ENCODER_ASSET,
+                                decoder = KWS_DECODER_ASSET,
+                                joiner = KWS_JOINER_ASSET,
+                            ),
+                            tokens = KWS_TOKENS_ASSET,
+                            numThreads = 1,
+                            provider = CPU_PROVIDER,
+                            modelingUnit = BPE_MODELING_UNIT,
+                            bpeVocab = KWS_BPE_ASSET,
+                        ),
+                        maxActivePaths = KWS_MAX_ACTIVE_PATHS,
+                        keywordsFile = KWS_KEYWORDS_ASSET,
+                        keywordsScore = WakeWordSettings.Sensitivity.Normal.keywordBoost,
+                        keywordsThreshold = WakeWordSettings.Sensitivity.Normal.keywordThreshold,
+                        numTrailingBlanks = KWS_TRAILING_BLANKS,
+                    ),
+                )
+                try {
+                    spotter.createStream().release()
+                } finally {
+                    spotter.release()
+                }
             } finally {
-                spotter.release()
+                gatekeeper.close()
             }
         }
     }

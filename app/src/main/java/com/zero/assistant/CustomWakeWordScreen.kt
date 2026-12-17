@@ -224,10 +224,14 @@ internal fun CustomWakeWordScreen(
                     onValueChangeFinished = {
                         WakeWordSettings.setSensitivity(
                             context,
-                            if (sensitivity < 0.275f) WakeWordSettings.Sensitivity.LowVoice else WakeWordSettings.Sensitivity.Normal,
+                            when {
+                                sensitivity < 0.275f -> WakeWordSettings.Sensitivity.High
+                                sensitivity < 0.40f -> WakeWordSettings.Sensitivity.Normal
+                                else -> WakeWordSettings.Sensitivity.Low
+                            },
                         )
                     },
-                    valueRange = 0.20f..0.35f,
+                    valueRange = 0.20f..0.45f,
                 )
                 Button(onClick = {
                     testMessage = "Listening…"

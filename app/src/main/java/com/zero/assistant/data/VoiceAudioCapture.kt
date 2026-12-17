@@ -145,7 +145,10 @@ internal class VoiceAudioCapture(
         val samples = ShortArray(FRAME_SAMPLES)
         val boostedSamples = FloatArray(FRAME_SAMPLES)
         val pcm = ByteArray(FRAME_SAMPLES * BYTES_PER_SAMPLE)
-        val preRoll = PcmFrameRingBuffer(PRE_ROLL_FRAMES)
+        val normalizedPcmSamples = ShortArray(FRAME_SAMPLES)
+        val preRoll = ZeroAllocAudioBuffer(FRAME_SAMPLES, PRE_ROLL_FRAMES)
+        val preRollSamples = ShortArray(FRAME_SAMPLES)
+        val preRollPcm = ByteArray(FRAME_SAMPLES * BYTES_PER_SAMPLE)
         val silenceDetector = VadSilenceDetector(sensitivity.vadThreshold)
         var speechGateOpen = false
         var bargeInFrames = 0
@@ -173,6 +176,7 @@ internal class VoiceAudioCapture(
                 for (index in samples.indices) {
                     val pcmSample = (boostedSamples[index] * PCM_SCALE).toInt()
                         .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    normalizedPcmSamples[index] = pcmSample.toShort()
                     pcm[index * BYTES_PER_SAMPLE] = pcmSample.toByte()
                     pcm[index * BYTES_PER_SAMPLE + 1] = (pcmSample shr 8).toByte()
                 }
@@ -219,11 +223,14 @@ internal class VoiceAudioCapture(
                 }
                 if (speechDetected) {
                     if (!speechGateOpen) {
-                        preRoll.add(pcm)
-                        preRoll.drain().forEach(::acceptSpeech)
+                        cachePreRollFrame(preRoll, normalizedPcmSamples)
+                        while (preRoll.readShortFrameInto(preRollSamples)) {
+                            samplesToPcm16(preRollSamples, preRollPcm)
+                            acceptSpeech(preRollPcm)
+                        }
                     } else {
                         acceptSpeech(pcm)
-                        preRoll.add(pcm)
+                        cachePreRollFrame(preRoll, normalizedPcmSamples)
                     }
                     speechGateOpen = true
                 } else {
@@ -232,7 +239,7 @@ internal class VoiceAudioCapture(
                         preRoll.clear()
                     }
                     speechGateOpen = false
-                    preRoll.add(pcm)
+                    cachePreRollFrame(preRoll, normalizedPcmSamples)
                 }
             }
         } catch (failure: Exception) {
@@ -260,6 +267,20 @@ internal class VoiceAudioCapture(
                 lastPartialAt = now
                 onPartialRecognition(partialResult)
             }
+        }
+    }
+
+    private fun cachePreRollFrame(buffer: ZeroAllocAudioBuffer, samples: ShortArray) {
+        if (buffer.writeShortFrame(samples)) return
+        buffer.discardOldestFrame()
+        buffer.writeShortFrame(samples)
+    }
+
+    private fun samplesToPcm16(samples: ShortArray, output: ByteArray) {
+        for (index in samples.indices) {
+            val sample = samples[index].toInt()
+            output[index * BYTES_PER_SAMPLE] = sample.toByte()
+            output[index * BYTES_PER_SAMPLE + 1] = (sample shr 8).toByte()
         }
     }
 

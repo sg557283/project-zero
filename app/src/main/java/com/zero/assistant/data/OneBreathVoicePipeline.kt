@@ -11,29 +11,34 @@ internal class OneBreathVoicePipeline(
     private val onCommand: (String) -> Unit,
     private val isWakeOnly: (String) -> Boolean,
 ) : AutoCloseable {
-    private val preRoll = PcmFrameRingBuffer(PRE_ROLL_FRAME_COUNT)
+    private val preRoll = ZeroAllocAudioBuffer(WakeVoiceAudioCapture.FRAME_SAMPLES, PRE_ROLL_FRAME_COUNT)
+    private val preRollSamples = ShortArray(WakeVoiceAudioCapture.FRAME_SAMPLES)
+    private val pcmFrame = ByteArray(WakeVoiceAudioCapture.FRAME_SAMPLES * WakeVoiceAudioCapture.BYTES_PER_SAMPLE)
     private val commandMode = AtomicBoolean(false)
     private val completed = AtomicBoolean(false)
     private var postWakeFrameCount = 0
 
-    fun acceptFrame(pcm: ByteArray) {
+    fun acceptFrame(samples: ShortArray) {
         if (!commandMode.get()) {
-            preRoll.add(pcm)
+            cachePreRollFrame(samples)
             return
         }
         postWakeFrameCount += 1
-        acceptCommandFrame(pcm, isPostWakeFrame = true)
+        acceptCommandFrame(samples, isPostWakeFrame = true)
     }
 
     fun beginCommand() {
         if (!commandMode.compareAndSet(false, true)) return
-        preRoll.drain().forEach { acceptCommandFrame(it, isPostWakeFrame = false) }
+        while (preRoll.readShortFrameInto(preRollSamples)) {
+            acceptCommandFrame(preRollSamples, isPostWakeFrame = false)
+        }
     }
 
-    private fun acceptCommandFrame(pcm: ByteArray, isPostWakeFrame: Boolean) {
+    private fun acceptCommandFrame(samples: ShortArray, isPostWakeFrame: Boolean) {
         if (completed.get()) return
         try {
-            if (recognizer.acceptWaveForm(pcm, pcm.size)) {
+            samplesToPcm16(samples)
+            if (recognizer.acceptWaveForm(pcmFrame, pcmFrame.size)) {
                 if (isPostWakeFrame && postWakeFrameCount >= MIN_POST_WAKE_FRAMES) {
                     if (completed.compareAndSet(false, true)) {
                         val transcript = JSONObject(recognizer.result).optString("text").trim()
@@ -51,6 +56,20 @@ internal class OneBreathVoicePipeline(
             if (completed.compareAndSet(false, true)) {
                 Log.w(TAG, "Continuous command transcription stopped.", failure)
             }
+        }
+    }
+
+    private fun cachePreRollFrame(samples: ShortArray) {
+        if (preRoll.writeShortFrame(samples)) return
+        preRoll.discardOldestFrame()
+        preRoll.writeShortFrame(samples)
+    }
+
+    private fun samplesToPcm16(samples: ShortArray) {
+        for (index in samples.indices) {
+            val sample = samples[index].toInt()
+            pcmFrame[index * 2] = sample.toByte()
+            pcmFrame[index * 2 + 1] = (sample shr 8).toByte()
         }
     }
 
