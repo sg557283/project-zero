@@ -143,6 +143,7 @@ import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.core.AssistantIdentity
 import com.zero.assistant.core.HistoryEntry
 import com.zero.assistant.core.HomeSuggestion
+import com.zero.assistant.core.HomeSuggestionCatalog
 import com.zero.assistant.core.OfflineRecognitionState
 import com.zero.assistant.core.OfflineRecognitionStateMachine
 import com.zero.assistant.core.SpeechLanguage
@@ -2461,13 +2462,13 @@ private fun HomeScreen(
             (text.contains("missed call") || text.contains("voicemail"))
     }
     val suggestions = remember {
-        listOf(
+        HomeSuggestionCatalog.primary + listOf(
             HomeSuggestion("UPI Scanner", "open scanner"),
             HomeSuggestion("Torch", "toggle torch"),
             HomeSuggestion("Screen Summary", "summarize screen"),
             HomeSuggestion("Driving Mode", "driving mode"),
             HomeSuggestion("Memory Vault", "open vault"),
-        )
+        ) + HomeSuggestionCatalog.more
     }
     Box(modifier.fillMaxSize()) {
         Column(
@@ -3082,275 +3083,6 @@ private fun HistoryScreen(modifier: Modifier, entries: List<HistoryEntry>, onCle
     }
 }
 
-@Composable
-private fun SettingsScreen(
-    modifier: Modifier,
-    speechOutput: Boolean,
-    onSpeechOutput: (Boolean) -> Unit,
-    speechLanguageTag: String,
-    onSpeechLanguage: (String) -> Unit,
-    speechOutputStatus: SpeechOutputStatus,
-    onTestSpeech: (SpeechLanguage) -> Unit,
-    onStopSpeech: () -> Unit,
-    wakeWordEnabled: Boolean,
-    wakeWordActive: Boolean,
-    wakeWordError: String?,
-    wakeWordPhrases: List<WakePhrase>,
-    wakeWordLastDetection: Long,
-    microphonePermissionGranted: Boolean,
-    onWakeWordPhrasesChanged: (List<WakePhrase>) -> Unit,
-    onWakeWordEnabled: (Boolean) -> Unit,
-    reducedMotion: Boolean,
-    onReducedMotion: (Boolean) -> Unit,
-    themeMode: ZeroThemeMode,
-    onThemeMode: (ZeroThemeMode) -> Unit,
-    aiProviderSettings: AiProviderSettings,
-    onNavigate: (Page) -> Unit,
-    onRequestShakeCameraPermission: () -> Unit,
-    vaultVisible: Boolean,
-    onVaultVisible: (Boolean) -> Unit,
-) {
-    val context = LocalContext.current
-    var volumeShortcut by remember { mutableStateOf(HardwareActivationSettings.volumePairEnabled(context)) }
-    var doubleShake by remember { mutableStateOf(HardwareActivationSettings.doubleShakeEnabled(context)) }
-    var systemActionError by remember { mutableStateOf<String?>(null) }
-    val accessibilityPreferences = remember {
-        context.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
-    }
-    var assistantEdgePanelEnabled by remember {
-        mutableStateOf(accessibilityPreferences.getBoolean("assistant_edge_panel", false))
-    }
-    var shakeSensitivity by remember { mutableStateOf(HardwareActivationSettings.shakeSensitivity(context)) }
-    var editingPhraseId by remember { mutableStateOf<String?>(null) }
-    var phraseDraft by remember { mutableStateOf("") }
-    var phraseEditorVisible by remember { mutableStateOf(false) }
-    var phraseEditorError by remember { mutableStateOf<String?>(null) }
-    var vaultMenuExpanded by remember { mutableStateOf(false) }
-    var aiConfiguration by remember { mutableStateOf(aiProviderSettings.configuration()) }
-    Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AssistantOrb(OrbActivity.Idle, reducedMotion = true, Modifier.size(58.dp))
-            Column {
-                Text("ZERO SYSTEM SETTINGS", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("Local controls · version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        GlassCard {
-            Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-            ThemeModeSelector(themeMode, onThemeMode)
-            Text(if (themeMode == ZeroThemeMode.System) "Selected: System / Default" else "Selected: ${themeMode.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        SettingSwitch("Reduce motion", "Keep the orb and suggestion rail static.", reducedMotion, onReducedMotion)
-        val speechOutputReady = speechOutputStatus is SpeechOutputStatus.Ready || speechOutputStatus is SpeechOutputStatus.ReadyWithVoice
-        val speechEngineReady = speechOutputReady || speechOutputStatus is SpeechOutputStatus.LanguageUnavailable
-        SettingSwitch("Speak responses", speechOutputStatusMessage(speechOutputStatus), speechOutput, onSpeechOutput, enabled = speechOutputReady)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { onTestSpeech(SpeechLanguage.English) },
-                enabled = speechEngineReady,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
-            ) { Text("Test English") }
-            Button(
-                onClick = { onTestSpeech(SpeechLanguage.Hindi) },
-                enabled = speechEngineReady,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
-            ) { Text("Test Hindi") }
-            TextButton(onClick = onStopSpeech, enabled = speechEngineReady) { Text("Stop") }
-        }
-        Text("Speech recognition", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        Text("Push-to-talk uses Android's on-device speech recognizer when available (Android 12+); typed commands always remain available.", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-        TextButton(onClick = { onNavigate(Page.SpeechModels) }) { Text("Voice Library") }
-        TextButton(onClick = { onNavigate(Page.VoiceStudio) }) { Text("Offline Voice Studio") }
-        TextButton(onClick = { onNavigate(Page.Scanner) }) { Text("Knowledge Scanner") }
-        TextButton(onClick = { onNavigate(Page.Planner) }) { Text("Daily Planner") }
-        TextButton(onClick = { onNavigate(Page.BatteryAlerts) }) { Text("Battery Alerts") }
-        TextButton(onClick = { onNavigate(Page.Notes) }) { Text("Notes") }
-        TextButton(onClick = { onNavigate(Page.MyShortcuts) }) { Text("My Shortcuts") }
-        TextButton(onClick = { onNavigate(Page.LocalUtilities) }) { Text("Local utilities & search") }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (vaultVisible) {
-                TextButton(onClick = { onNavigate(Page.Vault) }) { Text("ZERO Vault") }
-            } else {
-                Text("ZERO Vault hidden", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Box {
-                IconButton(onClick = { vaultMenuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Vault visibility menu")
-                }
-                DropdownMenu(expanded = vaultMenuExpanded, onDismissRequest = { vaultMenuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text(if (vaultVisible) "Hide Vault" else "Show Vault") },
-                        onClick = {
-                            vaultMenuExpanded = false
-                            onVaultVisible(!vaultVisible)
-                        },
-                    )
-                }
-            }
-        }
-        TextButton(onClick = { onNavigate(Page.Emergency) }) { Text("Emergency Quick Mode") }
-        TextButton(onClick = { onNavigate(Page.Diagnostics) }) { Text("Self-diagnostics") }
-        TextButton(onClick = { onNavigate(Page.Dashboard) }) { Text("Privacy & system dashboard") }
-        Text("Text-to-speech language", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = speechLanguageTag == "en-US", onClick = { onSpeechLanguage("en-US") }, label = { Text("English") })
-            FilterChip(selected = speechLanguageTag == "hi-IN", onClick = { onSpeechLanguage("hi-IN") }, label = { Text("Hindi") })
-        }
-        Text("Offline voice output", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        Text("Voice Library lists model downloads only; it does not expose Android system TTS voices.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-        Text("Wake word", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        SettingSwitch(
-            "Background wake listening",
-            when {
-                wakeWordActive -> "Service is running with microphone access. Use its persistent notification to stop."
-                wakeWordError != null -> wakeWordError
-                wakeWordEnabled -> "Enabled; waiting for microphone access or a visible app launch to resume."
-                else -> "Off by default. A persistent notification stays visible while listening."
-            },
-            wakeWordEnabled,
-            onWakeWordEnabled,
-        )
-        Text("Built-in wake phrases: Hey ZERO, OK ZERO, and Hey Shree. You can add up to three custom phrases.", style = MaterialTheme.typography.bodySmall)
-        Text("Wake-word diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        Text("Wake engine: ${if (wakeWordActive) "Sherpa offline English KWS is running" else "Sherpa offline English KWS is stopped"}")
-        Text("Microphone permission: ${if (microphonePermissionGranted) "granted" else "not granted"}")
-        Text("Listening service: ${if (wakeWordActive) "running" else if (wakeWordEnabled) "enabled but not running" else "stopped"}")
-        Text("Sherpa KWS detects the included English phrases only. Custom or Hindi wake phrases are not supported by this bundled KWS model.", style = MaterialTheme.typography.bodySmall)
-        Text("Last detection: ${if (wakeWordLastDetection > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(wakeWordLastDetection)) else "Never"}", style = MaterialTheme.typography.bodySmall)
-        wakeWordError?.let { Text("Last service error: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        wakeWordPhrases.forEach { phrase ->
-            SettingSwitch(
-                phrase.phrase,
-                when {
-                    !phrase.enabled -> "Disabled"
-                    phrase.isDefault -> "Built-in English keyword; it remains configured unless you disable it."
-                    phrase.isDefault -> "Built-in English wake phrase"
-                    else -> "Saved phrase; not recognized by the bundled Sherpa model"
-                },
-                phrase.enabled,
-                { enabled -> onWakeWordPhrasesChanged(WakePhraseConfiguration.setEnabled(wakeWordPhrases, phrase.id, enabled)) },
-            )
-            if (!phrase.isDefault) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton(onClick = {
-                        editingPhraseId = phrase.id
-                        phraseDraft = phrase.phrase
-                        phraseEditorError = null
-                        phraseEditorVisible = true
-                    }) { Text("Edit") }
-                    TextButton(onClick = { onWakeWordPhrasesChanged(WakePhraseConfiguration.remove(wakeWordPhrases, phrase.id)) }) { Text("Remove") }
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(
-                onClick = {
-                    editingPhraseId = null
-                    phraseDraft = ""
-                    phraseEditorError = null
-                    phraseEditorVisible = true
-                },
-                enabled = wakeWordPhrases.count { !it.isDefault } < WakePhraseConfiguration.MAX_CUSTOM_PHRASES,
-            ) { Text("Add custom phrase") }
-            TextButton(onClick = {
-                onWakeWordPhrasesChanged(WakePhraseConfiguration.enableBuiltInPhrases(wakeWordPhrases))
-            }) { Text("Enable built-in phrases") }
-        }
-        Text("Say an enabled built-in English phrase, pause for the offline acknowledgement, then speak a command. On-device command recognition depends on an installed Android recognizer. Android may stop microphone access because of force-stop, battery controls, reboot policy, or device restrictions.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-        TextButton(onClick = {
-            runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-        }) { Text("Battery optimization guidance") }
-        MultiApiProviderSettings(
-            settings = aiProviderSettings,
-            initialConfiguration = aiConfiguration,
-            onConfigurationChanged = { aiConfiguration = it },
-        )
-        Text("Hardware activation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        SettingSwitch("Volume Up + Volume Down shortcut", "Optional accessibility key-event shortcut. Turn it on here, then enable ZERO in Android Accessibility settings. Ordinary volume presses are not consumed; the Volume Up + Volume Down accessibility shortcut remains system-controlled.", volumeShortcut, { enabled ->
-            volumeShortcut = enabled
-            HardwareActivationSettings.setVolumePairEnabled(context, enabled)
-            if (enabled) context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        })
-        SettingSwitch(
-            "Assistant edge panel",
-            "Show a small status panel after a wake phrase over other apps. Enable ZERO in Android Accessibility settings. The lock screen only shows basic status; calls and sensitive actions need unlock and review.",
-            assistantEdgePanelEnabled,
-            { enabled ->
-                assistantEdgePanelEnabled = enabled
-                accessibilityPreferences.edit().putBoolean("assistant_edge_panel", enabled).apply()
-                if (enabled) {
-                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } else {
-                    WakeWordSettings.dismissAssistantPanel(context)
-                }
-            },
-        )
-        SettingSwitch("Double-shake flashlight", "Requires an accelerometer and torch. Uses a visible foreground notification while running.", doubleShake, { enabled ->
-            HardwareActivationSettings.setDoubleShakeEnabled(context, enabled)
-            doubleShake = enabled
-            if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                onRequestShakeCameraPermission()
-                return@SettingSwitch
-            }
-            AssistantActionSettings.syncGestureService(context)
-                .onFailure { systemActionError = it.message ?: "The gesture service could not be updated." }
-        })
-        systemActionError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ShakeSensitivity.values().forEach { sensitivity ->
-                FilterChip(selected = shakeSensitivity == sensitivity, onClick = {
-                    shakeSensitivity = sensitivity
-                    HardwareActivationSettings.setShakeSensitivity(context, sensitivity)
-                }, label = { Text(sensitivity.name.lowercase().replaceFirstChar { it.titlecase(Locale.ROOT) }) })
-            }
-        }
-        Text("Settings shortcuts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        TextButton(onClick = { onNavigate(Page.Help) }) { Text("Help and Troubleshooting") }
-        TextButton(onClick = { onNavigate(Page.Privacy) }) { Text("Privacy and Permissions") }
-        TextButton(onClick = { onNavigate(Page.Terms) }) { Text("Terms of Use") }
-        TextButton(onClick = { onNavigate(Page.SpeechModels) }) { Text("Voice Library and storage") }
-        Text("About ZERO-Assist · version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium)
-    }
-    if (phraseEditorVisible) {
-        AlertDialog(
-            onDismissRequest = { phraseEditorVisible = false },
-            title = { Text(if (editingPhraseId == null) "Add custom wake phrase" else "Edit wake phrase") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(phraseDraft, { phraseDraft = it }, label = { Text("Phrase") }, singleLine = true)
-                    phraseEditorError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    Text("The bundled Sherpa model recognizes only the built-in English phrases. Saved custom phrases are not active until a compatible wake model is added.", style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    runCatching {
-                        val updated = editingPhraseId?.let { WakePhraseConfiguration.update(wakeWordPhrases, it, phraseDraft) }
-                            ?: WakePhraseConfiguration.add(wakeWordPhrases, phraseDraft)
-                        onWakeWordPhrasesChanged(updated)
-                        phraseEditorVisible = false
-                    }.onFailure { phraseEditorError = it.message ?: "Wake phrase could not be saved." }
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { phraseEditorVisible = false }) { Text("Cancel") } },
-        )
-    }
-}
-
 internal fun speechOutputStatusMessage(status: SpeechOutputStatus): String = when (status) {
     SpeechOutputStatus.Initializing -> "Initializing the Android speech engine…"
     is SpeechOutputStatus.Ready -> "Using an installed offline ${status.language.label} voice."
@@ -3361,17 +3093,6 @@ internal fun speechOutputStatusMessage(status: SpeechOutputStatus): String = whe
     SpeechOutputStatus.SpeakFailed -> "The local TTS engine could not speak. Check its installed voice data in Android Settings."
     SpeechOutputStatus.Speaking -> "ZERO is speaking with the installed local voice."
     SpeechOutputStatus.Closed -> "Speech output is stopped."
-}
-
-@Composable
-private fun SettingSwitch(label: String, supporting: String, checked: Boolean, onChecked: (Boolean) -> Unit, enabled: Boolean = true) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, fontWeight = FontWeight.Medium)
-            Text(supporting, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
-        }
-        Switch(checked, onCheckedChange = onChecked, enabled = enabled)
-    }
 }
 
 @Composable
