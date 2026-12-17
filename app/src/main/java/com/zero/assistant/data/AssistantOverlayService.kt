@@ -67,6 +67,7 @@ import androidx.core.content.ContextCompat
 import com.zero.assistant.BotFaceMode
 import com.zero.assistant.ui.OverlayBridgeShape
 import com.zero.assistant.BotBubbleOverlay
+import com.zero.assistant.BotBubbleMenuMetrics
 import com.zero.assistant.data.BotBubblePositionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,11 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     private var bubbleY = dp(180)
     private var dragging = false
     private var dragNearDismiss = false
+    private var menuExpanded = false
+    private var menuAbove by mutableStateOf(false)
+    private var menuOffsetXPx by mutableStateOf(0)
+    private var coinOffsetXPx by mutableStateOf(0)
+    private var expandedWindowWidthPx by mutableStateOf(dp(60))
     private var dismissTargetVisible by mutableStateOf(false)
     private var imeInsetPx by mutableStateOf(0)
     private var lastBubbleYBeforeIme = bubbleY
@@ -190,7 +196,10 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             attached = true
             overlayAttachedCount.incrementAndGet()
         } else {
-            val updatedParams = layoutParams(attachedWindowType).also { bubbleParams = it }
+            val updatedParams = layoutParams(attachedWindowType).also {
+                if (menuExpanded) updateExpandedMenuPosition(it)
+                bubbleParams = it
+            }
             val updateFailure = runCatching { windowManager.updateViewLayout(composeView, updatedParams) }.exceptionOrNull()
             if (updateFailure != null) {
                 Log.e(TAG, "Could not update the assistant overlay window.", updateFailure)
@@ -239,6 +248,11 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         owner = null
         view = null
         bubbleParams = null
+        menuExpanded = false
+        menuAbove = false
+        menuOffsetXPx = 0
+        coinOffsetXPx = 0
+        expandedWindowWidthPx = dp(60)
     }
 
     fun destroy() {
@@ -275,7 +289,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                         lastBubbleYBeforeIme = bubbleY
                     }
                     bubbleParams?.let { params ->
-                        params.y = bubbleY
+                        if (menuExpanded) updateExpandedMenuPosition(params) else params.y = bubbleY
                         runCatching { windowManager.updateViewLayout(this@apply, params) }
                     }
                 }
@@ -308,8 +322,12 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                     val screenHeight = service.resources.displayMetrics.heightPixels
                                     bubbleX = (bubbleX + dragAmount.x).toInt().coerceIn(-bubbleSize, screenWidth)
                                     bubbleY = (bubbleY + dragAmount.y).toInt().coerceIn(-bubbleSize, screenHeight)
-                                    params.x = bubbleX
-                                    params.y = bubbleY
+                                    if (menuExpanded) {
+                                        updateExpandedMenuPosition(params)
+                                    } else {
+                                        params.x = bubbleX
+                                        params.y = bubbleY
+                                    }
                                     val targetY = screenHeight - dp(80)
                                     val targetX = screenWidth / 2f
                                     val nearDismiss = BotBubbleDragPolicy.isInDismissZone(
@@ -363,18 +381,6 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                         caption = caption,
                         reduceMotion = service.getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
                             .getBoolean("reduced_motion", false),
-                        onSingleTap = {
-                            if (bubbleState == com.zero.assistant.BotOverlayState.SPEAKING) {
-                                onFaceTap()
-                            } else {
-                                WakeWordSettings.setEnabled(service, true)
-                                ContextCompat.startForegroundService(
-                                    service,
-                                    android.content.Intent(service, com.zero.assistant.data.WakeWordService::class.java)
-                                        .setAction(WakeWordSettings.ACTION_ACTIVATE),
-                                )
-                            }
-                        },
                         onDoubleTap = {},
                         onLongPressAction = { action ->
                             when (action) {
@@ -411,6 +417,11 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                 com.zero.assistant.RadialBubbleAction.CLOSE -> dismiss()
                             }
                         },
+                        menuAbove = menuAbove,
+                        menuOffsetXPx = menuOffsetXPx,
+                        coinOffsetXPx = coinOffsetXPx,
+                        expandedWindowWidthPx = expandedWindowWidthPx,
+                        onMenuExpandedChange = ::setMenuExpanded,
                         sensitiveAppForeground = sensitiveAppActive,
                     )
                 }
@@ -456,8 +467,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or lockscreenFlags,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or lockscreenFlags,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -477,10 +487,6 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             "confirm-type", "cancel-type" -> WakeWordSettings.requestOnScreenAction(service, action)
             "barge-in" -> WakeWordSettings.requestBargeIn(service)
         }
-    }
-
-    private fun onFaceTap() {
-        WakeWordSettings.requestBargeIn(service)
     }
 
     private fun saveBubblePosition() {
@@ -504,6 +510,50 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             params
         }
         return bubbleParams
+    }
+
+    private fun setMenuExpanded(expanded: Boolean) {
+        if (menuExpanded == expanded) return
+        menuExpanded = expanded
+        val composeView = view ?: return
+        val params = bubbleParamsForCurrentView() ?: return
+        if (expanded) {
+            updateExpandedMenuPosition(params)
+        } else {
+            menuAbove = false
+            menuOffsetXPx = 0
+            coinOffsetXPx = 0
+            expandedWindowWidthPx = dp(60)
+            params.x = bubbleX
+            params.y = bubbleY
+        }
+        runCatching { windowManager.updateViewLayout(composeView, params) }
+            .onFailure {
+                Log.e(TAG, "Could not reposition the assistant overlay menu.", it)
+                dismiss()
+            }
+    }
+
+    private fun updateExpandedMenuPosition(params: WindowManager.LayoutParams) {
+        val metrics = service.resources.displayMetrics
+        val position = BotBubbleMenuPositioning.calculate(
+            bubbleX = bubbleX,
+            bubbleY = bubbleY,
+            bubbleSize = dp(60),
+            menuWidth = dp(BotBubbleMenuMetrics.WIDTH_DP),
+            menuHeight = dp(BotBubbleMenuMetrics.HEIGHT_DP),
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            padding = dp(12),
+        )
+        bubbleX = position.coinX
+        bubbleY = position.coinY
+        params.x = position.windowX
+        params.y = position.windowY
+        expandedWindowWidthPx = position.windowWidth
+        menuOffsetXPx = position.menuOffsetX
+        coinOffsetXPx = position.coinOffsetX
+        menuAbove = position.menuAbove
     }
 
     private fun dp(value: Int): Int = (value * service.resources.displayMetrics.density).toInt()

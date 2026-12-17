@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.widget.Toast
 import android.content.IntentFilter
 import android.provider.MediaStore
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
@@ -117,6 +119,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -682,7 +685,6 @@ private fun StartupHomeScreen(
                 onStopListening = onUnavailableAction,
                 onSuggestion = onSuggestion,
                 onNotificationReply = { _, _ -> },
-                onOpenTools = { onNavigate(Page.Settings) },
                 onNavigate = onNavigate,
                 onAvatarSettings = { onNavigate(Page.Settings) },
                 onAvatarStyleSelected = { style ->
@@ -778,7 +780,8 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputEngine 
 }
 
 private data class ChatLine(val fromZero: Boolean, val text: String)
-internal enum class Page { Home, History, Settings, SpeechModels, VoiceStudio, CustomWakeWords, Scanner, Planner, BatteryAlerts, Notes, MyShortcuts, LocalUtilities, Dashboard, Help, Privacy, Terms, About, Vault, Emergency, Diagnostics, TriggerTest }
+internal enum class Page { Home, Phone, History, Settings, SpeechModels, VoiceStudio, CustomWakeWords, Scanner, Planner, BatteryAlerts, Notes, MyShortcuts, LocalUtilities, Dashboard, Help, Privacy, Terms, About, Vault, Emergency, Diagnostics, TriggerTest }
+private enum class PhoneHubTab(val label: String) { Keypad("Keypad"), Recents("Recents"), Voicemails("Live Voicemails"), Contacts("Contacts"), Blocked("Blocked") }
 
 
 private fun isSpeechError(message: String): Boolean =
@@ -1717,6 +1720,7 @@ private fun ZeroApp(
                         Text(
                             when (page) {
                                 Page.Home -> "ZERO-Assist"
+                                Page.Phone -> "ZERO Call"
                                 Page.Settings -> "System Settings"
                                 Page.SpeechModels -> "Voice Library"
                                 Page.VoiceStudio -> "Offline Voice Studio"
@@ -1822,10 +1826,6 @@ private fun ZeroApp(
                     },
                     onSuggestion = { suggestion -> runCommand(suggestion.command) },
                     onNotificationReply = ::onNotificationReply,
-                    onOpenTools = {
-                        navigateTo(Page.Settings)
-                        settingsSection = SettingsSection.ToolsVault
-                    },
                     onNavigate = { navigateTo(it) },
                     onAvatarSettings = {
                         navigateTo(Page.Settings)
@@ -1836,6 +1836,7 @@ private fun ZeroApp(
                         homeAvatarStyle = style
                     },
                 )
+                Page.Phone -> PhoneHubScreen(Modifier.padding(padding))
                 Page.History -> HistoryScreen(Modifier.padding(padding), history.recent(), onClear = { history.clear(); notice = "History cleared from this device." }, notice = notice)
                 Page.Settings -> CapsuleSettingsScreen(
                         modifier = Modifier.padding(padding),
@@ -2270,18 +2271,22 @@ private fun HomeScreen(
     onStopListening: () -> Unit,
     onSuggestion: (HomeSuggestion) -> Unit,
     onNotificationReply: (ImportantNotificationItem, Boolean) -> Unit,
-    onOpenTools: () -> Unit,
     onNavigate: (Page) -> Unit,
     onAvatarSettings: () -> Unit,
     onAvatarStyleSelected: (BotAvatarStyle) -> Unit,
 ) {
-    val context = LocalContext.current
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
     var importantExpanded by rememberSaveable { mutableStateOf(true) }
     var showOrbStyleSwitcher by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val latestAssistantResponse = lines.lastOrNull { it.fromZero }?.text
     val emotionCue = remember(latestAssistantResponse) { inferOrbEmotionCue(latestAssistantResponse) }
+    val hasUnreadCallAlert = importantNotifications.any { item ->
+        val source = "${item.appName} ${item.packageName}".lowercase()
+        val text = item.messageText.lowercase()
+        (source.contains("phone") || source.contains("dialer") || source.contains("telecom")) &&
+            (text.contains("missed call") || text.contains("voicemail"))
+    }
     val suggestions = remember {
         listOf(
             HomeSuggestion("UPI Scanner", "open scanner"),
@@ -2420,13 +2425,6 @@ private fun HomeScreen(
                 maxLines = 1,
                 softWrap = false,
             )
-            HomeCallingBlockCard(
-                modifier = Modifier.fillMaxWidth(),
-                onOpenDialer = {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_DIAL)) }
-                        .onFailure { Toast.makeText(context, "The dialer could not be opened.", Toast.LENGTH_SHORT).show() }
-                },
-            )
             if (wakeWordEnabled && !wakeWordServiceActive && wakeWordError != null) {
                 Text(wakeWordError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
             }
@@ -2541,53 +2539,13 @@ private fun HomeScreen(
         HomeCapsuleDock(
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
             isListening = isListening,
-            onTools = onOpenTools,
+            hasCallAlert = hasUnreadCallAlert,
+            onCallHub = { onNavigate(Page.Phone) },
             onKeyboard = { showKeyboard = !showKeyboard },
             onPlanner = { onNavigate(Page.Planner) },
             onVault = { onNavigate(Page.Vault) },
             onMic = if (isListening) onStopListening else onMic,
         )
-    }
-}
-
-@Composable
-private fun HomeCallingBlockCard(
-    modifier: Modifier = Modifier,
-    onOpenDialer: () -> Unit,
-) {
-    ZeroGlassCard(modifier = modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Calling Hub", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = onOpenDialer) { Text("Open Dialer") }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Missed", "Live Voicemails", "Blocked").forEach { label ->
-                    Surface(
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp, maxLines = 1, softWrap = false)
-                            Text("N/A", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 8.sp, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-            Text(
-                "Call-log, voicemail, and blocked-call data are not available without additional device permissions.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 
@@ -2644,7 +2602,8 @@ private fun HomeSuggestionRail(
 private fun HomeCapsuleDock(
     modifier: Modifier = Modifier,
     isListening: Boolean,
-    onTools: () -> Unit,
+    hasCallAlert: Boolean,
+    onCallHub: () -> Unit,
     onKeyboard: () -> Unit,
     onPlanner: () -> Unit,
     onVault: () -> Unit,
@@ -2665,7 +2624,29 @@ private fun HomeCapsuleDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            DockIconButton("⊞", "Tools Grid", onTools)
+            Box(Modifier.size(48.dp)) {
+                IconButton(
+                    onClick = onCallHub,
+                    modifier = Modifier.semantics {
+                        contentDescription = "ZERO Call"
+                        role = Role.Button
+                    },
+                ) {
+                    Icon(Icons.Rounded.Call, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                }
+                if (hasCallAlert) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(top = 5.dp, end = 5.dp)
+                            .size(8.dp)
+                            .background(
+                                Brush.linearGradient(listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))),
+                                CircleShape,
+                            )
+                            .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                    )
+                }
+            }
             DockIconButton("⌨", "Keyboard or text input", onKeyboard)
             Spacer(Modifier.width(58.dp))
             DockIconButton("◷", "Daily Planner", onPlanner, fontSize = 30.sp)
@@ -2718,6 +2699,190 @@ private fun DockIconButton(symbol: String, description: String, onClick: () -> U
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+@Composable
+private fun PhoneHubScreen(modifier: Modifier) {
+    val context = LocalContext.current
+    var selectedTab by rememberSaveable { mutableStateOf(PhoneHubTab.Keypad) }
+    var dialNumber by rememberSaveable { mutableStateOf("") }
+    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val contactUri = result.data?.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && contactUri != null) {
+            try {
+                val selectedNumber = context.contentResolver.query(
+                    contactUri,
+                    arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else null }
+                if (selectedNumber.isNullOrBlank()) {
+                    Toast.makeText(context, "That contact has no available phone number.", Toast.LENGTH_SHORT).show()
+                } else {
+                    dialNumber = selectedNumber
+                }
+            } catch (exception: SecurityException) {
+                Toast.makeText(context, "ZERO could not read the selected contact number.", Toast.LENGTH_SHORT).show()
+            } catch (exception: IllegalArgumentException) {
+                Toast.makeText(context, "That contact number could not be read.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun openPhoneIntent(intent: Intent, unavailableMessage: String) {
+        try {
+            context.startActivity(intent)
+        } catch (exception: ActivityNotFoundException) {
+            Toast.makeText(context, unavailableMessage, Toast.LENGTH_SHORT).show()
+        } catch (exception: SecurityException) {
+            Toast.makeText(context, unavailableMessage, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PhoneHubTab.entries.forEach { tab ->
+                FilterChip(
+                    selected = selectedTab == tab,
+                    onClick = { selectedTab = tab },
+                    label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                )
+            }
+        }
+
+        when (selectedTab) {
+            PhoneHubTab.Keypad -> {
+                Text("Keypad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = dialNumber,
+                    onValueChange = { dialNumber = it.filter { character -> character.isDigit() || character in "+*#" }.take(24) },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Enter a phone number") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                val uri = if (dialNumber.isBlank()) null else Uri.fromParts("tel", dialNumber, null)
+                                openPhoneIntent(
+                                    if (uri == null) Intent(Intent.ACTION_DIAL) else Intent(Intent.ACTION_DIAL, uri),
+                                    "The device dialer could not be opened.",
+                                )
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Call, contentDescription = "Open dialer", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                )
+                listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("*", "0", "#"))
+                    .forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { digit ->
+                                Surface(
+                                    onClick = { dialNumber += digit },
+                                    modifier = Modifier.weight(1f).size(64.dp),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(digit, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(
+                        onClick = { dialNumber = dialNumber.dropLast(1) },
+                        modifier = Modifier.weight(1f),
+                        enabled = dialNumber.isNotEmpty(),
+                    ) { Text("Delete") }
+                    Button(
+                        onClick = {
+                            val uri = if (dialNumber.isBlank()) null else Uri.fromParts("tel", dialNumber, null)
+                            openPhoneIntent(
+                                if (uri == null) Intent(Intent.ACTION_DIAL) else Intent(Intent.ACTION_DIAL, uri),
+                                "The device dialer could not be opened.",
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Call, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Call")
+                    }
+                }
+            }
+            PhoneHubTab.Recents -> PhoneHubInfoCard(
+                title = "Recent calls",
+                message = "Call history is protected by Android. Open your device Phone app to review recent and missed calls.",
+                actionLabel = "Open Phone app",
+                onAction = {
+                    openPhoneIntent(
+                        Intent(Intent.ACTION_VIEW).setType("vnd.android.cursor.dir/calls"),
+                        "The device call history could not be opened.",
+                    )
+                },
+            )
+            PhoneHubTab.Voicemails -> PhoneHubInfoCard(
+                title = "Live Voicemails",
+                message = "Voicemail availability and playback are managed by your carrier and device Phone app.",
+                actionLabel = "Open Phone app",
+                onAction = {
+                    openPhoneIntent(Intent(Intent.ACTION_DIAL), "The device dialer could not be opened.")
+                },
+            )
+            PhoneHubTab.Contacts -> PhoneHubInfoCard(
+                title = "Contacts",
+                message = if (dialNumber.isBlank()) {
+                    "Choose a contact from your device. The selected number will be placed in the keypad for review."
+                } else {
+                    "Selected number: $dialNumber"
+                },
+                actionLabel = "Choose contact",
+                onAction = {
+                    contactPicker.launch(
+                        Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI),
+                    )
+                },
+            )
+            PhoneHubTab.Blocked -> PhoneHubInfoCard(
+                title = "Blocked callers",
+                message = "Android keeps blocked-number controls in the device Phone app. ZERO does not read or change your block list.",
+                actionLabel = "Open Phone app",
+                onAction = {
+                    openPhoneIntent(Intent(Intent.ACTION_DIAL), "The device dialer could not be opened.")
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhoneHubInfoCard(
+    title: String,
+    message: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    ZeroGlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onAction) { Text(actionLabel) }
+        }
     }
 }
 

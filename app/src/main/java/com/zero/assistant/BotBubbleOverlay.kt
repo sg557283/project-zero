@@ -10,13 +10,16 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,15 +35,18 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.Alignment.Companion.TopStart
+
+internal object BotBubbleMenuMetrics {
+    const val WIDTH_DP = 160
+    const val HEIGHT_DP = 216
+}
 
 @Composable
 internal fun BotBubbleOverlay(
@@ -48,9 +54,13 @@ internal fun BotBubbleOverlay(
     amplitude: Float,
     caption: String?,
     reduceMotion: Boolean,
-    onSingleTap: () -> Unit,
     onDoubleTap: () -> Unit,
     onLongPressAction: (RadialBubbleAction) -> Unit = {},
+    menuAbove: Boolean = false,
+    menuOffsetXPx: Int = 0,
+    coinOffsetXPx: Int = 0,
+    expandedWindowWidthPx: Int = 0,
+    onMenuExpandedChange: (Boolean) -> Unit = {},
     sensitiveAppForeground: Boolean = false,
 ) {
     if (sensitiveAppForeground) return
@@ -72,58 +82,92 @@ internal fun BotBubbleOverlay(
         BotOverlayState.IDLE -> listOf(Color(0xFF00E5D4), Color(0xFF8B5CF6))
     }
     val radialExpanded = remember { mutableStateOf(false) }
-    val hoverAction = remember { mutableStateOf<RadialBubbleAction?>(null) }
+    val density = LocalDensity.current
+    val menuOffset = with(density) { menuOffsetXPx.toDp() }
+    val coinOffset = with(density) { coinOffsetXPx.toDp() }
+    val expandedWidth = with(density) { expandedWindowWidthPx.toDp() }
 
     Box {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier
-                .size(60.dp)
-                .shadow(16.dp, CircleShape, spotColor = stateColors.first().copy(alpha = 0.35f))
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { radialExpanded.value = true },
-                        onDoubleTap = { onDoubleTap() },
-                        onLongPress = { radialExpanded.value = true },
-                        onPress = { tryAwaitRelease() },
-                    )
-                }
-                .background(Color(0xFF080A0F), CircleShape)
-                .border(
-                    BorderStroke(2.dp, Brush.sweepGradient(stateColors)),
-                    CircleShape,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            BotAvatarFace(
-                style = BotAvatarPreferences.style(context),
-                state = state,
-                amplitude = amplitude,
-                reduceMotion = reduceMotion,
-                modifier = Modifier.size(52.dp),
-            )
-            Canvas(Modifier.fillMaxSize()) {
-                val pulse = if (reduceMotion) 0.5f else glowPhase
-                val radius = size.minDimension * (0.42f + pulse * 0.035f)
-                drawCircle(
-                    stateColors.first().copy(alpha = 0.10f),
-                    radius = radius,
-                    center = Offset(size.width / 2f, size.height / 2f),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+    Column(
+        modifier = if (radialExpanded.value) Modifier.width(expandedWidth) else Modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (radialExpanded.value && menuAbove) {
+            Box(Modifier.width(expandedWidth).height(BotBubbleMenuMetrics.HEIGHT_DP.dp)) {
+                QuickActionPill(
+                    menuAbove = true,
+                    modifier = Modifier.offset(x = menuOffset),
+                    onAction = {
+                        radialExpanded.value = false
+                        onMenuExpandedChange(false)
+                        onLongPressAction(it)
+                    },
                 )
             }
         }
-        if (radialExpanded.value) {
-            QuickActionPill(
-                onAction = {
-                    radialExpanded.value = false
-                    onLongPressAction(it)
-                },
-                onClose = { radialExpanded.value = false },
-            )
+        Box(
+            if (radialExpanded.value) Modifier.width(expandedWidth).height(60.dp) else Modifier.size(60.dp),
+        ) {
+            Box(
+                Modifier
+                    .offset(x = if (radialExpanded.value) coinOffset else 0.dp)
+                    .size(60.dp)
+                    .shadow(16.dp, CircleShape, spotColor = stateColors.first().copy(alpha = 0.35f))
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                radialExpanded.value = true
+                                onMenuExpandedChange(true)
+                            },
+                            onDoubleTap = { onDoubleTap() },
+                            onLongPress = {
+                                radialExpanded.value = true
+                                onMenuExpandedChange(true)
+                            },
+                            onPress = { tryAwaitRelease() },
+                        )
+                    }
+                    .background(Color(0xFF080A0F), CircleShape)
+                    .border(
+                        BorderStroke(2.dp, Brush.sweepGradient(stateColors)),
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                BotAvatarFace(
+                    style = BotAvatarPreferences.style(context),
+                    state = state,
+                    amplitude = amplitude,
+                    reduceMotion = reduceMotion,
+                    modifier = Modifier.size(52.dp),
+                )
+                Canvas(Modifier.fillMaxSize()) {
+                    val pulse = if (reduceMotion) 0.5f else glowPhase
+                    val radius = size.minDimension * (0.42f + pulse * 0.035f)
+                    drawCircle(
+                        stateColors.first().copy(alpha = 0.10f),
+                        radius = radius,
+                        center = Offset(size.width / 2f, size.height / 2f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                    )
+                }
+            }
+        }
+        if (radialExpanded.value && !menuAbove) {
+            Box(Modifier.width(expandedWidth).height(BotBubbleMenuMetrics.HEIGHT_DP.dp)) {
+                QuickActionPill(
+                    menuAbove = false,
+                    modifier = Modifier.offset(x = menuOffset),
+                    onAction = {
+                        radialExpanded.value = false
+                        onMenuExpandedChange(false)
+                        onLongPressAction(it)
+                    },
+                )
+            }
         }
 
-        if (!caption.isNullOrBlank()) {
+        if (!radialExpanded.value && !caption.isNullOrBlank()) {
             Surface(
                 modifier = Modifier
                     .padding(top = 6.dp)
@@ -158,54 +202,50 @@ internal enum class RadialBubbleAction {
 
 @Composable
 private fun QuickActionPill(
+    menuAbove: Boolean,
+    modifier: Modifier,
     onAction: (RadialBubbleAction) -> Unit,
-    onClose: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier
-            .padding(top = 8.dp)
-            .widthIn(max = 310.dp),
+        modifier = modifier
+            .then(if (menuAbove) Modifier.padding(bottom = 8.dp) else Modifier.padding(top = 8.dp))
+            .width(BotBubbleMenuMetrics.WIDTH_DP.dp),
         shape = RoundedCornerShape(20.dp),
         color = Color(0xF2080A0F),
-        border = BorderStroke(1.dp, Color(0xFF00E5D4).copy(alpha = 0.35f)),
+        border = BorderStroke(
+            1.dp,
+            Brush.linearGradient(
+                listOf(Color(0xFF00E5D4).copy(alpha = 0.5f), Color(0xFF8B5CF6).copy(alpha = 0.5f)),
+            ),
+        ),
         shadowElevation = 10.dp,
     ) {
-        Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                "QUICK ACTIONS",
-                color = Color(0xFF94A3B8),
-                fontSize = 9.sp,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
-            androidx.compose.foundation.layout.Row(
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    "Read" to RadialBubbleAction.READ_SCREEN,
-                    "Translate" to RadialBubbleAction.TRANSLATE_SCREEN,
-                    "Listen" to RadialBubbleAction.VOICE_LISTEN,
-                    "VIP" to RadialBubbleAction.VIP_ALERTS,
-                ).forEach { (label, action) ->
-                    Surface(
-                        onClick = { onAction(action) },
-                        shape = RoundedCornerShape(50),
-                        color = Color(0xFF121621),
-                        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            label,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            color = Color.White,
-                            fontSize = 10.sp,
-                        )
-                    }
-                }
+        Column(
+            Modifier.padding(8.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                "Read Screen" to RadialBubbleAction.READ_SCREEN,
+                "Translate" to RadialBubbleAction.TRANSLATE_SCREEN,
+                "Listen" to RadialBubbleAction.VOICE_LISTEN,
+                "VIP Alerts" to RadialBubbleAction.VIP_ALERTS,
+                "Close (X)" to RadialBubbleAction.CLOSE,
+            ).forEach { (label, action) ->
                 Surface(
-                    onClick = onClose,
+                    onClick = { onAction(action) },
+                    modifier = Modifier.fillMaxWidth().height(32.dp),
                     shape = CircleShape,
                     color = Color(0xFF121621),
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.linearGradient(
+                            listOf(Color(0xFF00E5D4).copy(alpha = 0.35f), Color(0xFF8B5CF6).copy(alpha = 0.35f)),
+                        ),
+                    ),
                 ) {
-                    Text("X", modifier = Modifier.padding(7.dp), color = Color.White, fontSize = 10.sp)
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(label, color = Color.White, fontSize = 11.sp, maxLines = 1)
+                    }
                 }
             }
         }
