@@ -1,6 +1,32 @@
 package com.zero.assistant.core
 
 sealed interface AssistantIntent {
+    data class ScanToPdf(val documentName: String = "ZERO_Scan") : AssistantIntent
+    data class SetAppUsageTimer(val targetAppName: String, val durationMinutes: Int) : AssistantIntent
+    data class ToggleFocusLock(val enable: Boolean, val durationMinutes: Int = 60) : AssistantIntent
+    data object ScanSmsBillsForReminders : AssistantIntent
+    data class StartBookmarkedRecording(val sessionTitle: String = "Lecture_Note") : AssistantIntent
+    data class AddRecordingBookmark(val noteTag: String = "Important Point") : AssistantIntent
+    data object StopBookmarkedRecording : AssistantIntent
+    data class ToggleBikeMode(val enable: Boolean) : AssistantIntent
+    data class LogExpenseOrUdhaar(
+        val amount: Double,
+        val titleOrPerson: String,
+        val type: LedgerType,
+        val category: String,
+    ) : AssistantIntent
+    data class QueryExpenseOrUdhaar(
+        val personFilter: String? = null,
+        val period: String = "TODAY",
+    ) : AssistantIntent
+    data class SearchScreenshotOrClip(val query: String) : AssistantIntent
+    data object OpenRecentClipboard : AssistantIntent
+    data class SaveCurrentPlaceZone(
+        val zoneName: String,
+        val autoSilence: Boolean,
+        val autoWifi: Boolean,
+    ) : AssistantIntent
+    data class TriggerOfflineSos(val silentMode: Boolean = false) : AssistantIntent
     data class ToggleFlashlight(val turnOn: Boolean) : AssistantIntent
     data class AdjustBrightness(val levelPercent: Int, val relativeDeltaPercent: Int = 0) : AssistantIntent
     data class AdjustVolume(val deltaPercent: Int) : AssistantIntent
@@ -32,4 +58,10 @@ sealed interface AssistantIntent {
     ) : AssistantIntent
     data class AddVipSender(val senderNameOrKeyword: String) : AssistantIntent
     data class DismissNotification(val notificationKey: String) : AssistantIntent
+}
+
+enum class LedgerType {
+    EXPENSE,
+    UDHAAR_GIVEN,
+    UDHAAR_TAKEN,
 }

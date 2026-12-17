@@ -72,6 +72,7 @@ class ZeroNotificationListenerService : NotificationListenerService() {
             contentIntent = androidNotification.contentIntent,
         )
         ImportantNotificationHub.add(item)
+        if (BikeModeController.isEnabled(this) && !vip) return
         if (config.vipOnly && !vip) return
         if (!dndIsOff()) return
         announce(item)

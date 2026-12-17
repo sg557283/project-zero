@@ -33,8 +33,10 @@ import com.zero.assistant.MainActivity
 import com.zero.assistant.R
 import com.zero.assistant.FloatingBotOverlayService
 import com.zero.assistant.core.AssistantCommand
+import com.zero.assistant.core.AssistantIntent
 import com.zero.assistant.core.CommandParser
 import com.zero.assistant.core.AssistantIdentity
+import com.zero.assistant.core.LocalIntentParser
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.core.WakeWord
 import com.zero.assistant.data.TorchController
@@ -501,6 +503,33 @@ class WakeWordService : Service() {
             "Thinking about your command…",
             faceMode = com.zero.assistant.BotFaceMode.Thinking.name,
         )
+        val parsedIntent = LocalIntentParser(sosTriggerPhrase = SosGuardianExecutor(this).triggerPhrase()).parse(text)
+        if (parsedIntent is AssistantIntent.TriggerOfflineSos) {
+            transitioningFromWake = true
+            serviceScope.launch(Dispatchers.IO) {
+                val result = IntentActionExecutor(applicationContext).execute(parsedIntent)
+                val message = when (result) {
+                    is IntentActionResult.Completed -> result.message
+                    is IntentActionResult.NeedsUserAction -> result.message
+                    is IntentActionResult.ScreenRequestStarted -> result.message
+                }
+                withContext(Dispatchers.Main) {
+                    if (parsedIntent.silentMode) {
+                        updateNotification(message)
+                        WakeWordSettings.updateAssistantPanel(
+                            this@WakeWordService,
+                            message,
+                            dismissAfterMillis = 10_000L,
+                            faceMode = com.zero.assistant.BotFaceMode.Success.name,
+                        )
+                        resumeAfterCommand()
+                    } else {
+                        respondAndResume(message)
+                    }
+                }
+            }
+            return
+        }
         if (OnScreenActionParser.parse(text) != null) {
             if (!getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
                     .getBoolean("assistant_edge_panel", false)

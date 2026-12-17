@@ -35,6 +35,8 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.AddVipSender,
             is AssistantIntent.DismissNotification -> allowUnlockedAction()
 
+            is AssistantIntent.TriggerOfflineSos -> allowUnlockedAction()
+
             is AssistantIntent.OpenUpiScanner,
             is AssistantIntent.OpenVault,
             is AssistantIntent.CallContact,
@@ -52,6 +54,19 @@ class LockscreenBotController(context: Context) {
             is AssistantIntent.DraftScreenReply,
             is AssistantIntent.ScreenContextQuery -> Unit
             is AssistantIntent.RecallPersonalMemory -> Unit
+            is AssistantIntent.LogExpenseOrUdhaar,
+            is AssistantIntent.QueryExpenseOrUdhaar,
+            is AssistantIntent.SearchScreenshotOrClip,
+            AssistantIntent.OpenRecentClipboard,
+            is AssistantIntent.SaveCurrentPlaceZone,
+            is AssistantIntent.ScanToPdf,
+            is AssistantIntent.SetAppUsageTimer,
+            is AssistantIntent.ToggleFocusLock,
+            AssistantIntent.ScanSmsBillsForReminders,
+            is AssistantIntent.StartBookmarkedRecording,
+            is AssistantIntent.AddRecordingBookmark,
+            AssistantIntent.StopBookmarkedRecording,
+            is AssistantIntent.ToggleBikeMode -> Unit
         }
     }
 

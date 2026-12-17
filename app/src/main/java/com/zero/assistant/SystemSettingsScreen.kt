@@ -102,6 +102,7 @@ internal enum class SettingsSection {
     DefaultApps,
     Autostart,
     OnlineSystem,
+    OfflineFeatures,
 }
 
 @Composable
@@ -430,6 +431,14 @@ internal fun CapsuleSettingsScreen(
             }
             SettingsPanel {
                 SettingsCategoryHeader("SMART ACTIONS & AI")
+                SettingsFeatureCard(
+                    "Offline Smart Actions",
+                    "Expense ledger • screenshot OCR • place zones • SOS guardian",
+                    "OPEN",
+                    icon = "◆",
+                    accentPurple = true,
+                    onClick = { onSection(SettingsSection.OfflineFeatures) },
+                )
                 SettingsFeatureCard("Default Apps", "Music • Photos • Browser • Maps • Messages", "OPEN", icon = "♫", accentPurple = true, onClick = { onSection(SettingsSection.DefaultApps) })
                 SettingsFeatureCard("Personal Offline Memory", "Private local vault", "OPEN", icon = "◆", accentPurple = true, onClick = { onNavigate(Page.Vault) })
                 SettingsFeatureCard("Multi-Key Gemini Pool", if (aiConfiguration.enabled) "Enabled" else "Optional", "OPEN", icon = "✦", accentPurple = true, onClick = { onSection(SettingsSection.OnlineSystem) })
@@ -470,6 +479,7 @@ internal fun CapsuleSettingsScreen(
                     SettingsSection.DefaultApps -> "Default Apps"
                     SettingsSection.Autostart -> "App Autostart After Restart"
                     SettingsSection.OnlineSystem -> "Online AI & System"
+                    SettingsSection.OfflineFeatures -> "Offline Smart Actions"
                     SettingsSection.Hub -> "System Settings"
                 },
                 style = MaterialTheme.typography.headlineSmall,
@@ -1060,6 +1070,7 @@ internal fun CapsuleSettingsScreen(
                     SettingsFeatureCard("System Health & Diagnostics", "Inspect local models and device services", "OPEN", onClick = { onNavigate(Page.Diagnostics) })
                     SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
                 }
+                SettingsSection.OfflineFeatures -> OfflineSmartFeaturesScreen()
                 SettingsSection.FloatingBot -> {
                     SettingsPanel {
                         BotAvatarPickerScreen()

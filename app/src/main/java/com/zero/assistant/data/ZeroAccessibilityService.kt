@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 open class ZeroAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val appFocusGuard by lazy { AppFocusGuardManager(applicationContext) }
     private val screenAiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val screenAiRunning = AtomicBoolean(false)
     private lateinit var edgePanel: AssistantOverlayService
@@ -51,6 +52,20 @@ open class ZeroAccessibilityService : AccessibilityService() {
     private var screenAiPendingUtterances = 0
     private var screenAiStreamFinished = false
     private var lastUnlockedPackage = ""
+    private var trackedFocusPackage: String? = null
+    private var lastFocusBlockPackage = ""
+    private var lastFocusBlockElapsed = 0L
+    private val focusTimerRunnable = object : Runnable {
+        override fun run() {
+            val packageName = trackedFocusPackage ?: return
+            val remaining = appFocusGuard.remainingActiveTimer() ?: return
+            if (remaining <= 0L || appFocusGuard.blockingReason(packageName) != null) {
+                enforceFocusGuard(packageName, "timer")
+            } else {
+                mainHandler.postDelayed(this, remaining)
+            }
+        }
+    }
     private val assistantPanelReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!::edgePanel.isInitialized) return
@@ -146,7 +161,9 @@ open class ZeroAccessibilityService : AccessibilityService() {
         serviceInfo = info
         rootInActiveWindow?.let { root ->
             try {
-                updateSensitiveAppState(root.packageName?.toString().orEmpty())
+                val packageName = root.packageName?.toString().orEmpty()
+                updateSensitiveAppState(packageName)
+                if (!sensitiveAppActive) handleFocusGuard(packageName)
             } finally {
                 root.recycle()
             }
@@ -671,7 +688,58 @@ open class ZeroAccessibilityService : AccessibilityService() {
             val packageName = received.packageName?.toString().orEmpty()
             if (packageName.isBlank()) return
             updateSensitiveAppState(packageName)
-            if (!sensitiveAppActive) PendingScreenActionQueue.executeIfTarget(packageName)
+            if (!sensitiveAppActive) {
+                if (handleFocusGuard(packageName)) return
+                PendingScreenActionQueue.executeIfTarget(packageName)
+            }
+        }
+    }
+
+    internal fun refreshForegroundFocusGuard() {
+        val root = rootInActiveWindow ?: return
+        try {
+            val packageName = root.packageName?.toString().orEmpty()
+            if (packageName.isNotBlank() && !sensitiveAppActive) handleFocusGuard(packageName)
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun handleFocusGuard(packageName: String): Boolean {
+        mainHandler.removeCallbacks(focusTimerRunnable)
+        trackedFocusPackage = packageName
+        val remaining = appFocusGuard.onForegroundPackage(packageName)
+        val reason = appFocusGuard.blockingReason(packageName)
+        if (reason != null) {
+            enforceFocusGuard(packageName, reason)
+            return true
+        }
+        if (remaining != null) {
+            if (remaining <= 0L) {
+                appFocusGuard.remainingActiveTimer()
+                enforceFocusGuard(packageName, "timer")
+                return true
+            }
+            mainHandler.postDelayed(focusTimerRunnable, remaining)
+        }
+        return false
+    }
+
+    private fun enforceFocusGuard(packageName: String, reason: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastFocusBlockPackage == packageName && now - lastFocusBlockElapsed < FOCUS_GUARD_FEEDBACK_THROTTLE_MS) return
+        lastFocusBlockPackage = packageName
+        lastFocusBlockElapsed = now
+        FloatingBotOverlayService.show(this)
+        FloatingBotOverlayService.updateExpression(this, BotFaceMode.ActingOnScreen.name)
+        val spoken = if (reason == "timer") {
+            "Time poora ho gaya hai, focus mode active hai."
+        } else {
+            "Study Focus Lock is active. Return to your study."
+        }
+        screenReaderTts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "zero-focus-guard")
+        if (!performGlobalAction(GLOBAL_ACTION_HOME)) {
+            android.util.Log.w("ZERO-FocusGuard", "Focus Guard could not return to Home from $packageName.")
         }
     }
 
@@ -686,6 +754,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
             .getBoolean("assistant_edge_panel", false)
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(focusTimerRunnable)
         unregisterReceiver(assistantPanelReceiver)
         if (activeInstance() === this) activeService = null
         SensitiveAppPolicy.clearForegroundPackage()
@@ -707,6 +776,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeService: WeakReference<ZeroAccessibilityService>? = null
         const val SCREEN_AI_UTTERANCE_PREFIX = "zero-screen-ai:"
+        private const val FOCUS_GUARD_FEEDBACK_THROTTLE_MS = 1_500L
         const val MAX_SCREEN_READING_CHARS = 600
         const val MAX_CONTEXT_CHARS = 6_000
         const val MAX_CONTEXT_NODES = 400

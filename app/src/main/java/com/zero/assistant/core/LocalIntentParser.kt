@@ -14,13 +14,17 @@ enum class ConnectivityType {
     BLUETOOTH,
 }
 
-class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
+class LocalIntentParser(
+    private val clock: Clock = Clock.systemDefaultZone(),
+    private val sosTriggerPhrase: String = DEFAULT_SOS_TRIGGER_PHRASE,
+) {
     fun parse(rawText: String): AssistantIntent {
         val text = normalize(rawText)
         val trimmedText = rawText.trim()
         val callMatch = callContactPattern.matchEntire(trimmedText)
         val hinglishCallMatch = hinglishCallPattern.matchEntire(trimmedText)
         val appMatch = appPattern.matchEntire(trimmedText)
+        parseOfflineFeatureIntent(rawText, text)?.let { return it }
         parseWhatsAppMessage(rawText)?.let { return it }
         parseScreenIntent(rawText, text)?.let { return it }
         parseNotificationIntent(rawText, text)?.let { return it }
@@ -97,6 +101,174 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
                 .ifBlank { rawText.trim() }
             return AssistantIntent.AddVipSender(sender)
         }
+        return parseNotificationFollowup(rawText, normalized)
+    }
+
+    private fun parseOfflineFeatureIntent(rawText: String, text: String): AssistantIntent? {
+            if (text.containsAny("bike mode", "driving mode", "bike par", "driving hud")) {
+                return AssistantIntent.ToggleBikeMode(
+                    enable = !text.containsAny("off", "disable", "stop", "band", "बंद"),
+                )
+            }
+            if (text.containsAny("focus mode", "study focus", "focus lock", "study lock")) {
+                return AssistantIntent.ToggleFocusLock(
+                    enable = !text.containsAny("off", "disable", "stop", "band", "बंद"),
+                    durationMinutes = Regex("(\\d{1,4})\\s*(?:minutes?|mins?|minute|min)")
+                        .find(text)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 1_440) ?: 60,
+                )
+            }
+            if (text.containsAny("recording roko", "stop recording", "recording stop", "band recording")) {
+                return AssistantIntent.StopBookmarkedRecording
+            }
+            if (text.containsAny("important mark", "mark important", "bookmark", "point mark", "important point")) {
+                val specificTag = Regex("(?:bookmark|mark)\\s+(.+)$", RegexOption.IGNORE_CASE)
+                    .find(rawText)?.groupValues?.get(1)?.trim()
+                    ?.takeUnless { it.equals("kar lo", true) || it.equals("kar do", true) || it.equals("this", true) }
+                val tag = if (text.containsAny("important mark", "mark important", "point mark", "important point")) {
+                    "Important Point"
+                } else specificTag?.takeIf(String::isNotBlank) ?: "Important Point"
+                return AssistantIntent.AddRecordingBookmark(tag.take(80))
+            }
+            if (text.containsAny("lecture recording", "meeting recording", "record meeting", "record lecture", "recording shuru", "recording start")) {
+                val title = when {
+                    text.containsAny("lecture") -> "Lecture_Note"
+                    text.containsAny("meeting") -> "Meeting_Note"
+                    else -> Regex("(?:record|recording)\\s+(?:a\\s+)?(.+?)(?:\\s+(?:recording|shuru|start|karo|please))?$", RegexOption.IGNORE_CASE)
+                    .find(rawText)?.groupValues?.get(1)?.trim()
+                    ?.takeIf(String::isNotBlank)
+                    ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+                        ?: "Lecture_Note"
+                }
+                return AssistantIntent.StartBookmarkedRecording(title.take(80))
+            }
+            if (text.containsAny("pdf") ||
+                text.containsAny("iska pdf bana do", "make a pdf", "scan bill to pdf", "save as pdf")
+            ) {
+                return AssistantIntent.ScanToPdf()
+            }
+            if (text.containsAny("bill", "recharge", "emi", "due date", "bill due")) {
+                if (text.containsAny("due", "bill", "recharge", "emi", "scan", "check", "reminder", "reminders")) {
+                    return AssistantIntent.ScanSmsBillsForReminders
+                }
+            }
+            val timerMatch = Regex(
+                "^\\s*(.+?)\\s+(?:par|for)\\s+(\\d{1,4})\\s*(?:minutes?|mins?)\\s+(?:ka\\s+)?timer\\b.*$",
+                RegexOption.IGNORE_CASE,
+            ).find(rawText)?.let { it.groupValues[1].trim() to it.groupValues[2].trim() }
+                ?: Regex(
+                "^\\s*(?:set|start|put)\\s+(\\d{1,4})\\s*(?:minutes?|mins?)\\s+(?:app\\s+)?(?:usage\\s+)?timer\\s+(?:on|for)\\s+(.+?)\\s*$",
+                RegexOption.IGNORE_CASE,
+            ).find(rawText)?.let { it.groupValues[2].trim() to it.groupValues[1].trim() }
+            if (timerMatch != null) {
+                val appName = timerMatch.first
+                val duration = timerMatch.second.toIntOrNull()?.takeIf { it in 1..1_440 }
+                if (appName.isNotBlank() && duration != null) {
+                    return AssistantIntent.SetAppUsageTimer(appName, duration)
+                }
+            }
+            val configuredSosPhrase = normalize(sosTriggerPhrase)
+            if ((configuredSosPhrase.isNotBlank() && text.containsAny(configuredSosPhrase)) ||
+                text.containsAny("help me zero", "emergency sos", "trigger sos", "sos emergency", "code red")
+            ) {
+                return AssistantIntent.TriggerOfflineSos(
+                    silentMode = text.containsAny("silently", "quietly", "chupchaap", "silent mode"),
+                )
+            }
+
+            if (text.containsAny("last copied link", "last clipboard link", "last copied text", "recent clipboard", "last clip") &&
+                text.containsAny("open", "kholo", "dikhao", "show", "read")
+            ) {
+                return AssistantIntent.OpenRecentClipboard
+            }
+            if (text.containsAny("screenshot", "screen shot", "clipboard", "copied clip", "clip") &&
+                text.containsAny("show", "open", "find", "search", "dikhao", "dhoondo", "khojo", "wala", "wali", "jisme")
+            ) {
+                val phraseBeforeCaptureType = Regex(
+                    "^\\s*(.+?)\\s+(?:wala|wali)\\s+(?:screenshot|screen\\s+shot|clip)(?:\\s+(?:dikhao|show|open|please))?\\s*$",
+                    RegexOption.IGNORE_CASE,
+                ).find(rawText)?.groupValues?.get(1)?.trim()
+                val query = phraseBeforeCaptureType ?: Regex(
+                    "(?:jisme|containing|with|wala|wali|about)\\s+(.+)$",
+                    RegexOption.IGNORE_CASE,
+                ).find(rawText)?.groupValues?.get(1)
+                    ?.replace(Regex("(?i)\\b(?:likha\\s+(?:tha|hai|hua)|written|text|dikhao|show|please)\\b"), " ")
+                    ?.trim()
+                    ?.takeIf(String::isNotBlank)
+                    ?: text.replace(
+                        Regex("\\b(?:woh|yeh|this|that|screenshot|screen shot|clipboard|clip|show|open|find|search|dikhao|dhoondo|khojo|please|wala|wali)\\b"),
+                        " ",
+                    ).trim()
+                return AssistantIntent.SearchScreenshotOrClip(query.ifBlank { "screenshot" }.trim())
+            }
+
+            val zoneName = Regex(
+                "^\\s*(?:save\\s+(?:this|current)\\s+(?:place|location)\\s+as|save\\s+this\\s+place|(?:yeh|this)\\s+(?:is\\s+)?(?:mera|meri|my)|mera|meri|my)\\s+([\\p{L}][\\p{L} .'-]{0,30}?)(?:\\s+(?:hai|is|as|please))?\\s*$",
+                RegexOption.IGNORE_CASE,
+            ).find(rawText)?.groupValues?.get(1)?.trim()
+            if (zoneName != null) {
+                val cleanZoneName = zoneName.replace(Regex("(?i)\\s+(?:with|and)\\s+.*$"), "").trim()
+                val resolvedName = when (cleanZoneName.lowercase(Locale.ROOT)) {
+                    "ghar", "home" -> "Home"
+                    else -> cleanZoneName.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+                }
+                return AssistantIntent.SaveCurrentPlaceZone(
+                    zoneName = resolvedName,
+                    autoSilence = text.containsAny("silent", "silence", "vibrate", "quiet"),
+                    autoWifi = text.containsAny("wifi", "wi fi", "wireless"),
+                )
+            }
+
+            val amountMatch = amountPattern.find(rawText)
+            val mentionsLedger = text.containsAny("expense", "expenses", "kharch", "kharcha", "udhaar", "borrow", "borrowed", "lent", "baaki", "ledger")
+            val asksLedger = text.containsAny("how much", "kitna", "kitne", "total", "today", "aaj", "spent", "balance", "baaki", "due", "report")
+            if (mentionsLedger && (asksLedger || amountMatch == null)) {
+                val person = Regex(
+                    "^\\s*([\\p{L}][\\p{L} .'-]{0,40}?)\\s+(?:par|ko)\\s+(?:kitna|kitne|kya|baaki|due|remaining)",
+                    RegexOption.IGNORE_CASE,
+                ).find(rawText)?.groupValues?.get(1)?.trim()
+                    ?.takeUnless { it.equals("aaj", ignoreCase = true) || it.equals("today", ignoreCase = true) }
+                val period = when {
+                    text.containsAny("this month", "monthly", "mahine", "is mahine") -> "MONTH"
+                    text.containsAny("this week", "weekly", "hafte", "is hafte") -> "WEEK"
+                    person != null -> "ALL"
+                    else -> "TODAY"
+                }
+                return AssistantIntent.QueryExpenseOrUdhaar(person, period)
+            }
+            if (!mentionsLedger || amountMatch == null) return null
+
+            val amount = amountMatch.groupValues[1].toDoubleOrNull()?.takeIf { it > 0.0 } ?: return null
+            val type = when {
+                text.containsAny("udhaar") && text.containsAny("diya", "diye", "de diye", "given", "give", "lent") ->
+                    LedgerType.UDHAAR_GIVEN
+                text.containsAny("udhaar") && text.containsAny("liya", "liye", "borrow", "borrowed", "taken") ->
+                    LedgerType.UDHAAR_TAKEN
+                else -> LedgerType.EXPENSE
+            }
+            val person = Regex(
+                "^\\s*([\\p{L}][\\p{L} .'-]{0,40}?)\\s+ko\\s+",
+                RegexOption.IGNORE_CASE,
+            ).find(rawText)?.groupValues?.get(1)?.trim()
+            val title = person ?: rawText
+                .replace(amountPattern, " ")
+                .replace(Regex("(?i)\\b(?:₹|rs\\.?|rupees?|rupaye|rupiya|kharch|kharcha|expense|expenses|udhaar|diya|diye|de|liya|liye|borrowed|borrow|lent|give|given|likh|lo|note|down|record|karo|kar|please|ke|ka|ki|mein|me)\\b"), " ")
+                .trim(' ', ',', '.', ':', '-')
+            val category = when {
+                text.containsAny("food", "khana", "lunch", "dinner", "breakfast", "chai", "grocery", "groceries") -> "Food"
+                text.containsAny("auto", "cab", "taxi", "petrol", "bus", "train", "travel", "fare") -> "Travel"
+                text.containsAny("shopping", "clothes", "clothing", "mall", "purchase") -> "Shopping"
+                text.containsAny("bill", "electricity", "rent", "recharge", "water") -> "Bills"
+                else -> "General"
+            }
+            return AssistantIntent.LogExpenseOrUdhaar(
+                amount = amount,
+                titleOrPerson = title.ifBlank { category },
+                type = type,
+                category = category,
+            )
+    }
+
+    private fun parseNotificationFollowup(rawText: String, normalized: String): AssistantIntent? {
         if (normalized.containsAny("reply karo", "reply bhejo", "reply send", "reply politely", "reply as me")) {
             val useAiDraft = normalized.containsAny("politely", "as me", "smart reply", "ai draft")
             val message = rawText
@@ -301,7 +473,9 @@ class LocalIntentParser(private val clock: Clock = Clock.systemDefaultZone()) {
         }
 
     private companion object {
+        const val DEFAULT_SOS_TRIGGER_PHRASE = "Code Red"
         const val DEFAULT_BRIGHTNESS_STEP = 10
+        val amountPattern = Regex("(?:₹\\s*|\\brs\\.?\\s*)?(\\d{1,8}(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
         val callNumberOnScreenPattern = Regex(
             "(?:call|phone|dial)\\s+(?:(?:the|this)\\s+)?(?:number\\s+)?(?:on\\s+(?:the\\s+)?screen)|" +
                 "screen\\s+(?:wale\\s+)?number\\s+(?:par\\s+)?(?:call|phone|dial)(?:\\s+(?:karo|karo\\s+na|lagao))?",

@@ -2,6 +2,7 @@ package com.zero.assistant.data
 
 import android.Manifest
 import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -12,6 +13,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.ContactsContract
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
 import com.zero.assistant.FloatingBotOverlayService
@@ -41,6 +43,44 @@ class IntentActionExecutor(context: Context) {
     private val appContext = context.applicationContext
 
     fun execute(intent: AssistantIntent): IntentActionResult = when (intent) {
+        is AssistantIntent.ScanToPdf ->
+            openPage("Scanner", "Open camera, choose an image, or use the latest screenshot to create a PDF offline.")
+        is AssistantIntent.SetAppUsageTimer -> localFeatureResult("App usage timer could not be set.") {
+            val timer = AppFocusGuardManager(appContext).setTimer(intent.targetAppName, intent.durationMinutes)
+            "A ${intent.durationMinutes}-minute usage timer is set for ${timer.appLabel}."
+        }
+        is AssistantIntent.ToggleFocusLock -> localFeatureResult("Study Focus Lock could not be changed.") {
+            AppFocusGuardManager(appContext).setFocusLock(intent.enable, intent.durationMinutes)
+            ZeroAccessibilityService.activeInstance()?.refreshForegroundFocusGuard()
+            if (intent.enable) {
+                "Study Focus Lock is active for ${intent.durationMinutes} minutes. Phone, Maps, and ZERO remain available."
+            } else {
+                "Study Focus Lock is off."
+            }
+        }
+        AssistantIntent.ScanSmsBillsForReminders -> localFeatureResult("Bill SMS scanning failed.") {
+            val parser = SmsBillReminderParser(
+                appContext,
+                ReminderRepository(PlannerPreferences(appContext)),
+            )
+            val count = parser.scanInboxAndSchedule().size
+            if (count == 0) "No upcoming transactional bill due dates were found."
+            else "Checked bill messages. $count matching due-date reminder(s) are saved in Planner."
+        }
+        is AssistantIntent.StartBookmarkedRecording,
+        is AssistantIntent.AddRecordingBookmark,
+        AssistantIntent.StopBookmarkedRecording -> localFeatureResult("Recording action could not be completed.") {
+            BookmarkedAudioRecorder(appContext).execute(intent)
+        }
+        is AssistantIntent.ToggleBikeMode -> localFeatureResult("Bike / Driving mode could not be changed.") {
+            BikeModeController.setEnabled(
+                appContext,
+                enabled = intent.enable,
+                busyReply = intent.enable && BikeModeController.busyReplyEnabled(appContext),
+            )
+            if (intent.enable) "Bike mode is on. Pocket protection is enabled."
+            else "Bike mode is off."
+        }
         is AssistantIntent.ToggleFlashlight -> toggleFlashlight(intent.turnOn)
         is AssistantIntent.AdjustBrightness -> adjustBrightness(intent)
         is AssistantIntent.AdjustVolume -> adjustVolume(intent.deltaPercent)
@@ -69,6 +109,90 @@ class IntentActionExecutor(context: Context) {
         is AssistantIntent.ReplyToNotification -> replyToNotification(intent)
         is AssistantIntent.AddVipSender -> addVipSender(intent)
         is AssistantIntent.DismissNotification -> dismissNotification(intent)
+        is AssistantIntent.LogExpenseOrUdhaar -> localFeatureResult("Expense ledger write failed.") {
+            ExpenseLedgerRepository(appContext).recordBlocking(intent)
+        }
+        is AssistantIntent.QueryExpenseOrUdhaar -> localFeatureResult("Expense ledger query failed.") {
+            ExpenseLedgerRepository(appContext).answerBlocking(intent)
+        }
+        is AssistantIntent.SearchScreenshotOrClip -> searchScreenshotOrClip(intent.query)
+        AssistantIntent.OpenRecentClipboard -> openRecentClipboard()
+        is AssistantIntent.SaveCurrentPlaceZone -> localFeatureResult("Place zone could not be saved.") {
+            PlaceZoneManager(appContext).saveCurrentZoneBlocking(intent.zoneName, intent.autoSilence, intent.autoWifi)
+        }
+        is AssistantIntent.TriggerOfflineSos -> localFeatureResult("SOS could not be sent.") {
+            SosGuardianExecutor(appContext).sendSos(intent.silentMode)
+        }
+    }
+
+    private fun localFeatureResult(fallback: String, action: () -> String): IntentActionResult =
+        try {
+            IntentActionResult.Completed(action())
+        } catch (failure: SecurityException) {
+            Log.w(TAG, fallback, failure)
+            IntentActionResult.NeedsUserAction(failure.message ?: fallback)
+        } catch (failure: Exception) {
+            Log.e(TAG, fallback, failure)
+            IntentActionResult.NeedsUserAction(failure.message ?: fallback)
+        }
+
+    private fun searchScreenshotOrClip(query: String): IntentActionResult {
+        if (query.isBlank()) return IntentActionResult.NeedsUserAction("Say what text or subject to find in your screenshots and saved clipboard.")
+        val capture = try {
+            ScreenshotOcrIndexer.get(appContext).searchBlocking(query).firstOrNull()
+        } catch (failure: Exception) {
+            Log.e(TAG, "The local capture index could not be searched.", failure)
+            return IntentActionResult.NeedsUserAction(failure.message ?: "The local capture index could not be searched.")
+        }
+        if (capture == null) return IntentActionResult.Completed("No indexed screenshot or clipboard entry matched \"$query\".")
+        if (capture.isScreenshot) return openLocalUri(capture.uriOrText, "image/*", "Opening the matching screenshot.")
+        return openFirstLink(capture.extractedOcrText)
+            ?: IntentActionResult.Completed(
+                "Found a matching saved clipboard entry: ${capture.extractedOcrText.take(MAX_CAPTURE_PREVIEW_CHARS)}",
+            )
+    }
+
+    private fun openRecentClipboard(): IntentActionResult {
+        val text = try {
+            ScreenshotOcrIndexer.get(appContext).recentClipboardBlocking()?.extractedOcrText
+        } catch (failure: Exception) {
+            Log.e(TAG, "The recent clipboard entry could not be read.", failure)
+            return IntentActionResult.NeedsUserAction(failure.message ?: "The recent clipboard entry could not be read.")
+        }
+        if (text.isNullOrBlank()) {
+            return IntentActionResult.Completed("There is no saved clipboard text yet. Open ZERO in the foreground to index copied text.")
+        }
+        return openFirstLink(text) ?: IntentActionResult.Completed(
+            "The latest saved clipboard item is text, not a web link: ${text.take(MAX_CAPTURE_PREVIEW_CHARS)}",
+        )
+    }
+
+    private fun openFirstLink(text: String): IntentActionResult? {
+        val link = URL_PATTERN.find(text)?.value?.trimEnd('.', ',', ';', ')', ']') ?: return null
+        return openLocalUri(link, null, "Opening the copied link.")
+    }
+
+    private fun openLocalUri(uriText: String, mimeType: String?, message: String): IntentActionResult {
+        val uri = runCatching { Uri.parse(uriText) }.getOrNull()
+            ?: return IntentActionResult.NeedsUserAction("The saved screenshot or link has an invalid URI.")
+        if (mimeType == null && uri.scheme !in setOf("https", "http")) {
+            return IntentActionResult.NeedsUserAction("Only saved HTTP or HTTPS links can be opened.")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (mimeType != null) intent.setDataAndType(uri, mimeType)
+        return try {
+            if (intent.resolveActivity(appContext.packageManager) == null) {
+                IntentActionResult.NeedsUserAction("No installed app can open this saved item.")
+            } else {
+                appContext.startActivity(intent)
+                IntentActionResult.Completed(message)
+            }
+        } catch (failure: ActivityNotFoundException) {
+            IntentActionResult.NeedsUserAction(failure.message ?: "No installed app can open this saved item.")
+        } catch (failure: SecurityException) {
+            IntentActionResult.NeedsUserAction("ZERO no longer has permission to open this screenshot.")
+        }
     }
 
     private fun readNotifications(intent: AssistantIntent.ReadNotifications): IntentActionResult {
@@ -512,6 +636,9 @@ class IntentActionExecutor(context: Context) {
     }.getOrElse { IntentActionResult.Completed("Could not open the requested Android screen: ${it.message.orEmpty()}") }
 
     private companion object {
+        const val TAG = "ZERO-IntentExecutor"
+        const val MAX_CAPTURE_PREVIEW_CHARS = 240
+        val URL_PATTERN = Regex("https?://[^\\s<>\\\"']+", RegexOption.IGNORE_CASE)
         const val MAX_BRIGHTNESS = 255
         const val DEFAULT_BRIGHTNESS = 128
         const val MIN_CONTACT_MATCH_SCORE = 55

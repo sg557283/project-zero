@@ -106,6 +106,89 @@ class LocalIntentParserTest {
     }
 
     @Test
+    fun parsesExpenseAndUdhaarCommandsOffline() {
+        assertEquals(
+            AssistantIntent.LogExpenseOrUdhaar(
+                amount = 120.0,
+                titleOrPerson = "auto",
+                type = LedgerType.EXPENSE,
+                category = "Travel",
+            ),
+            parser.parse("120 rupaye auto ke kharch likh lo"),
+        )
+        assertEquals(
+            AssistantIntent.LogExpenseOrUdhaar(
+                amount = 500.0,
+                titleOrPerson = "Rahul",
+                type = LedgerType.UDHAAR_GIVEN,
+                category = "General",
+            ),
+            parser.parse("Rahul ko 500 udhaar diye"),
+        )
+        assertEquals(
+            AssistantIntent.QueryExpenseOrUdhaar(period = "TODAY"),
+            parser.parse("Aaj kitna kharch hua?"),
+        )
+        assertEquals(
+            AssistantIntent.QueryExpenseOrUdhaar(personFilter = "Rahul", period = "ALL"),
+            parser.parse("Rahul par kitna baaki hai?"),
+        )
+    }
+
+    @Test
+    fun parsesClipboardScreenshotZoneAndSosCommandsOffline() {
+        assertEquals(AssistantIntent.OpenRecentClipboard, parser.parse("Last copied link kholo"))
+        assertEquals(
+            AssistantIntent.SearchScreenshotOrClip("ticket"),
+            parser.parse("Woh screenshot dikhao jisme ticket likha tha"),
+        )
+        assertEquals(
+            AssistantIntent.SearchScreenshotOrClip("Ticket"),
+            parser.parse("Ticket wala screenshot dikhao"),
+        )
+        assertEquals(
+            AssistantIntent.SaveCurrentPlaceZone("Home", autoSilence = false, autoWifi = false),
+            parser.parse("Yeh mera Ghar hai"),
+        )
+        assertEquals(
+            AssistantIntent.SaveCurrentPlaceZone("Office", autoSilence = false, autoWifi = false),
+            parser.parse("Save this place as Office"),
+        )
+        assertEquals(AssistantIntent.TriggerOfflineSos(), parser.parse("Code Red"))
+        assertEquals(AssistantIntent.TriggerOfflineSos(), parser.parse("Help me Zero"))
+        assertEquals(
+            AssistantIntent.TriggerOfflineSos(silentMode = true),
+            parser.parse("Emergency SOS silently"),
+        )
+        assertEquals(
+            AssistantIntent.TriggerOfflineSos(),
+            LocalIntentParser(sosTriggerPhrase = "Blue Lantern").parse("Blue Lantern"),
+        )
+    }
+
+    @Test
+    fun parsesPdfFocusBillRecordingAndBikeCommandsOffline() {
+        assertEquals(AssistantIntent.ScanToPdf(), parser.parse("Iska PDF bana do"))
+        assertEquals(AssistantIntent.ScanToPdf(), parser.parse("Scan bill to PDF"))
+        assertEquals(
+            AssistantIntent.SetAppUsageTimer("Instagram", 15),
+            parser.parse("Instagram par 15 minute ka timer laga do"),
+        )
+        assertEquals(
+            AssistantIntent.SetAppUsageTimer("YouTube", 25),
+            parser.parse("Set 25 minute app usage timer on YouTube"),
+        )
+        assertEquals(AssistantIntent.ToggleFocusLock(true), parser.parse("Study focus mode on karo"))
+        assertEquals(AssistantIntent.ToggleFocusLock(false), parser.parse("Study focus mode band karo"))
+        assertEquals(AssistantIntent.ScanSmsBillsForReminders, parser.parse("Mera koi bill ya recharge due hai?"))
+        assertEquals(AssistantIntent.StartBookmarkedRecording(), parser.parse("Lecture recording shuru karo"))
+        assertEquals(AssistantIntent.AddRecordingBookmark(), parser.parse("Yeh point important mark kar lo"))
+        assertEquals(AssistantIntent.StopBookmarkedRecording, parser.parse("Recording roko"))
+        assertEquals(AssistantIntent.ToggleBikeMode(true), parser.parse("Bike mode on karo"))
+        assertEquals(AssistantIntent.ToggleBikeMode(false), parser.parse("Driving mode band karo"))
+    }
+
+    @Test
     fun asksForMissingWhatsAppMessageText() {
         assertEquals(
             AssistantIntent.SendWhatsAppMessage("Rahul Jio", "", sendImmediately = false),

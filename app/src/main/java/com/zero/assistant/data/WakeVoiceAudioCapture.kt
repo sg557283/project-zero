@@ -166,6 +166,7 @@ internal class WakeVoiceAudioCapture(
                 }
                 capturedFrames.incrementAndGet()
                 if (pocketGuard.isPocketLocked()) continue
+                WakeAudioFrameRouter.publish(normalizedPcmSamples)
                 oneBreathPipeline?.acceptFrame(normalizedPcmSamples)
                 if (wakeTriggered) continue
                 val keyword = neuralWakeWordEngine?.processFrame(

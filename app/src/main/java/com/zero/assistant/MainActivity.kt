@@ -172,6 +172,7 @@ import com.zero.assistant.data.ImportantNotificationHub
 import com.zero.assistant.data.ImportantNotificationItem
 import com.zero.assistant.data.IntentActionExecutor
 import com.zero.assistant.data.IntentActionResult
+import com.zero.assistant.data.SosGuardianExecutor
 import com.zero.assistant.data.NotificationReplyExecutor
 import com.zero.assistant.ui.ZeroGlassCard
 import com.zero.assistant.ui.ZeroSettingTile
@@ -601,12 +602,16 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         finishRecognition("Voice input was stopped when ZERO left the screen. Tap the microphone to try again.")
+        runCatching { com.zero.assistant.data.ScreenshotOcrIndexer.get(applicationContext).stop() }
+            .onFailure { android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not stop.", it) }
         if (::batteryAlertManager.isInitialized) batteryAlertManager.stopObserving(this)
         super.onStop()
     }
 
     override fun onStart() {
         super.onStart()
+        runCatching { com.zero.assistant.data.ScreenshotOcrIndexer.get(applicationContext).start() }
+            .onFailure { android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not start.", it) }
         if (::batteryAlertManager.isInitialized) {
             window.decorView.post {
                 if (!isFinishing && ::batteryAlertManager.isInitialized) {
@@ -1041,11 +1046,11 @@ private fun ZeroApp(
             notice = "Microphone permission was denied. Wake-word listening remains off."
         }
     }
-    fun showResult(command: String, response: String) {
+    fun showResult(command: String, response: String, speakResponse: Boolean = true) {
         lines.add(ChatLine(false, command))
         lines.add(ChatLine(true, response))
         history.add(command, response)
-        if (speechOutput) speak(response)
+        if (speechOutput && speakResponse) speak(response)
     }
 
     fun finishContactCall(match: com.zero.assistant.data.ContactDisambiguationManager.ContactMatch) {
@@ -1191,14 +1196,23 @@ private fun ZeroApp(
     }
 
     fun answerOnlineQuestion(query: String) {
-        val parsedIntent = LocalIntentParser().parse(query)
+        val parsedIntent = LocalIntentParser(sosTriggerPhrase = SosGuardianExecutor(context).triggerPhrase()).parse(query)
         if (parsedIntent !is AssistantIntent.CloudQuery) {
-            val localResult = IntentActionExecutor(context).execute(parsedIntent)
-            showResult(query, when (localResult) {
-                is IntentActionResult.Completed -> localResult.message
-                is IntentActionResult.NeedsUserAction -> localResult.message
-                is IntentActionResult.ScreenRequestStarted -> localResult.message
-            })
+            aiRequestScope.launch(Dispatchers.IO) {
+                val localResult = IntentActionExecutor(context).execute(parsedIntent)
+                val response = when (localResult) {
+                    is IntentActionResult.Completed -> localResult.message
+                    is IntentActionResult.NeedsUserAction -> localResult.message
+                    is IntentActionResult.ScreenRequestStarted -> localResult.message
+                }
+                withContext(Dispatchers.Main) {
+                    showResult(
+                        query,
+                        response,
+                        speakResponse = (parsedIntent as? AssistantIntent.TriggerOfflineSos)?.silentMode != true,
+                    )
+                }
+            }
             return
         }
         val config = aiProviderSettings.configuration()
@@ -1299,7 +1313,7 @@ private fun ZeroApp(
             onComplete?.invoke()
             return@commandDispatch
         }
-        when (val offlineIntent = LocalIntentParser().parse(command)) {
+        when (val offlineIntent = LocalIntentParser(sosTriggerPhrase = SosGuardianExecutor(context).triggerPhrase()).parse(command)) {
             is AssistantIntent.AdjustVolume,
             is AssistantIntent.AdjustBrightness,
             is AssistantIntent.ToggleConnectivity -> {
@@ -1351,6 +1365,30 @@ private fun ZeroApp(
                     pendingIntentWhatsAppCandidates = emptyList()
                     pendingWhatsAppSearchComplete = false
                     if (!contactPermissionGranted) contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+                }
+                return@commandDispatch
+            }
+            is AssistantIntent.LogExpenseOrUdhaar,
+            is AssistantIntent.QueryExpenseOrUdhaar,
+            is AssistantIntent.SearchScreenshotOrClip,
+            AssistantIntent.OpenRecentClipboard,
+            is AssistantIntent.SaveCurrentPlaceZone,
+            is AssistantIntent.TriggerOfflineSos -> {
+                aiRequestScope.launch(Dispatchers.IO) {
+                    val result = IntentActionExecutor(context).execute(offlineIntent)
+                    val response = when (result) {
+                        is IntentActionResult.Completed -> result.message
+                        is IntentActionResult.NeedsUserAction -> result.message
+                        is IntentActionResult.ScreenRequestStarted -> result.message
+                    }
+                    withContext(Dispatchers.Main) {
+                        showResult(
+                            command,
+                            response,
+                            speakResponse = (offlineIntent as? AssistantIntent.TriggerOfflineSos)?.silentMode != true,
+                        )
+                        onComplete?.invoke()
+                    }
                 }
                 return@commandDispatch
             }
@@ -1666,7 +1704,7 @@ private fun ZeroApp(
             return
         }
         startListening({ spoken ->
-            val parsed = LocalIntentParser().parse(spoken)
+            val parsed = LocalIntentParser(sosTriggerPhrase = SosGuardianExecutor(context).triggerPhrase()).parse(spoken)
             val replyIntent = if (parsed is AssistantIntent.ReplyToNotification) {
                 parsed.copy(targetAppOrSender = item.key)
             } else {
@@ -1962,7 +2000,12 @@ private fun ZeroApp(
                         startListening({ text -> onResult(text) }, {})
                     },
                 )
-                Page.Scanner -> ScannerScreen(Modifier.padding(padding), noteRepository)
+                Page.Scanner -> ScannerScreen(
+                    Modifier.padding(padding),
+                    noteRepository,
+                    vaultManager,
+                    onSpeak = speak,
+                )
                 Page.Planner -> PlannerScreen(
                     modifier = Modifier.padding(padding),
                     initialTitle = plannerDraftTitle,
