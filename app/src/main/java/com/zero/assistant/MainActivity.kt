@@ -784,6 +784,7 @@ internal enum class Page { Home, History, Settings, SpeechModels, VoiceStudio, C
 private fun isSpeechError(message: String): Boolean =
     listOf(
         "Offline speech",
+        "On-device speech recognition failed",
         "The selected offline speech",
         "The on-device speech service",
         "Microphone permission",
@@ -791,6 +792,11 @@ private fun isSpeechError(message: String): Boolean =
         "I didn't",
         "Voice input",
     ).any(message::startsWith)
+
+private fun isContinuousTalkSilence(message: String): Boolean =
+    message.startsWith("I didn't catch that") ||
+        message.startsWith("On-device speech recognition failed (code ${SpeechRecognizer.ERROR_SPEECH_TIMEOUT})") ||
+        message.startsWith("On-device speech recognition failed (code ${SpeechRecognizer.ERROR_NO_MATCH})")
 
 private val chatSaver = listSaver<androidx.compose.runtime.snapshots.SnapshotStateList<ChatLine>, String>(
     save = { lines -> lines.flatMap { listOf(it.fromZero.toString(), it.text) } },
@@ -970,7 +976,10 @@ private fun ZeroApp(
     }
 
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startContinuousTalk()
+        if (granted) {
+            continuousTalkRevision = 0
+            startContinuousTalk()
+        }
         else notice = "Microphone permission was denied. Typed commands still work offline."
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1566,6 +1575,7 @@ private fun ZeroApp(
     val runCommand: (String) -> Unit = { dispatchCommand(it, null) }
     startContinuousTalk = {
         continuousTalkActive = true
+        if (!conversationSession.acceptsFollowUp()) conversationSession.openFollowUpWindow()
         startListening({ spoken ->
             when {
                 conversationSession.isStopCommand(spoken) -> {
@@ -1573,46 +1583,71 @@ private fun ZeroApp(
                     conversationSession.completeIntent()
                     notice = "Continuous Talk stopped."
                 }
+                isContinuousTalkSilence(spoken) -> {
+                    if (conversationSession.acceptsFollowUp()) {
+                        continuousTalkRevision++
+                    } else {
+                        continuousTalkActive = false
+                        stopListening()
+                        notice = "Continuous Talk ended after 12 seconds without another command."
+                    }
+                }
                 isSpeechError(spoken) -> {
                     continuousTalkActive = false
+                    conversationSession.completeIntent()
                     notice = spoken
                 }
                 else -> {
+                    conversationSession.completeIntent()
                     notice = null
-                    runCommand(spoken)
-                    continuousTalkRevision++
+                    dispatchCommand(spoken) { continuousTalkRevision++ }
                 }
             }
         }, { isListening = it })
     }
-    LaunchedEffect(continuousTalkActive, continuousTalkRevision, page, speechOutputStatus) {
+    LaunchedEffect(
+        continuousTalkActive,
+        continuousTalkRevision,
+        page,
+        speechOutputStatus,
+        onlineRequestRunning,
+        pendingContactVoicePrompt,
+        pendingMessageRecipient,
+        pendingCallContact,
+        pendingIntentWhatsApp,
+        pendingOnlineQuestion,
+    ) {
         if (!continuousTalkActive) return@LaunchedEffect
         if (page != Page.Home) {
             continuousTalkActive = false
             stopListening()
             return@LaunchedEffect
         }
+        if (pendingContactVoicePrompt != null || pendingMessageRecipient != null ||
+            pendingCallContact != null || pendingIntentWhatsApp != null || pendingOnlineQuestion != null
+        ) {
+            return@LaunchedEffect
+        }
         if (continuousTalkRevision == 0) {
-            delay(12_000L)
-            if (continuousTalkActive && isListening) {
+            val remaining = conversationSession.remainingMillis()
+            if (remaining > 0L) delay(remaining)
+            if (continuousTalkActive && !conversationSession.acceptsFollowUp()) {
                 continuousTalkActive = false
                 stopListening()
                 notice = "Continuous Talk ended after 12 seconds without another command."
             }
             return@LaunchedEffect
         }
+        if (onlineRequestRunning) {
+            snapshotFlow { onlineRequestRunning }.first { !it }
+        }
         if (speechOutput && speechOutputStatus == SpeechOutputStatus.Speaking) {
             snapshotFlow { speechOutputStatus }.first { it != SpeechOutputStatus.Speaking }
         }
-        if (pendingContactVoicePrompt != null || pendingMessageRecipient != null ||
-            pendingCallContact != null || pendingIntentWhatsApp != null || pendingOnlineQuestion != null
-        ) {
-            continuousTalkActive = false
-            return@LaunchedEffect
-        }
         startContinuousTalk()
-        delay(12_000L)
-        if (continuousTalkActive && isListening) {
+        val remaining = conversationSession.remainingMillis()
+        if (remaining > 0L) delay(remaining)
+        if (continuousTalkActive && !conversationSession.acceptsFollowUp()) {
             continuousTalkActive = false
             stopListening()
             notice = "Continuous Talk ended after 12 seconds without another command."
@@ -1650,7 +1685,10 @@ private fun ZeroApp(
     LaunchedEffect(voiceCommand) {
         voiceCommand?.let {
             page = Page.Home
-            dispatchCommand(it, null)
+            continuousTalkActive = true
+            continuousTalkRevision = 0
+            conversationSession.completeIntent()
+            dispatchCommand(it) { continuousTalkRevision++ }
             onVoiceCommandConsumed()
         }
     }
@@ -1704,7 +1742,7 @@ private fun ZeroApp(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                             ) {
                                 Text(
-                                    if (wakeWordActive) "HYBRID AI" else "OFFLINE READY",
+                                    "OFFLINE READY",
                                     Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.labelSmall,
@@ -2528,20 +2566,19 @@ private fun HomeCallingBlockCard(
                 TextButton(onClick = onOpenDialer) { Text("Open Dialer") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Missed · Unavailable", "Voicemail · Unavailable", "Blocked · Unavailable").forEach { label ->
+                listOf("Missed", "Live Voicemails", "Blocked").forEach { label ->
                     Surface(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(50),
                         color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
-                        Text(
-                            label,
-                            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp, maxLines = 1, softWrap = false)
+                            Text("N/A", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 8.sp, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

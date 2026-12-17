@@ -56,6 +56,7 @@ jobs:
             KEY_ALIAS="zero-release"
             KEY_PASSWORD="$KEYSTORE_PASSWORD"
             keytool -genkeypair -v \
+              -storetype JKS \
               -keystore "$KEYSTORE_PATH" \
               -storepass "$KEYSTORE_PASSWORD" \
               -alias "$KEY_ALIAS" \

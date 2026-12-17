@@ -375,7 +375,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                 )
                             }
                         },
-                        onDoubleTap = ::dismiss,
+                        onDoubleTap = {},
                         onLongPressAction = { action ->
                             when (action) {
                                 com.zero.assistant.RadialBubbleAction.READ_SCREEN -> {

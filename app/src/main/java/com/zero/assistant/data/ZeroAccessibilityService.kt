@@ -678,7 +678,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     internal fun toggleAssistantOverlay() {
-        if (!SensitiveAppPolicy.sensitiveForegroundApp) edgePanel.toggleOverlay()
+        if (!SensitiveAppPolicy.sensitiveForegroundApp) edgePanel.showOverlay()
     }
 
     internal fun isScreenContextEnabled(): Boolean =

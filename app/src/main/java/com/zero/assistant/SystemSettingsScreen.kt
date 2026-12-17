@@ -1023,13 +1023,17 @@ internal fun CapsuleSettingsScreen(
                         shape = RoundedCornerShape(18.dp),
                         singleLine = true,
                     )
-                    OutlinedButton(onClick = {
-                        geminiRouter.addApiKey(geminiKeyDraft).onSuccess {
-                            geminiKeyDraft = ""
-                            geminiKeyIds = geminiRouter.apiKeyIds()
-                            geminiSettingsMessage = "Gemini key saved on this device."
-                        }.onFailure { geminiSettingsMessage = it.message ?: "Gemini key could not be saved." }
-                    }, enabled = geminiKeyDraft.isNotBlank()) { Text("Add key") }
+                    OutlinedButton(
+                        onClick = {
+                            geminiRouter.addApiKey(geminiKeyDraft).onSuccess {
+                                geminiKeyDraft = ""
+                                geminiKeyIds = geminiRouter.apiKeyIds()
+                                geminiSettingsMessage = "Gemini key saved on this device."
+                            }.onFailure { geminiSettingsMessage = it.message ?: "Gemini key could not be saved." }
+                        },
+                        enabled = geminiKeyDraft.isNotBlank(),
+                        shape = RoundedCornerShape(50),
+                    ) { Text("+ Add API Key") }
                     geminiKeyIds.forEach { id ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Saved key · $id", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -1053,10 +1057,6 @@ internal fun CapsuleSettingsScreen(
                     GeminiImageQueryCard(geminiRouter)
                     SettingsFeatureCard("System Health & Diagnostics", "Inspect local models and device services", "OPEN", onClick = { onNavigate(Page.Diagnostics) })
                     SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
-                    SettingsPanel {
-                        Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
-                        Text("Version 17.07.2007 • Made By Love ❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                 }
                 SettingsSection.FloatingBot -> {
                     SettingsPanel {
