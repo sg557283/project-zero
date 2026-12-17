@@ -357,10 +357,6 @@ internal fun CapsuleSettingsScreen(
     var phraseEditorError by remember { mutableStateOf<String?>(null) }
     var vaultMenuExpanded by remember { mutableStateOf(false) }
     var aiConfiguration by remember { mutableStateOf(aiProviderSettings.configuration()) }
-    var aiEndpoint by remember { mutableStateOf(aiConfiguration.endpoint) }
-    var aiModel by remember { mutableStateOf(aiConfiguration.model) }
-    var apiKeyDraft by remember { mutableStateOf("") }
-    var aiSettingsMessage by remember { mutableStateOf<String?>(null) }
     var accessibilityDisclosureVisible by remember { mutableStateOf(false) }
     var accessibilitySettingsAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val geminiRouter = remember { GeminiRouterRepository(context.applicationContext) }
@@ -1015,6 +1011,15 @@ internal fun CapsuleSettingsScreen(
                     }
                 }
                 SettingsSection.OnlineSystem -> {
+                    SettingsPanel {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MultiApiProviderSettings(
+                                settings = aiProviderSettings,
+                                initialConfiguration = aiConfiguration,
+                                onConfigurationChanged = { aiConfiguration = it },
+                            )
+                        }
+                    }
                     Text("Gemini key pool", fontWeight = FontWeight.Bold)
                     Text("Keys are encrypted with Android Keystore. ZERO rotates keys after quota or rate-limit responses.", style = MaterialTheme.typography.bodySmall)
                     SettingsToggle(
