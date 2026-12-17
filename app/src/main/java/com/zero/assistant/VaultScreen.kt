@@ -53,7 +53,7 @@ internal fun VaultScreen(modifier: Modifier, manager: VaultManager) {
     var unlocked by remember { mutableStateOf(manager.isUnlocked()) }
     var refresh by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
-    var showTrash by remember { mutableStateOf(false) }
+    var vaultFilter by remember { mutableStateOf("Files") }
     var folderName by remember { mutableStateOf("") }
     var exportFile by remember { mutableStateOf<VaultFile?>(null) }
     var permanentFile by remember { mutableStateOf<VaultFile?>(null) }
@@ -167,24 +167,37 @@ internal fun VaultScreen(modifier: Modifier, manager: VaultManager) {
             TextButton(onClick = { chooseRestore.launch(arrayOf("application/octet-stream", "application/json", "*/*")) }, enabled = !manager.initialized()) { Text("Restore encrypted backup") }
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search private files") }, singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !showTrash, onClick = { showTrash = false }, label = { Text("Files") })
-                FilterChip(selected = showTrash, onClick = { showTrash = true }, label = { Text("Trash") })
+                listOf("Files", "Hidden", "Trash").forEach { filter ->
+                    FilterChip(selected = vaultFilter == filter, onClick = { vaultFilter = filter }, label = { Text(filter) })
+                }
             }
             OutlinedTextField(folderName, { folderName = it }, Modifier.fillMaxWidth(), label = { Text("New folder") }, singleLine = true)
             TextButton(onClick = { manager.createFolder(folderName).onSuccess { folderName = ""; refresh++ }.onFailure { notice = it.message } }) { Text("Create folder") }
             manager.folders().forEach { folder -> Text("Folder: ${folder.name}") }
             Text("Encrypted storage: ${manager.storageUsage() / (1024 * 1024)} MB", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
             refresh
-            val files = manager.files().filter { it.trashedMillis > 0L == showTrash && it.name.contains(query, ignoreCase = true) }
+            val files = manager.files().filter { file ->
+                val matchesFilter = when (vaultFilter) {
+                    "Trash" -> file.trashedMillis > 0L
+                    "Hidden" -> file.trashedMillis == 0L && file.hidden
+                    else -> file.trashedMillis == 0L && !file.hidden
+                }
+                matchesFilter && file.name.contains(query, ignoreCase = true)
+            }
             files.forEach { file ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(file.name)
                         Text("${file.size / 1024} KB · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(file.modifiedMillis))}", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-                        if (!showTrash) {
+                        if (vaultFilter != "Trash") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { manager.open(file).onSuccess { preview -> context.startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.fromFile(preview), mimeType(preview, file.mimeType)); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION) }) }.onFailure { notice = it.message } }) { Text("Open") }
                                 TextButton(onClick = { authenticate { exportFile = file; createExport.launch(file.name) } }) { Text("Export") }
+                                TextButton(onClick = {
+                                    manager.setHidden(file, !file.hidden)
+                                        .onSuccess { notice = if (file.hidden) "File restored to Files." else "File hidden."; refresh++ }
+                                        .onFailure { notice = it.message ?: "File visibility could not be changed." }
+                                }) { Text(if (file.hidden) "Unhide" else "Hide") }
                                 TextButton(onClick = { manager.trash(file).onSuccess { refresh++ }.onFailure { notice = it.message } }) { Text("Trash") }
                             }
                         } else {
@@ -197,7 +210,7 @@ internal fun VaultScreen(modifier: Modifier, manager: VaultManager) {
                     }
                 }
             }
-            if (files.isEmpty()) Text(if (showTrash) "Trash is empty." else "No matching files.")
+            if (files.isEmpty()) Text(if (vaultFilter == "Trash") "Trash is empty." else "No matching files.")
         }
         notice?.let { Text(it) }
     }

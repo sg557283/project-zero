@@ -2,6 +2,8 @@ package com.zero.assistant
 
 import android.content.Context
 import android.content.Intent
+import android.Manifest
+import android.os.Build
 import android.provider.Settings
 import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -62,6 +64,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -312,6 +315,9 @@ internal fun CapsuleSettingsScreen(
     val context = LocalContext.current
     val backgroundGuard = remember(context) { BackgroundGuardManager(context) }
     val settingsScope = rememberCoroutineScope()
+    val defaultAppsRepository = remember(context) { com.zero.assistant.data.DefaultAppsRepository(context) }
+    val selectedDefaultApps by defaultAppsRepository.selectedPackages.collectAsState(initial = emptyMap())
+    var defaultAppsPicker by remember { mutableStateOf<String?>(null) }
     val vipRepository = remember { VipFilterRepository(context) }
     val vipConfig by vipRepository.config.collectAsState(initial = VipFilterConfig())
     val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
@@ -368,9 +374,16 @@ internal fun CapsuleSettingsScreen(
     floatingBotMode = floatingBotModeFlow.value
     var overlayPermissionGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var floatingBotVolumeEnabled by remember { mutableStateOf(FloatingBotSettings.volumeToggleEnabled(context)) }
-    var showBotOnLockscreen by remember { mutableStateOf(true) }
+    val lockscreenPreferences = remember(context) { context.getSharedPreferences("zero_lockscreen", Context.MODE_PRIVATE) }
+    var showBotOnLockscreen by remember { mutableStateOf(lockscreenPreferences.getBoolean("show_bot", false)) }
     var directLockscreenActions by remember { mutableStateOf(true) }
     var unlockQueueEnabled by remember { mutableStateOf(true) }
+    var notificationsPermissionGranted by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    val notificationsPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationsPermissionGranted = granted
+    }
     var bubbleAddMenuExpanded by remember { mutableStateOf(false) }
     val bubbleActions = remember(context) {
         mutableStateListOf<BotBubbleAction>().apply { addAll(BotBubbleConfigManager.actions(context)) }
@@ -380,6 +393,10 @@ internal fun CapsuleSettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 overlayPermissionGranted = Settings.canDrawOverlays(context)
+                notificationsPermissionGranted =
+                    Build.VERSION.SDK_INT < 33 ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -387,8 +404,6 @@ internal fun CapsuleSettingsScreen(
     }
     val speechOutputReady =
         speechOutputStatus is SpeechOutputStatus.Ready || speechOutputStatus is SpeechOutputStatus.ReadyWithVoice
-    val speechEngineReady = speechOutputReady || speechOutputStatus is SpeechOutputStatus.LanguageUnavailable
-
     fun requireAccessibilityDisclosure(action: (() -> Unit)? = null) {
         accessibilitySettingsAction = action ?: {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -439,7 +454,7 @@ internal fun CapsuleSettingsScreen(
             }
             SettingsPanel {
                 Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
-                Text("Version ${BuildConfig.VERSION_NAME} · Made By Love❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Version 17.07.2007 • Made By Love ❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             Text(
@@ -477,16 +492,6 @@ internal fun CapsuleSettingsScreen(
                         thinkingCuesEnabled,
                         onThinkingCues,
                         speechOutputReady,
-                    )
-                    ActionPillRow(
-                        listOf(
-                            Triple("English", speechLanguageTag == "en-US", { onSpeechLanguage("en-US") }),
-                            Triple("Hindi", speechLanguageTag == "hi-IN", { onSpeechLanguage("hi-IN") }),
-                            Triple("Test EN", false, { onTestSpeech(SpeechLanguage.English) }),
-                            Triple("Test HI", false, { onTestSpeech(SpeechLanguage.Hindi) }),
-                            Triple("Stop", false, onStopSpeech),
-                        ),
-                        enabled = speechEngineReady,
                     )
                     SettingsFeatureCard(
                         "Android On-device Recognition",
@@ -827,10 +832,36 @@ internal fun CapsuleSettingsScreen(
                         Text("Lockscreen Integration", fontWeight = FontWeight.Bold)
                         SettingsToggle(
                             "Show Bot on Lockscreen",
-                            "Display the 60.dp ZERO coin over the lockscreen.",
+                            "Display the 60.dp ZERO coin over the lockscreen. Android requires display-over-other-apps access.",
                             showBotOnLockscreen,
-                            onCheckedChange = { showBotOnLockscreen = it },
+                            onCheckedChange = {
+                                showBotOnLockscreen = it
+                                lockscreenPreferences.edit().putBoolean("show_bot", it).apply()
+                            },
                         )
+                        Text(
+                            if (overlayPermissionGranted) "Overlay permission: enabled." else "Overlay permission: not enabled.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (!overlayPermissionGranted) {
+                            Button(onClick = {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }) { Text("Allow display over other apps") }
+                        }
+                        Text(
+                            if (notificationsPermissionGranted) "Notification permission: enabled." else "Notification permission: not enabled.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (!notificationsPermissionGranted && Build.VERSION.SDK_INT >= 33) {
+                            Button(onClick = { notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
+                                Text("Allow notifications")
+                            }
+                        }
                         SettingsToggle(
                             "Direct Lockscreen Actions",
                             "Torch, camera, alarms, and voice Q&A can start from the lockscreen.",
@@ -851,21 +882,12 @@ internal fun CapsuleSettingsScreen(
                         listOf("Music", "Photos / Gallery", "Browser", "Maps", "Messages").forEach { category ->
                             SettingsFeatureCard(
                                 category,
-                                when (category) {
-                                    "Music" -> "Spotify • YT Music • JioSaavn"
-                                    "Photos / Gallery" -> "Google Photos • Gallery"
-                                    "Browser" -> "Chrome • Firefox • Edge"
-                                    "Maps" -> "Google Maps • Waze"
-                                    else -> "Messages • WhatsApp"
-                                },
+                                selectedDefaultApps[category]?.let { "Selected: $it" } ?: "Choose an installed app for this category",
                                 "PICK",
                                 icon = "◉",
                                 accentPurple = true,
                             ) {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
+                                defaultAppsPicker = category
                             }
                         }
                     }
@@ -874,28 +896,29 @@ internal fun CapsuleSettingsScreen(
                     SettingsPanel {
                         Text("App Autostart After Restart", fontWeight = FontWeight.Bold)
                         Text(
-                            "ZERO listens for BOOT_COMPLETED and MY_PACKAGE_REPLACED to resume enabled services.",
+                            "When wake listening is enabled, ZERO handles BOOT_COMPLETED, QUICKBOOT_POWERON, and app replacement. Android 14+ may require you to tap a notification before microphone listening can resume.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(onClick = {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                    .setData(android.net.Uri.parse("package:${context.packageName}"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Text(
+                                when {
+                                    !WakeWordSettings.enabled(context) -> "AUTOSTART DISABLED"
+                                    Build.VERSION.SDK_INT >= 34 -> "AUTOSTART ARMED · TAP AFTER REBOOT"
+                                    else -> "AUTOSTART ENABLED"
+                                },
+                                Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
                             )
-                        }) { Text("Open Android App Settings") }
+                        }
                         Button(onClick = {
-                            val oemIntent = Intent("miui.intent.action.APP_PERM_EDITOR")
-                                .setPackage("com.miui.securitycenter")
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            runCatching { context.startActivity(oemIntent) }.onFailure {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                        .setData(android.net.Uri.parse("package:${context.packageName}"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }
+                            openAutostartSettings(context) { systemActionError = it }
                         }) { Text("Open OEM Autostart / Battery Settings") }
+                        systemActionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     }
                 }
                 SettingsSection.NotificationHub -> {
@@ -1011,6 +1034,14 @@ internal fun CapsuleSettingsScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Saved key · $id", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = {
+                                settingsScope.launch {
+                                    geminiSettingsMessage = "Testing key $id…"
+                                    geminiRouter.testApiKey(id)
+                                        .onSuccess { geminiSettingsMessage = "Key $id is valid and can reach Gemini." }
+                                        .onFailure { geminiSettingsMessage = it.message ?: "Key $id test failed." }
+                                }
+                            }) { Text("Test") }
+                            TextButton(onClick = {
                                 if (geminiRouter.removeApiKey(id)) {
                                     geminiKeyIds = geminiRouter.apiKeyIds()
                                     geminiSettingsMessage = "Gemini key removed from this device."
@@ -1024,8 +1055,7 @@ internal fun CapsuleSettingsScreen(
                     SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
                     SettingsPanel {
                         Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
-                        Text("Version 17.07.2007 · Made by @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Version ${BuildConfig.VERSION_NAME} · Made By Love❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Version 17.07.2007 • Made By Love ❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 SettingsSection.FloatingBot -> {
@@ -1117,6 +1147,51 @@ internal fun CapsuleSettingsScreen(
             dismissButton = { TextButton(onClick = { phraseEditorVisible = false }) { Text("Cancel", maxLines = 1, softWrap = false) } },
         )
     }
+
+    defaultAppsPicker?.let { category ->
+        DefaultAppsPickerSheet(
+            category = category,
+            selectedPackage = selectedDefaultApps[category],
+            onSelect = { packageName ->
+                settingsScope.launch {
+                    runCatching { defaultAppsRepository.select(category, packageName) }
+                        .onSuccess { systemActionError = "$category app saved." }
+                        .onFailure { systemActionError = it.message ?: "Default app could not be saved." }
+                }
+                defaultAppsPicker = null
+            },
+            onDismiss = { defaultAppsPicker = null },
+        )
+    }
+}
+
+private fun openAutostartSettings(context: Context, onError: (String) -> Unit) {
+    val packageUri = android.net.Uri.parse("package:${context.packageName}")
+    val manufacturer = Build.MANUFACTURER.lowercase(Locale.ROOT)
+    val candidates = when {
+        manufacturer in setOf("xiaomi", "redmi", "poco") -> listOf(
+            Intent("miui.intent.action.OP_AUTO_START").setPackage("com.miui.securitycenter"),
+            Intent("miui.intent.action.APP_PERM_EDITOR").setPackage("com.miui.securitycenter")
+                .putExtra("extra_pkgname", context.packageName),
+        )
+        manufacturer == "oppo" || manufacturer == "realme" -> listOf(
+            Intent("com.coloros.safecenter").setPackage("com.coloros.safecenter"),
+            Intent("com.oppo.safe").setPackage("com.coloros.safecenter"),
+        )
+        manufacturer == "vivo" || manufacturer == "iqoo" -> listOf(
+            Intent("com.vivo.permissionmanager.activity.BgStartUpManagerActivity").setPackage("com.vivo.permissionmanager"),
+            Intent("com.iqoo.secure").setPackage("com.iqoo.secure"),
+        )
+        else -> emptyList()
+    } + Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
+
+    val intent = candidates.firstOrNull { it.resolveActivity(context.packageManager) != null }
+    if (intent == null) {
+        onError("This device does not expose a compatible autostart or battery-optimization screen.")
+        return
+    }
+    runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        .onFailure { onError(it.message ?: "Autostart settings could not be opened.") }
 }
 
 private fun isZeroAccessibilityServiceEnabled(context: Context): Boolean {

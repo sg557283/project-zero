@@ -16,15 +16,15 @@ class BotBubblePositionStore(context: Context) {
 
     val position: Flow<BotBubblePosition> = dataStore.data.map { preferences ->
         BotBubblePosition(
-            xFraction = preferences[KEY_X]?.coerceIn(0f, 1f) ?: 0.88f,
-            yFraction = preferences[KEY_Y]?.coerceIn(0f, 1f) ?: 0.82f,
+            xFraction = preferences[KEY_X]?.coerceIn(-0.25f, 1.25f) ?: 0.88f,
+            yFraction = preferences[KEY_Y]?.coerceIn(-0.25f, 1.25f) ?: 0.82f,
         )
     }
 
     suspend fun save(xFraction: Float, yFraction: Float) {
         dataStore.edit { preferences ->
-            preferences[KEY_X] = xFraction.coerceIn(0f, 1f)
-            preferences[KEY_Y] = yFraction.coerceIn(0f, 1f)
+            preferences[KEY_X] = xFraction.coerceIn(-0.25f, 1.25f)
+            preferences[KEY_Y] = yFraction.coerceIn(-0.25f, 1.25f)
         }
     }
 

@@ -238,11 +238,13 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        applyLockscreenWindowSettings()
         pendingVoiceCommand.value = intent.getStringExtra(WakeWordSettings.EXTRA_COMMAND)
         pendingActionPage.value = intent.getStringExtra(ActionExecutor.EXTRA_OPEN_PAGE)
         recognitionStateMachine = OfflineRecognitionStateMachine { state ->
             runOnUiThread { offlineRecognitionState.value = state }
         }
+
         var runtimeReady by mutableStateOf(false)
         var startupFailure by mutableStateOf<String?>(null)
         var startupAttempt by mutableIntStateOf(0)
@@ -389,6 +391,19 @@ class MainActivity : FragmentActivity() {
                     onPageRequestConsumed = { pendingActionPage.value = null },
                 )
             }
+        }
+    }
+
+    private fun applyLockscreenWindowSettings() {
+        val enabled = getSharedPreferences("zero_lockscreen", Context.MODE_PRIVATE)
+            .getBoolean("show_bot", false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(enabled)
+            setTurnScreenOn(enabled)
+        } else {
+            @Suppress("DEPRECATION")
+            if (enabled) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
     }
 
@@ -603,6 +618,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyLockscreenWindowSettings()
         lifecycleScope.launch(Dispatchers.IO) {
             val voices = speechOutputController?.availableOfflineVoices().orEmpty()
             withContext(Dispatchers.Main) { offlineTtsVoices.value = voices }
@@ -896,6 +912,9 @@ private fun ZeroApp(
     var pendingOnlineContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
     var onlineRequestRunning by remember { mutableStateOf(false) }
     var onlineRequestJob by remember { mutableStateOf<Job?>(null) }
+    var continuousTalkActive by remember { mutableStateOf(false) }
+    var continuousTalkRevision by remember { mutableIntStateOf(0) }
+    var startContinuousTalk: () -> Unit = {}
     val lines = rememberSaveable(saver = chatSaver) { mutableStateListOf(ChatLine(true, "Hi, I'm ZERO. What can I do for you?")) }
     lateinit var dispatchCommand: (String, (() -> Unit)?) -> Unit
     lateinit var dispatchCommandInternal: (String, (() -> Unit)?, Boolean) -> Unit
@@ -951,12 +970,7 @@ private fun ZeroApp(
     }
 
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startListening({ spoken ->
-            if (isSpeechError(spoken)) notice = spoken else {
-                input = spoken
-                notice = null
-            }
-        }, { isListening = it })
+        if (granted) startContinuousTalk()
         else notice = "Microphone permission was denied. Typed commands still work offline."
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1328,7 +1342,26 @@ private fun ZeroApp(
                 }
                 return@commandDispatch
             }
-            else -> Unit
+            is AssistantIntent.CallContact -> {
+                pendingCallContactContinuation = onComplete
+                pendingCallContact = offlineIntent.name
+                pendingCallContactCandidates = emptyList()
+                pendingCallContactSearchComplete = false
+                if (!contactPermissionGranted) contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+                return@commandDispatch
+            }
+            is AssistantIntent.CloudQuery -> Unit
+            else -> {
+                val result = IntentActionExecutor(context).execute(offlineIntent)
+                val response = when (result) {
+                    is IntentActionResult.Completed -> result.message
+                    is IntentActionResult.NeedsUserAction -> result.message
+                    is IntentActionResult.ScreenRequestStarted -> result.message
+                }
+                showResult(command, response)
+                onComplete?.invoke()
+                return@commandDispatch
+            }
         }
         val deterministicCommand = CommandParser.parse(conversationMemory.resolveFollowUp(command))
         val isCompoundCommand = com.zero.assistant.core.MultitaskCommandExecutor.split(command).size > 1
@@ -1531,6 +1564,60 @@ private fun ZeroApp(
         }
     }
     val runCommand: (String) -> Unit = { dispatchCommand(it, null) }
+    startContinuousTalk = {
+        continuousTalkActive = true
+        startListening({ spoken ->
+            when {
+                conversationSession.isStopCommand(spoken) -> {
+                    continuousTalkActive = false
+                    conversationSession.completeIntent()
+                    notice = "Continuous Talk stopped."
+                }
+                isSpeechError(spoken) -> {
+                    continuousTalkActive = false
+                    notice = spoken
+                }
+                else -> {
+                    notice = null
+                    runCommand(spoken)
+                    continuousTalkRevision++
+                }
+            }
+        }, { isListening = it })
+    }
+    LaunchedEffect(continuousTalkActive, continuousTalkRevision, page, speechOutputStatus) {
+        if (!continuousTalkActive) return@LaunchedEffect
+        if (page != Page.Home) {
+            continuousTalkActive = false
+            stopListening()
+            return@LaunchedEffect
+        }
+        if (continuousTalkRevision == 0) {
+            delay(12_000L)
+            if (continuousTalkActive && isListening) {
+                continuousTalkActive = false
+                stopListening()
+                notice = "Continuous Talk ended after 12 seconds without another command."
+            }
+            return@LaunchedEffect
+        }
+        if (speechOutput && speechOutputStatus == SpeechOutputStatus.Speaking) {
+            snapshotFlow { speechOutputStatus }.first { it != SpeechOutputStatus.Speaking }
+        }
+        if (pendingContactVoicePrompt != null || pendingMessageRecipient != null ||
+            pendingCallContact != null || pendingIntentWhatsApp != null || pendingOnlineQuestion != null
+        ) {
+            continuousTalkActive = false
+            return@LaunchedEffect
+        }
+        startContinuousTalk()
+        delay(12_000L)
+        if (continuousTalkActive && isListening) {
+            continuousTalkActive = false
+            stopListening()
+            notice = "Continuous Talk ended after 12 seconds without another command."
+        }
+    }
     fun onNotificationReply(item: ImportantNotificationItem, useAiDraft: Boolean) {
         if (useAiDraft) {
             val result = NotificationReplyExecutor(context).reply(item.key, "", useAiDraft)
@@ -1588,28 +1675,46 @@ private fun ZeroApp(
         Scaffold(containerColor = background, topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        when (page) {
-                            Page.Home -> "ZERO-Assist"
-                            Page.Settings -> "System Settings"
-                            Page.SpeechModels -> "Voice Library"
-                            Page.VoiceStudio -> "Offline Voice Studio"
-                            Page.Scanner -> "Offline OCR"
-                            Page.Planner -> "Planner"
-                            Page.BatteryAlerts -> "Battery Alerts"
-                            Page.Notes -> "Notes"
-                            Page.MyShortcuts -> "My Shortcuts"
-                            Page.LocalUtilities -> "Local utilities"
-                            Page.Dashboard -> "Privacy & system"
-                            Page.Vault -> "ZERO Vault"
-                            Page.Emergency -> "Emergency Quick Mode"
-                            Page.Diagnostics -> "System Health & Diagnostics"
-                            Page.TriggerTest -> "Gesture & Shortcut Test"
-                            else -> page.name
-                        },
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.sp,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            when (page) {
+                                Page.Home -> "ZERO-Assist"
+                                Page.Settings -> "System Settings"
+                                Page.SpeechModels -> "Voice Library"
+                                Page.VoiceStudio -> "Offline Voice Studio"
+                                Page.Scanner -> "Offline OCR"
+                                Page.Planner -> "Planner"
+                                Page.BatteryAlerts -> "Battery Alerts"
+                                Page.Notes -> "Notes"
+                                Page.MyShortcuts -> "My Shortcuts"
+                                Page.LocalUtilities -> "Local utilities"
+                                Page.Dashboard -> "Privacy & system"
+                                Page.Vault -> "ZERO Vault"
+                                Page.Emergency -> "Emergency Quick Mode"
+                                Page.Diagnostics -> "System Health & Diagnostics"
+                                Page.TriggerTest -> "Gesture & Shortcut Test"
+                                else -> page.name
+                            },
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.sp,
+                        )
+                        if (page == Page.Home) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Text(
+                                    if (wakeWordActive) "HYBRID AI" else "OFFLINE READY",
+                                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
                 },
                 navigationIcon = {
                     if (page != Page.Home) {
@@ -1621,7 +1726,6 @@ private fun ZeroApp(
                 },
                 actions = {
                     if (page == Page.Home) {
-                        TextButton(onClick = { navigateTo(Page.History) }) { Text("History", maxLines = 1, softWrap = false) }
                         IconButton(onClick = { navigateTo(Page.Settings) }) { Icon(Icons.Default.Settings, "Settings") }
                     }
                 },
@@ -1664,16 +1768,17 @@ private fun ZeroApp(
                         }
                     },
                     onMic = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            startListening({ spoken ->
-                                if (isSpeechError(spoken)) notice = spoken else {
-                                    notice = null
-                                    runCommand(spoken)
-                                }
-                            }, { isListening = it })
+                        if (continuousTalkActive) {
+                            continuousTalkActive = false
+                            stopListening()
+                            notice = "Continuous Talk stopped."
+                        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            continuousTalkRevision = 0
+                            startContinuousTalk()
                         } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
                     },
                     onStopListening = {
+                        continuousTalkActive = false
                         if (wakeWordEnabled) stopBackgroundListening()
                         stopListening()
                     },
@@ -2132,6 +2237,7 @@ private fun HomeScreen(
     onAvatarSettings: () -> Unit,
     onAvatarStyleSelected: (BotAvatarStyle) -> Unit,
 ) {
+    val context = LocalContext.current
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
     var importantExpanded by rememberSaveable { mutableStateOf(true) }
     var showOrbStyleSwitcher by rememberSaveable { mutableStateOf(false) }
@@ -2153,35 +2259,6 @@ private fun HomeScreen(
                 .padding(horizontal = 16.dp).padding(bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "ZERO",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp,
-                )
-                Spacer(Modifier.width(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                ) {
-                    Text(
-                        if (wakeWordServiceActive) "HYBRID AI" else "OFFLINE READY",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { onNavigate(Page.Settings) }) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurface)
-                }
-            }
             Box(
                 Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp)
                     .background(
@@ -2305,6 +2382,13 @@ private fun HomeScreen(
                 maxLines = 1,
                 softWrap = false,
             )
+            HomeCallingBlockCard(
+                modifier = Modifier.fillMaxWidth(),
+                onOpenDialer = {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_DIAL)) }
+                        .onFailure { Toast.makeText(context, "The dialer could not be opened.", Toast.LENGTH_SHORT).show() }
+                },
+            )
             if (wakeWordEnabled && !wakeWordServiceActive && wakeWordError != null) {
                 Text(wakeWordError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
             }
@@ -2425,6 +2509,48 @@ private fun HomeScreen(
             onVault = { onNavigate(Page.Vault) },
             onMic = if (isListening) onStopListening else onMic,
         )
+    }
+}
+
+@Composable
+private fun HomeCallingBlockCard(
+    modifier: Modifier = Modifier,
+    onOpenDialer: () -> Unit,
+) {
+    ZeroGlassCard(modifier = modifier) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Calling Hub", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = onOpenDialer) { Text("Open Dialer") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Missed · Unavailable", "Voicemail · Unavailable", "Blocked · Unavailable").forEach { label ->
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            label,
+                            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            Text(
+                "Call-log, voicemail, and blocked-call data are not available without additional device permissions.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -3076,15 +3202,29 @@ private fun openApp(context: Context, app: AppTarget): String {
         AppTarget.Facebook -> launcherIntent(context, "com.facebook.katana")
         AppTarget.Instagram -> launcherIntent(context, "com.instagram.android")
         AppTarget.WhatsApp -> launcherIntent(context, "com.whatsapp")
-        AppTarget.Music -> launcherIntent(context, "com.spotify.music")
+        AppTarget.Music -> defaultAppIntent(context, "Music", Intent(Intent.ACTION_VIEW).setType("audio/*"))
+            ?: launcherIntent(context, "com.spotify.music")
             ?: launcherIntent(context, "com.google.android.music")
             ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com")).addCategory(Intent.CATEGORY_BROWSABLE)
-        AppTarget.Maps -> launcherIntent(context, "com.google.android.apps.maps") ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
-        AppTarget.Browser -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
+        AppTarget.Maps -> defaultAppIntent(context, "Maps", Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")))
+            ?: launcherIntent(context, "com.google.android.apps.maps") ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
+        AppTarget.Browser -> defaultAppIntent(
+            context,
+            "Browser",
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).addCategory(Intent.CATEGORY_BROWSABLE),
+        ) ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
         AppTarget.Phone -> Intent(Intent.ACTION_DIAL)
-        AppTarget.Messages -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
+        AppTarget.Messages -> defaultAppIntent(
+            context,
+            "Messages",
+            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", "", null)),
+        ) ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
         AppTarget.Calculator -> launcherIntent(context, "com.google.android.calculator") ?: launcherIntent(context, "com.android.calculator2")
-        AppTarget.Gallery -> Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+        AppTarget.Gallery -> defaultAppIntent(
+            context,
+            "Photos / Gallery",
+            Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),
+        ) ?: Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
         AppTarget.Scanner, AppTarget.Notes, AppTarget.Vault -> null
     } ?: return "That app isn't available on this device."
     if (intent.resolveActivity(context.packageManager) == null) return "That app isn't available on this device."
@@ -3102,6 +3242,10 @@ private fun openApp(context: Context, app: AppTarget): String {
 
 private fun launcherIntent(context: Context, packageName: String): Intent? =
     context.packageManager.getLaunchIntentForPackage(packageName)
+
+private fun defaultAppIntent(context: Context, category: String, intent: Intent): Intent? =
+    com.zero.assistant.data.DefaultAppsRepository(context).packageFor(category)
+        ?.let { intent.setPackage(it) }
 
 private fun toggleFlashlight(context: Context): String = TorchController.toggle(context).fold(
     onSuccess = { enabled -> if (enabled) "Flashlight is on." else "Flashlight is off." },

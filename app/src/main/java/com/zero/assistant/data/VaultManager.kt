@@ -38,6 +38,7 @@ data class VaultFile(
     val folderId: String = "",
     val trashedMillis: Long = 0L,
     val sourceUri: String? = null,
+    val hidden: Boolean = false,
 )
 
 data class VaultFolder(val id: String, val name: String, val modifiedMillis: Long)
@@ -280,6 +281,12 @@ class VaultManager(context: Context) {
 
     fun restore(file: VaultFile): Result<Unit> = runCatching {
         saveManifest(files().map { if (it.id == file.id) it.copy(trashedMillis = 0L) else it })
+    }
+
+    fun setHidden(file: VaultFile, hidden: Boolean): Result<Unit> = runCatching {
+        val manifest = readManifest()
+        check(manifest.any { it.id == file.id }) { "This file is no longer in the Vault." }
+        saveManifest(manifest.map { if (it.id == file.id) it.copy(hidden = hidden) else it })
     }
 
     fun permanentlyDelete(file: VaultFile): Result<Unit> = runCatching {

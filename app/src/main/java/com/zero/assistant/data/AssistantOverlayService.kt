@@ -21,7 +21,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -133,9 +132,9 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         bubbleScope.launch {
             val saved = positionStore.position.first()
             bubbleX = (service.resources.displayMetrics.widthPixels * saved.xFraction).toInt()
-                .coerceIn(dp(12), service.resources.displayMetrics.widthPixels - dp(72))
+                .coerceIn(-dp(30), service.resources.displayMetrics.widthPixels - dp(30))
             bubbleY = (service.resources.displayMetrics.heightPixels * saved.yFraction).toInt()
-                .coerceIn(dp(12), service.resources.displayMetrics.heightPixels - dp(72))
+                .coerceIn(-dp(30), service.resources.displayMetrics.heightPixels - dp(30))
         }
     }
 
@@ -304,21 +303,25 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                             },
                             onDrag = { _, dragAmount ->
                                 bubbleParams?.let { params ->
-                                    bubbleX = (bubbleX + dragAmount.x).toInt().coerceIn(dp(12), service.resources.displayMetrics.widthPixels - dp(72))
-                                    bubbleY = (bubbleY + dragAmount.y).toInt().coerceIn(dp(12), service.resources.displayMetrics.heightPixels - dp(72))
+                                    val bubbleSize = dp(60)
+                                    val screenWidth = service.resources.displayMetrics.widthPixels
+                                    val screenHeight = service.resources.displayMetrics.heightPixels
+                                    bubbleX = (bubbleX + dragAmount.x).toInt().coerceIn(-bubbleSize, screenWidth)
+                                    bubbleY = (bubbleY + dragAmount.y).toInt().coerceIn(-bubbleSize, screenHeight)
                                     params.x = bubbleX
                                     params.y = bubbleY
-                                    val screenHeight = service.resources.displayMetrics.heightPixels
                                     val targetY = screenHeight - dp(80)
-                                    val targetX = service.resources.displayMetrics.widthPixels / 2f
-                                    val bubbleCenterX = bubbleX + dp(30)
-                                    val bubbleCenterY = bubbleY + dp(30)
-                                    val distance = kotlin.math.sqrt(
-                                        (bubbleCenterX - targetX) * (bubbleCenterX - targetX) +
-                                            (bubbleCenterY - targetY) * (bubbleCenterY - targetY)
+                                    val targetX = screenWidth / 2f
+                                    val nearDismiss = BotBubbleDragPolicy.isInDismissZone(
+                                        bubbleX.toFloat(),
+                                        bubbleY.toFloat(),
+                                        bubbleSize.toFloat(),
+                                        targetX,
+                                        targetY.toFloat(),
+                                        dp(48).toFloat(),
                                     )
                                     val wasNearDismiss = dragNearDismiss
-                                    dragNearDismiss = distance <= dp(48)
+                                    dragNearDismiss = nearDismiss
                                     if (dragNearDismiss && !wasNearDismiss) {
                                         view?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                                     }
@@ -331,13 +334,22 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                 if (dragNearDismiss) {
                                     dragNearDismiss = false
                                     dismiss()
-                                } else snapBubbleToEdge()
+                                } else if (BotBubbleDragPolicy.isMoreThanHalfOffScreen(
+                                        bubbleX,
+                                        bubbleY,
+                                        dp(60),
+                                        service.resources.displayMetrics.widthPixels,
+                                        service.resources.displayMetrics.heightPixels,
+                                    )
+                                ) {
+                                    dismiss()
+                                } else saveBubblePosition()
                             },
                             onDragCancel = {
                                 dragging = false
                                 dismissTargetVisible = false
                                 dragNearDismiss = false
-                                snapBubbleToEdge()
+                                saveBubblePosition()
                             },
                         )
                     },
@@ -435,8 +447,11 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         } else {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         }
-        val lockscreenFlags = if (isDeviceLocked())
-            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED else 0
+        val showOnLockscreen = service.getSharedPreferences("zero_lockscreen", android.content.Context.MODE_PRIVATE)
+            .getBoolean("show_bot", false)
+        val lockscreenFlags = if (isDeviceLocked() && showOnLockscreen) {
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        } else 0
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -468,33 +483,15 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         WakeWordSettings.requestBargeIn(service)
     }
 
-    private fun snapBubbleToEdge() {
-        val params = bubbleParams ?: bubbleParamsForCurrentView() ?: return
+    private fun saveBubblePosition() {
+        if (bubbleParams == null && bubbleParamsForCurrentView() == null) return
         val screenWidth = service.resources.displayMetrics.widthPixels
-        val bubbleSize = dp(60)
-        val margin = dp(12)
-        val targetX = if (bubbleX + bubbleSize / 2f < screenWidth / 2f) margin else screenWidth - bubbleSize - margin
         val screenHeight = service.resources.displayMetrics.heightPixels
-        if (bubbleY + bubbleSize > screenHeight - dp(24)) {
-            dismiss()
-            return
-        }
         bubbleScope.launch {
-            val anim = Animatable(bubbleX.toFloat())
-            anim.animateTo(targetX.toFloat(), tween(durationMillis = 220)) {
-                bubbleX = value.toInt()
-                bubbleParams?.let { current ->
-                    current.x = bubbleX
-                    current.y = bubbleY
-                    runCatching { windowManager.updateViewLayout(view, current) }
-                }
-            }
-            bubbleScope.launch {
-                positionStore.save(
-                    bubbleX.toFloat() / screenWidth.toFloat(),
-                    bubbleY.toFloat() / screenHeight.toFloat(),
-                )
-            }
+            positionStore.save(
+                bubbleX.toFloat() / screenWidth.toFloat(),
+                bubbleY.toFloat() / screenHeight.toFloat(),
+            )
         }
     }
 

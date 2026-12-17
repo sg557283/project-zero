@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ZeroApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.zero.assistant.data.DefaultAppsRepository(this)
         processStartElapsedMs = SystemClock.elapsedRealtime()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, failure ->

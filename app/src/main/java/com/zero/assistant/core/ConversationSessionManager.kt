@@ -24,12 +24,19 @@ class ConversationSessionManager(
         expiresAtMillis = null
     }
 
+    fun isStopCommand(text: String): Boolean =
+        text.trim().lowercase(java.util.Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim() in STOP_COMMANDS
+
     fun remainingMillis(): Long {
         val expiresAt = expiresAtMillis ?: return 0L
         return (expiresAt - clockMillis()).coerceAtLeast(0L)
     }
 
     companion object {
-        const val DEFAULT_FOLLOW_UP_WINDOW_MILLIS = 8_000L
+        const val DEFAULT_FOLLOW_UP_WINDOW_MILLIS = 12_000L
+        private val STOP_COMMANDS = setOf("stop", "bye", "band karo")
     }
 }

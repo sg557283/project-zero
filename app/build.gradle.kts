@@ -15,10 +15,10 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val zeroKeyStorePath = System.getenv("ZERO_KEYSTORE_PATH")?.takeIf(String::isNotBlank)
-val zeroKeyStorePassword = System.getenv("ZERO_KEYSTORE_PASSWORD")?.takeIf(String::isNotBlank)
-val zeroKeyAlias = System.getenv("ZERO_KEY_ALIAS")?.takeIf(String::isNotBlank)
-val zeroKeyPassword = System.getenv("ZERO_KEY_PASSWORD")?.takeIf(String::isNotBlank)
+val zeroKeyStorePath = (System.getenv("ZERO_KEYSTORE_PATH") ?: System.getenv("KEYSTORE_PATH"))?.takeIf(String::isNotBlank)
+val zeroKeyStorePassword = (System.getenv("ZERO_KEYSTORE_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD"))?.takeIf(String::isNotBlank)
+val zeroKeyAlias = (System.getenv("ZERO_KEY_ALIAS") ?: System.getenv("KEY_ALIAS"))?.takeIf(String::isNotBlank)
+val zeroKeyPassword = (System.getenv("ZERO_KEY_PASSWORD") ?: System.getenv("KEY_PASSWORD"))?.takeIf(String::isNotBlank)
 val hasAnyReleaseSigningValue = listOf(
     zeroKeyStorePath,
     zeroKeyStorePassword,
@@ -66,15 +66,15 @@ android {
                 showStackTraces = true
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             }
-            signingConfigs {
-                if (hasCompleteReleaseSigning) {
-                    create("release") {
-                        storeFile = file(requireNotNull(zeroKeyStorePath))
-                        storePassword = requireNotNull(zeroKeyStorePassword)
-                        keyAlias = requireNotNull(zeroKeyAlias)
-                        keyPassword = requireNotNull(zeroKeyPassword)
-                    }
-                }
+        }
+    }
+    signingConfigs {
+        if (hasCompleteReleaseSigning) {
+            create("release") {
+                storeFile = file(requireNotNull(zeroKeyStorePath))
+                storePassword = requireNotNull(zeroKeyStorePassword)
+                keyAlias = requireNotNull(zeroKeyAlias)
+                keyPassword = requireNotNull(zeroKeyPassword)
             }
         }
     }
@@ -91,11 +91,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (hasCompleteReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = if (hasCompleteReleaseSigning) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -111,10 +107,12 @@ android {
 }
 
 android.applicationVariants.configureEach {
-    if (buildType.name == "debug") {
-        outputs.configureEach {
-            if (this is com.android.build.gradle.api.ApkVariantOutput) {
-                outputFileName = "Zero-Assist.apk"
+    outputs.configureEach {
+        if (this is com.android.build.gradle.api.ApkVariantOutput) {
+            outputFileName = when (buildType.name) {
+                "debug" -> "Zero-Assist.apk"
+                "release" -> "ZERO-Assist-release-signed.apk"
+                else -> outputFileName
             }
         }
     }

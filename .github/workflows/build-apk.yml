@@ -37,22 +37,52 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build debug and release APKs
-        run: ./gradlew assembleDebug assembleRelease
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/zero-release.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo "All four release-signing secrets must be set together." >&2
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          else
+            KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            KEY_ALIAS="zero-release"
+            KEY_PASSWORD="$KEYSTORE_PASSWORD"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASSWORD" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=ZERO-Assist"
+          fi
+          printf 'ZERO_KEYSTORE_PATH=%s\n' "$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          printf 'ZERO_KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          printf 'ZERO_KEY_ALIAS=%s\n' "$KEY_ALIAS" >> "$GITHUB_ENV"
+          printf 'ZERO_KEY_PASSWORD=%s\n' "$KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Package validated debug ZIP
-        run: ./gradlew packageDebugZip
+      - name: Build signed release APK and bundle
+        run: ./gradlew assembleRelease bundleRelease
 
-      - name: Upload APKs
+      - name: Verify release APK signature
+        run: |
+          APK="app/build/outputs/apk/release/ZERO-Assist-release-signed.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          test -s "app/build/outputs/bundle/release/app-release.aab"
+
+      - name: Upload Play Store release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ZERO-Assist-APKs
-          path: app/build/outputs/apk/**/*.apk
-          if-no-files-found: error
-
-      - name: Upload validated debug ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: ZERO-Assist-ZIP
-          path: app/build/downloadable/Zero-Assistant.zip
+          name: ZERO-Assist-Release
+          path: |
+            app/build/outputs/apk/release/ZERO-Assist-release-signed.apk
+            app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error

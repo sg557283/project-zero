@@ -113,7 +113,6 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
         require(cleanKey.length in MIN_KEY_LENGTH..MAX_KEY_LENGTH) { "Enter a valid Gemini API key." }
         val existing = loadKeys()
         require(existing.none { it == cleanKey }) { "That Gemini API key is already saved." }
-        require(existing.size < MAX_KEYS) { "Remove a key before adding another (maximum $MAX_KEYS)." }
         val updated = JSONArray().apply {
             (existing + cleanKey).forEach { put(encrypt(it)) }
         }
@@ -131,6 +130,26 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
     }
 
     fun conversationSnapshot(): List<ConversationMessage> = memory.snapshot()
+
+    suspend fun testApiKey(id: String): Result<Unit> = try {
+        val apiKey = synchronized(this) { loadKeys().firstOrNull { keyId(it) == id } }
+            ?: throw IllegalArgumentException("That Gemini key is no longer saved.")
+        request(
+            apiKey = apiKey,
+            prompt = "Reply with OK.",
+            searchGrounded = false,
+            onSentence = null,
+            spokenResponse = false,
+            includeConversation = false,
+            inlineImage = null,
+            responseMimeType = null,
+        )
+        Result.success(Unit)
+    } catch (failure: CancellationException) {
+        throw failure
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
 
     suspend fun parseWhatsAppMessage(prompt: String): Result<Pair<String, String>> = try {
         val response = route(
@@ -610,7 +629,6 @@ class GeminiRouterRepository(context: Context) : AssistantAiProvider {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
         const val MODEL = "gemini-2.5-flash"
-        const val MAX_KEYS = 10
         const val MIN_KEY_LENGTH = 20
         const val MAX_KEY_LENGTH = 256
         const val MIN_IV_SIZE = 12

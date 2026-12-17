@@ -16,7 +16,7 @@ import com.zero.assistant.R
 
 class WakeWordBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
+        if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ACTION_QUICKBOOT_POWERON)) return
         if (!WakeWordSettings.enabled(context)) return
         WakeWordSettings.setActive(context, false)
         val microphoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -59,6 +59,7 @@ class WakeWordBootReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
         const val RESUME_CHANNEL_ID = "zero_voice_resume"
         private const val RESUME_NOTIFICATION_ID = 7102
         private const val RESUME_REQUEST_CODE = 7102

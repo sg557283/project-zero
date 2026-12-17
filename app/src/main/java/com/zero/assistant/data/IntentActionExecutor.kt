@@ -357,6 +357,28 @@ class IntentActionExecutor(context: Context) {
     }
 
     private fun openApp(requestedName: String): IntentActionResult {
+        val selectedCategory = when (normalizeName(requestedName)) {
+            "music" -> "Music"
+            "photos gallery", "gallery", "photos" -> "Photos / Gallery"
+            "browser" -> "Browser"
+            "maps", "map" -> "Maps"
+            "messages", "messaging" -> "Messages"
+            else -> null
+        }
+        selectedCategory?.let { category ->
+            val selectedPackage = DefaultAppsRepository(appContext).packageFor(category)
+            if (selectedPackage != null) {
+                val intent = when (category) {
+                    "Music" -> Intent(Intent.ACTION_VIEW).setType("audio/*")
+                    "Photos / Gallery" -> Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+                    "Browser" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                    "Maps" -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
+                    else -> Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", "", null))
+                }.setPackage(selectedPackage)
+                return launch(intent, "Opening ${category.lowercase()} in your selected app.")
+            }
+        }
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val best = runCatching {
             appContext.packageManager.queryIntentActivities(launcherIntent, 0)
