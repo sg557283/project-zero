@@ -860,6 +860,12 @@ internal fun CapsuleSettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        SettingsToggle(
+                            "Reduce motion",
+                            "Keep the orb and suggestion rail static.",
+                            reducedMotion,
+                            onCheckedChange = onReducedMotion,
+                        )
                     }
                 }
                 SettingsSection.LockscreenIntegration -> {
