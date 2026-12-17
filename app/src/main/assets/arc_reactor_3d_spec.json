@@ -1,0 +1,81 @@
+{
+  "id": "iron_arc_reactor_3d",
+  "name": "3D Stipple Arc Reactor",
+  "mode": "PUMPING_3D_REACTOR",
+  "palette": {
+    "void_bg": "#06090F",
+    "core_white_mint": "#E0FFF9",
+    "plasma_teal": "#00F5D4",
+    "coil_cyan_blue": "#38BDF8",
+    "mid_indigo": "#6366F1",
+    "outer_violet": "#8B5CF6",
+    "deep_purple_rim": "#5B21B6",
+    "stipple_spark": "#67E8F9"
+  },
+  "layers": [
+    {
+      "name": "outer_violet_chassis",
+      "radius_ratio": 0.96,
+      "inner_ratio": 0.84,
+      "segments": 24,
+      "rivet_dots": 8,
+      "stipple_density": 0.75,
+      "color_start": "#8B5CF6",
+      "color_end": "#5B21B6",
+      "rotation_deg_per_sec": 6.0,
+      "z_elevation_dp": 2.0
+    },
+    {
+      "name": "electromagnetic_coil_turbine",
+      "radius_ratio": 0.82,
+      "inner_ratio": 0.62,
+      "coil_count": 16,
+      "coil_wire_striations": 9,
+      "stipple_density": 0.9,
+      "color_start": "#38BDF8",
+      "color_end": "#8B5CF6",
+      "rotation_deg_per_sec": -14.0,
+      "z_elevation_dp": 6.0
+    },
+    {
+      "name": "oval_vent_ring",
+      "radius_ratio": 0.59,
+      "inner_ratio": 0.46,
+      "oval_pills_per_quadrant": 5,
+      "quadrant_anchor_nodes": 4,
+      "color_start": "#00F5D4",
+      "color_end": "#38BDF8",
+      "rotation_deg_per_sec": 20.0,
+      "z_elevation_dp": 10.0
+    },
+    {
+      "name": "inner_containment_clamps",
+      "radius_ratio": 0.44,
+      "inner_ratio": 0.28,
+      "radial_struts": 6,
+      "color": "#00F5D4",
+      "rotation_deg_per_sec": -10.0,
+      "z_elevation_dp": 14.0
+    },
+    {
+      "name": "plasma_energy_core",
+      "radius_ratio": 0.26,
+      "core_center": "#E0FFF9",
+      "core_mid": "#00F5D4",
+      "core_outer_glow": "#0D9488",
+      "stipple_grain": true,
+      "z_elevation_dp": 18.0
+    }
+  ],
+  "physics_3d": {
+    "perspective_camera_distance": 12.0,
+    "idle_tilt_x_deg": 10.0,
+    "idle_tilt_y_deg": 10.0,
+    "gyroscope_parallax_enabled": true,
+    "idle_pump_scale_min": 0.97,
+    "idle_pump_scale_max": 1.03,
+    "speaking_pump_scale_max": 1.11,
+    "thinking_speed_multiplier": 2.4,
+    "ambient_star_particles": 45
+  }
+}

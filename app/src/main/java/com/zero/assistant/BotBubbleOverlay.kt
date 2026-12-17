@@ -51,7 +51,9 @@ internal fun BotBubbleOverlay(
     onSingleTap: () -> Unit,
     onDoubleTap: () -> Unit,
     onLongPressAction: (RadialBubbleAction) -> Unit = {},
+    sensitiveAppForeground: Boolean = false,
 ) {
+    if (sensitiveAppForeground) return
     val context = LocalContext.current
     val transition = rememberInfiniteTransition(label = "bubble-glow")
     val glowPhase by transition.animateFloat(
@@ -96,8 +98,6 @@ internal fun BotBubbleOverlay(
             BotAvatarFace(
                 style = BotAvatarPreferences.style(context),
                 state = state,
-                imageUri = BotAvatarPreferences.imageUri(context),
-                customMotion = BotAvatarPreferences.customMotion(context),
                 amplitude = amplitude,
                 reduceMotion = reduceMotion,
                 modifier = Modifier.size(52.dp),

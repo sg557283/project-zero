@@ -123,6 +123,7 @@
         <service
             android:name=".data.ZeroAccessibilityService"
             android:exported="false"
+            android:label="@string/zero_screen_accessibility_service_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -132,6 +133,7 @@
         <service
             android:name=".data.VolumeAccessibilityService"
             android:exported="false"
+            android:label="@string/zero_volume_accessibility_service_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Toast
 import com.zero.assistant.data.ActionExecutor
+import com.zero.assistant.data.SensitiveAppPolicy
 import com.zero.assistant.data.WakeWordSettings
 
 class FloatingBotOverlayService : Service() {
@@ -35,12 +36,24 @@ class FloatingBotOverlayService : Service() {
             ACTION_TOGGLE -> if (faceView == null || isDismissing) showBot() else dismissBot()
             ACTION_SHOW -> showBot()
             ACTION_HIDE -> dismissBot()
+            ACTION_HIDE_SENSITIVE -> {
+                setVisible(this, false)
+                removeFaceView()
+                stopSelf()
+            }
             else -> stopSelf(startId)
         }
         return START_NOT_STICKY
     }
 
     private fun showBot() {
+        if (SensitiveAppPolicy.sensitiveForegroundApp) {
+            Log.i(TAG, "Floating bot suppressed in a protected payment or installer app.")
+            setVisible(this, false)
+            removeFaceView()
+            stopSelf()
+            return
+        }
         if (faceView != null || !Settings.canDrawOverlays(this)) {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Allow ZERO to display over other apps, then press both volume keys again.", Toast.LENGTH_LONG).show()
@@ -62,7 +75,7 @@ class FloatingBotOverlayService : Service() {
             onTap = { executeBubble(BotBubbleAction.Voice) },
             onDragBy = ::dragVertically,
         )
-        face.setAvatar(BotAvatarPreferences.style(this), BotAvatarPreferences.imageUri(this))
+        face.setAvatar(BotAvatarPreferences.style(this))
         val params = createLayoutParams()
         try {
             manager.addView(face, params)
@@ -154,7 +167,6 @@ class FloatingBotOverlayService : Service() {
         try {
             val result = ActionExecutor.executeBotBubble(this, action)
             if (isFailure(result)) face.setExpression(BotFaceMode.Idle)
-            else face.playWinkAnimation()
         } catch (failure: SecurityException) {
             Log.e(TAG, "Floating bot action was blocked by Android.", failure)
             face.setExpression(BotFaceMode.Idle)
@@ -164,7 +176,7 @@ class FloatingBotOverlayService : Service() {
             face.setExpression(BotFaceMode.Idle)
             WakeWordSettings.updateAssistantPanel(this, "No app is available for that action.", 5_000L)
         } finally {
-            face.postDelayed({ face.setExpression(BotFaceMode.Idle) }, WINK_DURATION_MS)
+            face.postDelayed({ face.setExpression(BotFaceMode.Idle) }, SUCCESS_DISPLAY_DURATION_MS)
         }
     }
 
@@ -173,10 +185,7 @@ class FloatingBotOverlayService : Service() {
     }
 
     private fun refreshAvatar() {
-        faceView?.setAvatar(
-            BotAvatarPreferences.style(this),
-            BotAvatarPreferences.imageUri(this),
-        )
+        faceView?.setAvatar(BotAvatarPreferences.style(this))
     }
 
     private fun createLayoutParams(): WindowManager.LayoutParams {
@@ -231,10 +240,11 @@ class FloatingBotOverlayService : Service() {
         private const val ACTION_TOGGLE = "com.zero.assistant.action.TOGGLE_FLOATING_BOT"
         private const val ACTION_SHOW = "com.zero.assistant.action.SHOW_FLOATING_BOT"
         private const val ACTION_HIDE = "com.zero.assistant.action.HIDE_FLOATING_BOT"
+        private const val ACTION_HIDE_SENSITIVE = "com.zero.assistant.action.HIDE_FLOATING_BOT_SENSITIVE"
         private const val COLLAPSED_SIZE_DP = 60
         private const val EXPANDED_WIDTH_DP = 330
         private const val EXPANDED_HEIGHT_DP = 300
-        private const val WINK_DURATION_MS = 900L
+        private const val SUCCESS_DISPLAY_DURATION_MS = 900L
         @Volatile private var runningService: FloatingBotOverlayService? = null
 
         fun hasOverlayPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
@@ -255,6 +265,10 @@ class FloatingBotOverlayService : Service() {
 
         fun hide(context: Context) {
             start(context, ACTION_HIDE)
+        }
+
+        fun hideForSensitiveApp(context: Context) {
+            start(context, ACTION_HIDE_SENSITIVE)
         }
 
         fun updateExpression(context: Context, mode: String?) {
@@ -311,7 +325,7 @@ class FloatingBotOverlayService : Service() {
                 .apply()
         }
 
-        private fun isVisible(context: Context): Boolean =
+        internal fun isVisible(context: Context): Boolean =
             context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(KEY_VISIBLE, false)
     }
 }

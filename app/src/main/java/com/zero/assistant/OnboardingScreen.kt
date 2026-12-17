@@ -222,7 +222,7 @@ internal fun OnboardingScreen(
                         }
                     }
                     item {
-                        SetupSwitch("Volume-key shortcut", "Volume Up + Volume Down is handled by ZERO Accessibility when you enable it.", volumeEnabled) { enabled ->
+                        SetupSwitch("Volume-key shortcut", "Volume Up + Volume Down is handled by ZERO Volume Shortcut; it does not read screen content.", volumeEnabled) { enabled ->
                             volumeEnabled = enabled
                             HardwareActivationSettings.setVolumePairEnabled(context, enabled)
                             if (enabled) showAccessibilityDisclosure = true
@@ -281,8 +281,8 @@ internal fun OnboardingScreen(
                     }
                     item {
                         PermissionSetupRow(
-                            title = "Accessibility actions",
-                            description = "Optional Back/Home, tap, scroll, screenshot, lock, and notification controls.",
+                            title = "Screen actions and reading",
+                            description = "Optional user-requested screen actions and reading. Reading pauses in Play Store, payment, bank, UPI, and wallet apps.",
                             granted = accessibilityGranted,
                             actionLabel = "Review disclosure",
                             onClick = { showAccessibilityDisclosure = true },
@@ -324,6 +324,7 @@ internal fun OnboardingScreen(
 
     if (showAccessibilityDisclosure) {
         AccessibilityDisclosureDialog(
+            accessibilityEnabled = isAnyZeroAccessibilityServiceEnabled(context),
             onAccept = {
                 showAccessibilityDisclosure = false
                 openSystemSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -399,7 +400,7 @@ private fun isAccessibilityEnabled(context: Context): Boolean {
     return manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
         .any { service ->
             service.resolveInfo.serviceInfo.packageName == context.packageName &&
-                service.resolveInfo.serviceInfo.name == "com.zero.assistant.data.VolumeAccessibilityService"
+                    service.resolveInfo.serviceInfo.name == "com.zero.assistant.data.ZeroAccessibilityService"
         }
 }
 

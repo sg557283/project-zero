@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="zero_accessibility_service_description">ZERO uses accessibility for user-requested screen actions after a wake phrase and for deliberate simultaneous Volume Up and Volume Down activation. It does not read ordinary accessibility events. Text entry requires confirmation, and screen actions are blocked while the device is locked.</string>
+    <string name="zero_screen_accessibility_service_name">ZERO Screen Actions</string>
+    <string name="zero_screen_accessibility_service_description">Optional service for explicit, user-requested screen actions and screen reading. ZERO reads screen content only for a requested action and pauses reading in Play Store, payment, bank, UPI, and wallet apps. Text entry requires confirmation, and actions are blocked while the device is locked.</string>
+    <string name="zero_volume_accessibility_service_name">ZERO Volume Shortcut</string>
+    <string name="zero_volume_accessibility_service_description">Optional service for the simultaneous Volume Up and Volume Down shortcut. It does not retrieve or read active-window content.</string>
     <string name="zero_assist_widget_description">ZERO voice and quick actions</string>
 </resources>

@@ -738,8 +738,8 @@ internal fun CapsuleSettingsScreen(
                     )
                     TextButton(onClick = { onNavigate(Page.TriggerTest) }) { Text("Gesture & Shortcut Test") }
                     SettingsToggle(
-                        "Assistant Edge Panel",
-                        "Show the interactive overlay after a wake phrase over other apps.",
+                        "Assistant Edge Panel & Screen Actions",
+                        "Show the interactive overlay after a wake phrase and enable explicitly requested screen actions.",
                         assistantEdgePanelEnabled,
                         onCheckedChange = { enabled ->
                             if (enabled) {
@@ -1079,6 +1079,7 @@ internal fun CapsuleSettingsScreen(
 
     if (accessibilityDisclosureVisible) {
         AccessibilityDisclosureDialog(
+            accessibilityEnabled = isAnyZeroAccessibilityServiceEnabled(context),
             onAccept = {
                 accessibilityDisclosureVisible = false
                 runCatching { accessibilitySettingsAction?.invoke() }
@@ -1124,7 +1125,7 @@ private fun isZeroAccessibilityServiceEnabled(context: Context): Boolean {
         android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK,
     ).any {
         it.resolveInfo.serviceInfo.packageName == context.packageName &&
-            it.resolveInfo.serviceInfo.name == "com.zero.assistant.data.VolumeAccessibilityService"
+        it.resolveInfo.serviceInfo.name == "com.zero.assistant.data.ZeroAccessibilityService"
     }
 
 }

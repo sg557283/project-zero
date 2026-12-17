@@ -16,6 +16,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
+import com.zero.assistant.FloatingBotOverlayService
 import com.zero.assistant.core.OnScreenAction
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.BotFaceMode
@@ -38,11 +39,8 @@ open class ZeroAccessibilityService : AccessibilityService() {
     private val screenAiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val screenAiRunning = AtomicBoolean(false)
     private lateinit var edgePanel: AssistantOverlayService
-    private var volumeUpPressed = false
-    private var volumeDownPressed = false
-    private var volumeUpDownAt = 0L
-    private var volumeDownDownAt = 0L
-    private var volumePairLatched = false
+    private var sensitiveAppActive = false
+    private var floatingOverlayWasVisibleBeforeSensitive = false
     private var pendingSensitiveText: String? = null
     private var pendingSensitivePackage: String? = null
     private var pendingSensitiveFieldId: String? = null
@@ -141,23 +139,38 @@ open class ZeroAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeService = WeakReference(this)
-        serviceInfo = serviceInfo?.apply {
-            flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-            eventTypes = 0
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-        } ?: AccessibilityServiceInfo().apply {
-            flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        val info = serviceInfo ?: AccessibilityServiceInfo()
+        info.flags = info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        serviceInfo = info
+        rootInActiveWindow?.let { root ->
+            try {
+                updateSensitiveAppState(root.packageName?.toString().orEmpty())
+            } finally {
+                root.recycle()
+            }
         }
     }
 
     internal fun captureActiveScreenSnapshot(): ScreenSnapshot? {
+        if (SensitiveAppPolicy.sensitiveForegroundApp) {
+            throw IllegalStateException("Screen reading is paused in payment, bank, UPI, and wallet apps.")
+        }
+        if (!isScreenContextEnabled()) {
+            throw IllegalStateException("Enable Assistant Edge Panel & Screen Actions before using screen context.")
+        }
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
             throw IllegalStateException("Unlock your phone before using screen actions.")
         }
 
         val root = rootInActiveWindow ?: return null
         val packageName = root.packageName?.toString().orEmpty()
+        if (SensitiveAppPolicy.isSensitivePackage(packageName)) {
+            root.recycle()
+            updateSensitiveAppState(packageName)
+            throw IllegalStateException("Screen reading is paused in payment, bank, UPI, and wallet apps.")
+        }
         val lockText = buildString {
             root.findAccessibilityNodeInfosByText("Enter PIN").forEach { append(it.text); it.recycle() }
             root.findAccessibilityNodeInfosByText("App lock").forEach { append(it.text); it.recycle() }
@@ -219,6 +232,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
     }
 
     internal fun hasActiveWindow(): Boolean {
+        if (SensitiveAppPolicy.sensitiveForegroundApp || !isScreenContextEnabled()) return false
         val root = rootInActiveWindow ?: return false
         root.recycle()
         return true
@@ -229,11 +243,25 @@ open class ZeroAccessibilityService : AccessibilityService() {
         expectedPackageName: String,
         expectedFieldId: String?,
     ): String {
+        if (SensitiveAppPolicy.sensitiveForegroundApp ||
+            SensitiveAppPolicy.isSensitivePackage(expectedPackageName)
+        ) {
+            return "Text entry is disabled in payment, bank, UPI, and wallet apps."
+        }
+        if (!isScreenContextEnabled()) {
+            return "Enable Assistant Edge Panel & Screen Actions before using screen context."
+        }
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
             return "Unlock your phone before inserting the reply."
         }
         val root = rootInActiveWindow ?: return "The active screen is no longer available; the reply was not inserted."
-        if (root.packageName?.toString() != expectedPackageName) {
+        val activePackageName = root.packageName?.toString().orEmpty()
+        if (SensitiveAppPolicy.isSensitivePackage(activePackageName)) {
+            root.recycle()
+            updateSensitiveAppState(activePackageName)
+            return "Text entry is disabled in payment, bank, UPI, and wallet apps."
+        }
+        if (activePackageName != expectedPackageName) {
             root.recycle()
             return "The active app changed; the reply was not inserted."
         }
@@ -260,6 +288,15 @@ open class ZeroAccessibilityService : AccessibilityService() {
     }
 
     private fun startScreenAiRequest(request: ScreenAiRequest) {
+        if (SensitiveAppPolicy.sensitiveForegroundApp ||
+            SensitiveAppPolicy.isSensitivePackage(request.packageName) ||
+            !isScreenContextEnabled()
+        ) {
+            request.close()
+            screenAiRunning.set(false)
+            sendBroadcast(Intent(WakeWordSettings.ACTION_SCREEN_AI_FINISHED).setPackage(packageName))
+            return
+        }
         activeScreenAiRequestId = request.id
         screenAiPendingUtterances = 0
         screenAiStreamFinished = false
@@ -359,48 +396,15 @@ open class ZeroAccessibilityService : AccessibilityService() {
         )
     }
 
-    override fun onKeyEvent(event: KeyEvent?): Boolean {
-        if (!HardwareActivationSettings.volumePairEnabled(this) || event == null) return false
-        val isVolumeUp = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
-        val isVolumeDown = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        if (!isVolumeUp && !isVolumeDown) return false
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (isVolumeUp && !volumeUpPressed) {
-                volumeUpPressed = true
-                volumeUpDownAt = event.eventTime
-            } else if (isVolumeDown && !volumeDownPressed) {
-                volumeDownPressed = true
-                volumeDownDownAt = event.eventTime
-            }
-            if (volumeUpPressed && volumeDownPressed && !volumePairLatched) {
-                val syncWindow = kotlin.math.abs(volumeUpDownAt - volumeDownDownAt)
-                if (syncWindow <= VOLUME_PAIR_SYNC_WINDOW_MS) {
-                    volumePairLatched = true
-                    activateVolumeTrigger()
-                }
-            }
-        } else if (event.action == KeyEvent.ACTION_UP) {
-            if (isVolumeUp) {
-                volumeUpPressed = false
-                volumeUpDownAt = 0L
-            } else {
-                volumeDownPressed = false
-                volumeDownDownAt = 0L
-            }
-            if (!volumeUpPressed && !volumeDownPressed) volumePairLatched = false
-        }
-        return false
-    }
-
-    private fun activateVolumeTrigger() {
-        edgePanel.toggleOverlay()
-    }
-
     private fun handleOnScreenAction(commandText: String) {
         if (!getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
                 .getBoolean("assistant_edge_panel", false)
         ) {
-            WakeWordSettings.updateAssistantPanel(this, "Enable Assistant Edge Panel to use screen actions.", 6_000L)
+            WakeWordSettings.updateAssistantPanel(
+                this,
+                "Enable Assistant Edge Panel & Screen Actions to use screen actions.",
+                6_000L,
+            )
             return
         }
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
@@ -625,24 +629,66 @@ open class ZeroAccessibilityService : AccessibilityService() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P && performGlobalAction(action)) success
         else unavailable
 
+    private fun updateSensitiveAppState(packageName: String) {
+        if (packageName.isBlank()) return
+        val isSensitive = SensitiveAppPolicy.isSensitivePackage(packageName)
+        if (sensitiveAppActive == isSensitive) {
+            SensitiveAppPolicy.updateForegroundPackage(packageName)
+            return
+        }
+
+        if (isSensitive) {
+            floatingOverlayWasVisibleBeforeSensitive = FloatingBotOverlayService.isVisible(this)
+            sensitiveAppActive = true
+            SensitiveAppPolicy.updateForegroundPackage(packageName)
+            FloatingBotOverlayService.hideForSensitiveApp(this)
+            edgePanel.setSensitiveAppActive(true)
+            screenReaderTts?.stop()
+            pendingSensitiveText = null
+            pendingSensitivePackage = null
+            pendingSensitiveFieldId = null
+            screenAiJob?.cancel()
+            screenAiPendingUtterances = 0
+            screenAiStreamFinished = true
+            activeScreenAiRequestId?.let {
+                screenAiRunning.set(false)
+                activeScreenAiRequestId = null
+                sendBroadcast(Intent(WakeWordSettings.ACTION_SCREEN_AI_FINISHED).setPackage(this.packageName))
+            }
+            WakeWordSettings.dismissAssistantPanel(this)
+        } else {
+            SensitiveAppPolicy.updateForegroundPackage(packageName)
+            sensitiveAppActive = false
+            edgePanel.setSensitiveAppActive(false)
+            if (floatingOverlayWasVisibleBeforeSensitive) FloatingBotOverlayService.show(this)
+            floatingOverlayWasVisibleBeforeSensitive = false
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val received = event ?: return
         if (received.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val packageName = received.packageName?.toString().orEmpty()
-            if (packageName.isNotBlank()) PendingScreenActionQueue.executeIfTarget(packageName)
+            if (packageName.isBlank()) return
+            updateSensitiveAppState(packageName)
+            if (!sensitiveAppActive) PendingScreenActionQueue.executeIfTarget(packageName)
         }
     }
-    override fun onInterrupt() {
-        volumeUpPressed = false
-        volumeDownPressed = false
-        volumeUpDownAt = 0L
-        volumeDownDownAt = 0L
-        volumePairLatched = false
+
+    override fun onInterrupt() = Unit
+
+    internal fun toggleAssistantOverlay() {
+        if (!SensitiveAppPolicy.sensitiveForegroundApp) edgePanel.toggleOverlay()
     }
+
+    internal fun isScreenContextEnabled(): Boolean =
+        getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
+            .getBoolean("assistant_edge_panel", false)
 
     override fun onDestroy() {
         unregisterReceiver(assistantPanelReceiver)
         if (activeInstance() === this) activeService = null
+        SensitiveAppPolicy.clearForegroundPackage()
         screenAiJob?.cancel()
         screenAiScope.cancel()
         activeScreenAiRequestId?.let {
@@ -661,7 +707,6 @@ open class ZeroAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeService: WeakReference<ZeroAccessibilityService>? = null
         const val SCREEN_AI_UTTERANCE_PREFIX = "zero-screen-ai:"
-        const val VOLUME_PAIR_SYNC_WINDOW_MS = 150L
         const val MAX_SCREEN_READING_CHARS = 600
         const val MAX_CONTEXT_CHARS = 6_000
         const val MAX_CONTEXT_NODES = 400
@@ -683,6 +728,13 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
         internal fun submitScreenAiRequest(request: ScreenAiRequest): Boolean {
             val service = activeInstance() ?: return false
+            if (SensitiveAppPolicy.sensitiveForegroundApp ||
+                SensitiveAppPolicy.isSensitivePackage(request.packageName) ||
+                !service.isScreenContextEnabled()
+            ) {
+                request.close()
+                return false
+            }
             if (!service.screenAiRunning.compareAndSet(false, true)) return false
             val submit = Runnable {
                 if (activeInstance() !== service) {

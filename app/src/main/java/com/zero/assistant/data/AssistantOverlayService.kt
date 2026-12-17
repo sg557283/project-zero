@@ -66,7 +66,6 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.core.content.ContextCompat
 import com.zero.assistant.BotFaceMode
-import com.zero.assistant.DotMatrixBotFace
 import com.zero.assistant.ui.OverlayBridgeShape
 import com.zero.assistant.BotBubbleOverlay
 import com.zero.assistant.data.BotBubblePositionStore
@@ -91,6 +90,8 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     private var owner: OverlayLifecycleOwner? = null
     private var attached = false
     private var attachedWindowType: Int? = null
+    private var sensitiveAppActive = false
+    private var resumeAfterSensitiveApp = false
     private var presentation by mutableStateOf(OverlayPresentation())
     private val dismissRunnable = Runnable { dismiss() }
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -139,6 +140,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     }
 
     private fun wakeBubble() {
+        if (sensitiveAppActive || SensitiveAppPolicy.sensitiveForegroundApp) return
         presentation = presentation.copy(faceMode = BotFaceMode.Listening)
         handler.removeCallbacks(inactivitySleepRunnable)
         handler.postDelayed(inactivitySleepRunnable, 15_000L)
@@ -173,6 +175,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
         transcription: String? = null,
         amplitude: Float = 0f,
     ) {
+        if (sensitiveAppActive || SensitiveAppPolicy.sensitiveForegroundApp) return
         presentation = OverlayPresentation(
             message = message,
             dismissAfterMillis = dismissAfterMillis,
@@ -202,6 +205,23 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             else handler.postDelayed(dismissRunnable, 3_000L)
         } else {
             wakeBubble()
+        }
+    }
+
+    fun setSensitiveAppActive(sensitive: Boolean) {
+        if (sensitiveAppActive == sensitive) return
+        sensitiveAppActive = sensitive
+        if (sensitive) {
+            resumeAfterSensitiveApp = attached
+            hideOverlay()
+            return
+        }
+
+        if (!resumeAfterSensitiveApp) return
+        resumeAfterSensitiveApp = false
+        wakeBubble()
+        if (visibilityMode == OverlayVisibilityMode.ON_DEMAND) {
+            handler.postDelayed(dismissRunnable, 3_000L)
         }
     }
 
@@ -379,6 +399,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                 com.zero.assistant.RadialBubbleAction.CLOSE -> dismiss()
                             }
                         },
+                        sensitiveAppForeground = sensitiveAppActive,
                     )
                 }
             }
@@ -567,14 +588,6 @@ private fun OverlayPanel(
                         BotFaceMode.ActingOnScreen -> com.zero.assistant.BotOverlayState.THINKING
                         BotFaceMode.Idle -> com.zero.assistant.BotOverlayState.IDLE
                     }
-                    DotMatrixBotFace(
-                        state = overlayState,
-                        reduceMotion = reduceMotion,
-                        amplitude = amplitude,
-                        active = true,
-                        onFaceTap = if (overlayState == com.zero.assistant.BotOverlayState.SPEAKING) onFaceTap else null,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).size(width = 96.dp, height = 58.dp),
-                    )
                 }
                 if (locked) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

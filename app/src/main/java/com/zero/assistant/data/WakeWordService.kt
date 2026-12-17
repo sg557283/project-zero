@@ -505,7 +505,7 @@ class WakeWordService : Service() {
             if (!getSharedPreferences("zero_accessibility", Context.MODE_PRIVATE)
                     .getBoolean("assistant_edge_panel", false)
             ) {
-                requestForegroundReview(text, "Enable Assistant Edge Panel and ZERO Accessibility service for screen actions.")
+                requestForegroundReview(text, "Enable Assistant Edge Panel & Screen Actions and the ZERO Screen Actions service.")
                 return
             }
             val accessibilityManager = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
@@ -514,7 +514,7 @@ class WakeWordService : Service() {
                 .orEmpty()
                 .any {
                     it.resolveInfo.serviceInfo.packageName == packageName &&
-                        it.resolveInfo.serviceInfo.name == "com.zero.assistant.data.VolumeAccessibilityService"
+                    it.resolveInfo.serviceInfo.name == "com.zero.assistant.data.ZeroAccessibilityService"
                 }
             if (!serviceEnabled) {
                 requestForegroundReview(text, "Enable ZERO in Android Accessibility settings before using screen actions.")

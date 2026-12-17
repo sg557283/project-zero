@@ -123,7 +123,7 @@ internal fun TriggerTestScreen(modifier: Modifier = Modifier) {
         }
         message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text(
-            "To test Volume Up + Down, enable that shortcut below and enable ZERO Accessibility in Android settings. Android controls shortcut binding; ZERO cannot change it silently.",
+            "To test Volume Up + Down, enable that shortcut below and enable ZERO Volume Shortcut in Android Accessibility settings. This service does not read screen content.",
             style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             softWrap = false,
@@ -131,6 +131,7 @@ internal fun TriggerTestScreen(modifier: Modifier = Modifier) {
     }
     if (accessibilityDisclosureVisible) {
         AccessibilityDisclosureDialog(
+            accessibilityEnabled = isAnyZeroAccessibilityServiceEnabled(context),
             onAccept = {
                 accessibilityDisclosureVisible = false
                 runCatching { TriggerHealthChecker.openAccessibilitySettings(context) }

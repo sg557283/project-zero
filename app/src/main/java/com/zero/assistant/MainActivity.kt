@@ -1,12 +1,6 @@
 package com.zero.assistant
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -660,9 +654,7 @@ private fun StartupHomeScreen(
                 isListening = false,
                 orbActivity = OrbActivity.Idle,
                 reducedMotion = false,
-                avatarStyle = BotAvatarStyle.CLASSIC_LED_BOT,
-                avatarImageUri = null,
-                avatarMotion = CustomAvatarMotion.TALKING_FACE,
+                avatarStyle = BotAvatarStyle.SACRED_MANDALA,
                 batteryStatus = BatteryStatus(0, false),
                 wakeWordEnabled = false,
                 wakeWordServiceActive = false,
@@ -1501,11 +1493,11 @@ private fun ZeroApp(
                         .orEmpty()
                         .any {
                             it.resolveInfo.serviceInfo.packageName == context.packageName &&
-                                it.resolveInfo.serviceInfo.name == "com.zero.assistant.data.VolumeAccessibilityService"
+                                it.resolveInfo.serviceInfo.name == "com.zero.assistant.data.ZeroAccessibilityService"
                         }
                     when {
                         !accessibilityPreferences.getBoolean("assistant_edge_panel", false) ->
-                            showResult(command, "Enable Assistant Edge Panel in Settings to use screen actions.")
+                            showResult(command, "Enable Assistant Edge Panel & Screen Actions in Settings to use screen actions.")
                         !serviceEnabled ->
                             showResult(command, "Enable ZERO in Android Accessibility settings before using screen actions.")
                         else -> {
@@ -1648,8 +1640,6 @@ private fun ZeroApp(
                     },
                     reducedMotion = reducedMotion,
                     avatarStyle = homeAvatarStyle,
-                    avatarImageUri = BotAvatarPreferences.imageUri(context),
-                    avatarMotion = BotAvatarPreferences.customMotion(context),
                     batteryStatus = batteryStatus,
                     wakeWordEnabled = wakeWordEnabled,
                     wakeWordServiceActive = wakeWordActive,
@@ -2126,8 +2116,6 @@ private fun HomeScreen(
     orbActivity: OrbActivity,
     reducedMotion: Boolean,
     avatarStyle: BotAvatarStyle,
-    avatarImageUri: Uri?,
-    avatarMotion: CustomAvatarMotion,
     batteryStatus: BatteryStatus,
     wakeWordEnabled: Boolean,
     wakeWordServiceActive: Boolean,
@@ -2232,32 +2220,9 @@ private fun HomeScreen(
                             }
                         },
                         modifier = Modifier.size(210.dp),
-                        imageUri = avatarImageUri,
-                        customMotion = avatarMotion,
                         amplitude = if (orbActivity == OrbActivity.Speaking) 0.72f else 0f,
                         reduceMotion = reducedMotion,
                     )
-                    if (avatarStyle == BotAvatarStyle.CLASSIC_LED_BOT) {
-                        val orbit = rememberInfiniteTransition(label = "classic-avatar-emojis")
-                        val orbitDegrees by orbit.animateFloat(
-                            initialValue = 0f,
-                            targetValue = 360f,
-                            animationSpec = infiniteRepeatable(
-                                tween(12_000, easing = LinearEasing),
-                                RepeatMode.Restart,
-                            ),
-                            label = "avatar-emoji-orbit",
-                        )
-                        Box(
-                            Modifier.fillMaxSize().graphicsLayer {
-                                rotationZ = if (reducedMotion) 0f else orbitDegrees
-                            },
-                        ) {
-                            Text("✨", Modifier.align(Alignment.TopCenter).offset(y = 12.dp), fontSize = 15.sp)
-                            Text("⚡", Modifier.align(Alignment.CenterEnd).offset(x = (-8).dp), fontSize = 15.sp)
-                            Text("💜", Modifier.align(Alignment.BottomStart).offset(x = 12.dp, y = (-10).dp), fontSize = 15.sp)
-                        }
-                    }
                     Surface(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
                             .clickable(onClick = onAvatarSettings),

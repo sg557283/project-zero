@@ -1,88 +1,69 @@
 package com.zero.assistant
 
+import com.google.gson.Gson
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BotAvatarSpecRepositoryTest {
+    private val assets = File("src/main/assets")
+
     @Test
-    fun bundledAvatarSpecHasExactPaletteAndArtworkDimensions() {
-        val source = File("src/main/assets/bot_avatars_spec.json")
-        val spec = BotAvatarSpecRepository.parse(source.readText())
+    fun avatarCatalogContainsOnlyTheTwoMandalaStylesAndArcReactor() {
+        val spec = BotAvatarSpecRepository.parse(File(assets, "bot_avatars_spec.json").readText())
 
         assertEquals(
-            mapOf(
-                "obsidian_bg" to "#080A0F",
-                "luminous_teal" to "#00E5D4",
-                "deep_teal" to "#0D9488",
-                "electric_purple" to "#8B5CF6",
-                "royal_violet" to "#7C3AED",
-                "crisp_white" to "#F8FAFC",
-                "silver_mist" to "#CBD5E1",
-                "warm_gold_accent" to "#FACC15",
-                "rose_coral_accent" to "#F43F5E",
+            setOf("mandala_orb", "sacred_mandala", "iron_arc_reactor_3d"),
+            spec.avatars.map { it.id }.toSet(),
+        )
+        assertEquals(3, spec.avatars.size)
+        assertEquals(
+            setOf(
+                BotAvatarStyle.MANDALA_GEOMETRIC_ORB,
+                BotAvatarStyle.SACRED_MANDALA,
+                BotAvatarStyle.ARC_REACTOR_3D_CORE,
             ),
-            spec.theme_palette,
+            BotAvatarStyle.entries.toSet(),
         )
-        assertEquals(6, spec.avatar("sacred_mandala_orb").concentric_rings)
-        assertEquals(12, spec.avatar("sacred_mandala_orb").petals_per_ring)
+        assertEquals("mandala_orb", BotAvatarStyle.MANDALA_GEOMETRIC_ORB.specId())
+        assertEquals("sacred_mandala", BotAvatarStyle.SACRED_MANDALA.specId())
+        assertEquals(6, spec.avatar("mandala_orb").concentric_rings)
+        assertEquals(12, spec.avatar("mandala_orb").petals_per_ring)
+        assertEquals("#7EC8E3", spec.avatar("sacred_mandala").colors.outerPetal)
+        assertEquals(8f, spec.avatar("sacred_mandala").animation.outerRotationDegPerSec)
+    }
 
-        val sideProfile = spec.avatar("halftone_side_dissolve")
-        assertEquals("36x36", sideProfile.grid_resolution)
-        val dots = BotAvatarArtwork.dots(
-            sideProfile,
-            diameterPx = 120f,
-            phase = 0f,
-            amplitude = 0f,
-            speaking = false,
+    @Test
+    fun removedAvatarDefinitionsAreRejectedByCatalogValidation() {
+        val source = File(assets, "bot_avatars_spec.json").readText()
+        val withRemovedAvatar = source.replace(
+            "\"id\": \"mandala_orb\"",
+            "\"id\": \"classic_led_bot\"",
         )
-        assertTrue(dots.size > 250)
-        assertTrue(dots.all { it.radiusDp in 0.4f..2.3f })
-        assertEquals(650, BotAvatarArtwork.dots(
-            spec.avatar("stipple_3d_face"),
-            diameterPx = 120f,
-            phase = 0f,
-            amplitude = 0f,
-            speaking = false,
-        ).size)
+
+        val failure = runCatching { BotAvatarSpecRepository.parse(withRemovedAvatar) }.exceptionOrNull()
+        assertNotNull(failure)
+        assertTrue(failure?.message.orEmpty().contains("only Mandala Orb, Sacred Mandala, and Arc Reactor"))
     }
 
     @Test
-    fun speakingAmplitudeMovesHalftoneMouthDotsWithoutBreakingRadiusLimits() {
-        val avatar = BotAvatarSpecRepository.parse(File("src/main/assets/bot_avatars_spec.json").readText())
-            .avatar("classic_halftone_portrait")
-        val idle = BotAvatarArtwork.dots(avatar, 120f, 0f, 0f, false)
-        val speaking = BotAvatarArtwork.dots(avatar, 120f, 1f, 1f, true)
+    fun standaloneArcReactorSpecMatchesTheMergedCatalogDefinition() {
+        val standalone = Gson().fromJson(
+            File(assets, "arc_reactor_3d_spec.json").readText(),
+            BotAvatarDefinition::class.java,
+        )
+        val merged = BotAvatarSpecRepository.parse(File(assets, "bot_avatars_spec.json").readText())
+            .avatar(BotAvatarStyle.ARC_REACTOR_3D_CORE.specId())
 
-        assertEquals(idle.size, speaking.size)
-        assertTrue(speaking.all { it.radiusDp in 0.3f..2.5f })
-        assertTrue(speaking.zip(idle).any { (talking, still) -> talking.y != still.y })
-    }
-
-    @Test
-    fun expressiveMoonAppliesConfiguredSurprisedEmotion() {
-        val avatar = BotAvatarSpecRepository.parse(File("src/main/assets/bot_avatars_spec.json").readText())
-            .avatar("expressive_halftone_moon")
-        val neutral = BotAvatarArtwork.dots(avatar, 120f, 1f, 0f, false)
-        val surprised = BotAvatarArtwork.dots(avatar, 120f, 1f, 0f, false, "SURPRISED")
-
-        assertTrue("SURPRISED" in avatar.animation.supports_emotions.orEmpty())
-        assertEquals(neutral.size, surprised.size)
-        assertTrue(neutral.zip(surprised).any { (still, expressive) -> still.radiusDp != expressive.radiusDp })
-    }
-
-    @Test
-    fun newHomeOrbDesignsLoadExactPalettesAndGenerateProceduralArtwork() {
-        val spec = BotAvatarSpecRepository.parse(File("src/main/assets/bot_avatars_spec.json").readText())
-        val mandala = spec.avatar("sacred_mandala")
-        val muse = spec.avatar("halftone_muse")
-
-        assertEquals("MANDALA", mandala.type)
-        assertEquals("#7EC8E3", mandala.colors.outerPetal)
-        assertEquals(8.0f, mandala.animation.outerRotationDegPerSec)
-        assertEquals("HALFTONE_PORTRAIT", muse.type)
-        assertEquals("#38BDF8", muse.colors.dotAccent)
-        assertTrue(BotAvatarArtwork.dots(muse, 160f, 0f, 0f, false).size > 500)
+        assertEquals("iron_arc_reactor_3d", standalone.id)
+        assertEquals("3D Stipple Arc Reactor", standalone.name)
+        assertEquals("PUMPING_3D_REACTOR", standalone.mode)
+        assertEquals("#00F5D4", standalone.palette["plasma_teal"])
+        assertEquals(5, standalone.layers.size)
+        assertEquals(16, standalone.layers[1].coil_count)
+        assertEquals(45, standalone.physics_3d?.ambient_star_particles)
+        assertEquals(standalone, merged)
     }
 }

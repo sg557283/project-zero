@@ -12,81 +12,8 @@
   },
   "avatars": [
     {
-      "id": "halftone_side_dissolve",
-      "name": "Dissolving Halftone Profile",
-      "mode": "INTERACTIVE_FACE",
-      "grid_resolution": "36x36",
-      "dot_min_radius_dp": 0.4,
-      "dot_max_radius_dp": 2.3,
-      "left_edge_dispersion": 0.85,
-      "colors": {
-        "base": "#080A0F",
-        "primary_dots": "#F8FAFC",
-        "shadow_dots": "#64748B",
-        "aura_glow": "#00E5D4"
-      },
-      "animation": {
-        "mouth_lip_sync_gain": 1.35,
-        "particle_drift_px": 2.5,
-        "blink_interval_ms": 3400
-      }
-    },
-    {
-      "id": "stipple_3d_face",
-      "name": "Particle Stipple Hologram",
-      "mode": "INTERACTIVE_FACE",
-      "particle_count": 650,
-      "dot_radius_dp": 0.75,
-      "colors": {
-        "base": "#080A0F",
-        "highlight_stipple": "#00E5D4",
-        "midtone_stipple": "#8B5CF6",
-        "eye_focus": "#FFFFFF"
-      },
-      "animation": {
-        "swirl_amplitude_deg": 3.5,
-        "mouth_lip_sync_gain": 1.45,
-        "eye_micro_saccade_ms": 1800
-      }
-    },
-    {
-      "id": "classic_halftone_portrait",
-      "name": "Monochrome Halftone Muse",
-      "mode": "INTERACTIVE_FACE",
-      "grid_resolution": "32x32",
-      "dot_min_radius_dp": 0.3,
-      "dot_max_radius_dp": 2.5,
-      "colors": {
-        "base": "#080A0F",
-        "primary_dots": "#FFFFFF",
-        "secondary_dots": "#94A3B8",
-        "ring_stroke": "#8B5CF6"
-      },
-      "animation": {
-        "mouth_lip_sync_gain": 1.3,
-        "blink_interval_ms": 3800
-      }
-    },
-    {
-      "id": "expressive_halftone_moon",
-      "name": "Expressive Halftone Moon",
-      "mode": "INTERACTIVE_FACE",
-      "grid_resolution": "28x28",
-      "circular_mask": true,
-      "colors": {
-        "base": "#080A0F",
-        "face_dots": "#F8FAFC",
-        "brow_mouth_accent": "#00E5D4",
-        "halo_gradient": ["#00E5D4", "#8B5CF6"]
-      },
-      "animation": {
-        "supports_emotions": ["BLINK", "WINK", "LAUGH", "SURPRISED", "SAD"],
-        "mouth_lip_sync_gain": 1.5
-      }
-    },
-    {
-      "id": "sacred_mandala_orb",
-      "name": "Sacred Mandala Resonance",
+      "id": "mandala_orb",
+      "name": "Mandala Orb",
       "mode": "PUMPING_DESIGN",
       "concentric_rings": 6,
       "petals_per_ring": 12,
@@ -131,21 +58,84 @@
       }
     },
     {
-      "id": "halftone_muse",
-      "name": "Halftone Muse",
-      "type": "HALFTONE_PORTRAIT",
-      "colors": {
-        "background": "#070B14",
-        "dotPrimary": "#E0F2FE",
-        "dotAccent": "#38BDF8",
-        "auraGlow": "#0284C7"
+      "id": "iron_arc_reactor_3d",
+      "name": "3D Stipple Arc Reactor",
+      "mode": "PUMPING_3D_REACTOR",
+      "palette": {
+        "void_bg": "#06090F",
+        "core_white_mint": "#E0FFF9",
+        "plasma_teal": "#00F5D4",
+        "coil_cyan_blue": "#38BDF8",
+        "mid_indigo": "#6366F1",
+        "outer_violet": "#8B5CF6",
+        "deep_purple_rim": "#5B21B6",
+        "stipple_spark": "#67E8F9"
       },
-      "animation": {
-        "hairWaveSpeed": 1.8,
-        "hairWaveAmplitudeDp": 2.6,
-        "winkMinIntervalMs": 3400,
-        "winkMaxIntervalMs": 6200,
-        "winkDurationMs": 190
+      "layers": [
+        {
+          "name": "outer_violet_chassis",
+          "radius_ratio": 0.96,
+          "inner_ratio": 0.84,
+          "segments": 24,
+          "rivet_dots": 8,
+          "stipple_density": 0.75,
+          "color_start": "#8B5CF6",
+          "color_end": "#5B21B6",
+          "rotation_deg_per_sec": 6.0,
+          "z_elevation_dp": 2.0
+        },
+        {
+          "name": "electromagnetic_coil_turbine",
+          "radius_ratio": 0.82,
+          "inner_ratio": 0.62,
+          "coil_count": 16,
+          "coil_wire_striations": 9,
+          "stipple_density": 0.9,
+          "color_start": "#38BDF8",
+          "color_end": "#8B5CF6",
+          "rotation_deg_per_sec": -14.0,
+          "z_elevation_dp": 6.0
+        },
+        {
+          "name": "oval_vent_ring",
+          "radius_ratio": 0.59,
+          "inner_ratio": 0.46,
+          "oval_pills_per_quadrant": 5,
+          "quadrant_anchor_nodes": 4,
+          "color_start": "#00F5D4",
+          "color_end": "#38BDF8",
+          "rotation_deg_per_sec": 20.0,
+          "z_elevation_dp": 10.0
+        },
+        {
+          "name": "inner_containment_clamps",
+          "radius_ratio": 0.44,
+          "inner_ratio": 0.28,
+          "radial_struts": 6,
+          "color": "#00F5D4",
+          "rotation_deg_per_sec": -10.0,
+          "z_elevation_dp": 14.0
+        },
+        {
+          "name": "plasma_energy_core",
+          "radius_ratio": 0.26,
+          "core_center": "#E0FFF9",
+          "core_mid": "#00F5D4",
+          "core_outer_glow": "#0D9488",
+          "stipple_grain": true,
+          "z_elevation_dp": 18.0
+        }
+      ],
+      "physics_3d": {
+        "perspective_camera_distance": 12.0,
+        "idle_tilt_x_deg": 10.0,
+        "idle_tilt_y_deg": 10.0,
+        "gyroscope_parallax_enabled": true,
+        "idle_pump_scale_min": 0.97,
+        "idle_pump_scale_max": 1.03,
+        "speaking_pump_scale_max": 1.11,
+        "thinking_speed_multiplier": 2.4,
+        "ambient_star_particles": 45
       }
     }
   ]

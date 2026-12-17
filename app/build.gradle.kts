@@ -15,6 +15,26 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val zeroKeyStorePath = System.getenv("ZERO_KEYSTORE_PATH")?.takeIf(String::isNotBlank)
+val zeroKeyStorePassword = System.getenv("ZERO_KEYSTORE_PASSWORD")?.takeIf(String::isNotBlank)
+val zeroKeyAlias = System.getenv("ZERO_KEY_ALIAS")?.takeIf(String::isNotBlank)
+val zeroKeyPassword = System.getenv("ZERO_KEY_PASSWORD")?.takeIf(String::isNotBlank)
+val hasAnyReleaseSigningValue = listOf(
+    zeroKeyStorePath,
+    zeroKeyStorePassword,
+    zeroKeyAlias,
+    zeroKeyPassword,
+).any { it != null }
+val hasCompleteReleaseSigning = listOf(
+    zeroKeyStorePath,
+    zeroKeyStorePassword,
+    zeroKeyAlias,
+    zeroKeyPassword,
+).all { it != null }
+require(!hasAnyReleaseSigningValue || hasCompleteReleaseSigning) {
+    "Set all ZERO_KEYSTORE_PATH, ZERO_KEYSTORE_PASSWORD, ZERO_KEY_ALIAS, and ZERO_KEY_PASSWORD values, or leave all unset."
+}
+
 android {
     namespace = "com.zero.assistant"
     compileSdk = 36
@@ -46,6 +66,16 @@ android {
                 showStackTraces = true
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             }
+            signingConfigs {
+                if (hasCompleteReleaseSigning) {
+                    create("release") {
+                        storeFile = file(requireNotNull(zeroKeyStorePath))
+                        storePassword = requireNotNull(zeroKeyStorePassword)
+                        keyAlias = requireNotNull(zeroKeyAlias)
+                        keyPassword = requireNotNull(zeroKeyPassword)
+                    }
+                }
+            }
         }
     }
     compileOptions {
@@ -61,6 +91,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = if (hasCompleteReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -72,6 +107,16 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
         disable += setOf("ProtectedPermissions", "MissingTranslation", "UnusedResources")
+    }
+}
+
+android.applicationVariants.configureEach {
+    if (buildType.name == "debug") {
+        outputs.configureEach {
+            if (this is com.android.build.gradle.api.ApkVariantOutput) {
+                outputFileName = "Zero-Assist.apk"
+            }
+        }
     }
 }
 
@@ -123,7 +168,7 @@ tasks.register("packageDebugZip") {
     dependsOn("assembleDebug")
 
     doLast {
-        val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+        val apk = layout.buildDirectory.file("outputs/apk/debug/Zero-Assist.apk").get().asFile
         check(apk.isFile && apk.length() > 0L) { "Debug APK is missing or empty: $apk" }
 
         ZipFile(apk).use { apkZip ->
@@ -138,20 +183,20 @@ tasks.register("packageDebugZip") {
 
         val staging = layout.buildDirectory.dir("downloadable").get().asFile
         check(staging.isDirectory || staging.mkdirs()) { "Unable to create package staging directory" }
-        val stagedApk = File(staging, "Zero-Assistant.apk")
+        val stagedApk = File(staging, "Zero-Assist.apk")
         Files.copy(apk.toPath(), stagedApk.toPath(), StandardCopyOption.REPLACE_EXISTING)
         check(stagedApk.length() == apk.length()) { "Staged APK copy is incomplete" }
 
         val stagedZip = File(staging, "Zero-Assistant.zip.tmp")
         ZipOutputStream(BufferedOutputStream(FileOutputStream(stagedZip))).use { output ->
-            output.putNextEntry(ZipEntry("Zero-Assistant.apk"))
+            output.putNextEntry(ZipEntry("Zero-Assist.apk"))
             stagedApk.inputStream().use { it.copyTo(output) }
             output.closeEntry()
         }
         ZipFile(stagedZip).use { packageZip ->
             check(packageZip.size() == 1) { "Download ZIP must contain exactly one root-level APK" }
-            val entry = packageZip.getEntry("Zero-Assistant.apk")
-                ?: throw GradleException("Download ZIP is missing root entry Zero-Assistant.apk")
+            val entry = packageZip.getEntry("Zero-Assist.apk")
+                ?: throw GradleException("Download ZIP is missing root entry Zero-Assist.apk")
             check(entry.size == apk.length()) { "ZIP APK size does not match the built APK" }
             packageZip.getInputStream(entry).use { it.transferTo(OutputStream.nullOutputStream()) }
         }
@@ -159,6 +204,6 @@ tasks.register("packageDebugZip") {
         val finalZip = File(staging, "Zero-Assistant.zip")
         Files.move(stagedZip.toPath(), finalZip.toPath(), StandardCopyOption.REPLACE_EXISTING)
         check(finalZip.isFile && finalZip.length() > 0L) { "Download ZIP is missing or empty" }
-        logger.lifecycle("Validated ${finalZip.absolutePath} (${finalZip.length()} bytes) containing Zero-Assistant.apk (${apk.length()} bytes)")
+        logger.lifecycle("Validated ${finalZip.absolutePath} (${finalZip.length()} bytes) containing Zero-Assist.apk (${apk.length()} bytes)")
     }
 }
