@@ -401,6 +401,7 @@ internal fun CapsuleSettingsScreen(
     }
     val speechOutputReady =
         speechOutputStatus is SpeechOutputStatus.Ready || speechOutputStatus is SpeechOutputStatus.ReadyWithVoice
+    val speechEngineReady = speechOutputReady || speechOutputStatus is SpeechOutputStatus.LanguageUnavailable
     fun requireAccessibilityDisclosure(action: (() -> Unit)? = null) {
         accessibilitySettingsAction = action ?: {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -499,6 +500,32 @@ internal fun CapsuleSettingsScreen(
                         onThinkingCues,
                         speechOutputReady,
                     )
+                    SettingsPanel {
+                        Text("Text-to-speech language", fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = speechLanguageTag == "en-US",
+                                onClick = { onSpeechLanguage("en-US") },
+                                label = { Text("English") },
+                            )
+                            FilterChip(
+                                selected = speechLanguageTag == "hi-IN",
+                                onClick = { onSpeechLanguage("hi-IN") },
+                                label = { Text("Hindi") },
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onTestSpeech(SpeechLanguage.English) },
+                                enabled = speechEngineReady,
+                            ) { Text("Test English") }
+                            OutlinedButton(
+                                onClick = { onTestSpeech(SpeechLanguage.Hindi) },
+                                enabled = speechEngineReady,
+                            ) { Text("Test Hindi") }
+                            TextButton(onClick = onStopSpeech, enabled = speechEngineReady) { Text("Stop") }
+                        }
+                    }
                     SettingsFeatureCard(
                         "Android On-device Recognition",
                         "Voice commands use Android's on-device recognizer when available. Typed commands always work.",
