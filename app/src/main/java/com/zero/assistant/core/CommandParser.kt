@@ -158,9 +158,14 @@ object CommandParser {
             .replace(Regex("\\s+"), " ")
         if (text.isBlank()) return AssistantCommand.Unsupported
 
-        if (text in setOf("wifi", "wi fi", "वाईफाई", "वाई फाई") ||
-            text in setOf("turn on wifi", "turn off wifi", "open wifi settings")
-        ) return AssistantCommand.OpenSystemSettings("wifi")
+        val isWifiCommand = text in setOf(
+            "wifi", "wi fi", "वाईफाई", "वाई फाई",
+            "turn on wifi", "turn off wifi", "enable wifi", "disable wifi",
+            "wifi on", "wifi off", "turn wifi on", "turn wifi off",
+            "switch wifi on", "switch wifi off", "open wifi settings",
+        ) || Regex("^(?:(?:open|show)\\s+)?wifi(?:\\s+(?:settings|on|off|turn on|turn off))?$").matches(text) ||
+            Regex("^(?:turn on|turn off|enable|disable|switch on|switch off)\\s+wifi$").matches(text)
+        if (isWifiCommand) return AssistantCommand.OpenSystemSettings("wifi")
         if (text in setOf("bluetooth", "ब्लूटूथ", "ब्लू टूथ")) return AssistantCommand.OpenSystemSettings("bluetooth")
         if (text in setOf("hotspot", "tethering", "हॉटस्पॉट")) return AssistantCommand.OpenSystemSettings("hotspot")
         if (text in setOf("dnd", "do not disturb", "do not disturb mode", "परेशान न करें")) return AssistantCommand.OpenSystemSettings("dnd")

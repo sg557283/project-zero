@@ -4,6 +4,7 @@ object BilingualAliasCommandEngine {
     private val aliases = linkedMapOf(
         "wi fi" to "wifi",
         "wi-fi" to "wifi",
+        "wireless" to "wifi",
         "internet" to "wifi",
         "net" to "wifi",
         "data" to "wifi",

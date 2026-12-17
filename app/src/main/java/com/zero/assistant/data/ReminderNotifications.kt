@@ -14,7 +14,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -96,16 +95,6 @@ class ReminderScheduler(context: Context, private val repository: ReminderReposi
         Build.VERSION.SDK_INT < 31 || alarmManager?.canScheduleExactAlarms() == true
 
     private fun uniqueName(id: String) = "zero-reminder-$id"
-}
-
-class ReminderAlarmReceiverDirect : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val reminderId = intent.getStringExtra(ReminderNotificationWorker.REMINDER_ID_KEY) ?: return
-        val request = OneTimeWorkRequestBuilder<ReminderNotificationWorker>()
-            .setInputData(workDataOf(ReminderNotificationWorker.REMINDER_ID_KEY to reminderId))
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("zero-reminder-alarm-$reminderId", ExistingWorkPolicy.REPLACE, request)
-    }
 }
 
 class ReminderNotificationWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {

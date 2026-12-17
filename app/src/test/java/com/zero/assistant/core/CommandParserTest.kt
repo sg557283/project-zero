@@ -8,6 +8,19 @@ class CommandParserTest {
         assertEquals(AssistantCommand.OpenApp(AppTarget.YouTube), CommandParser.parse("Open YouTube"))
     }
 
+    @Test fun routesWiFiAndWirelessCommandsToAndroidSettings() {
+        listOf(
+            "wireless",
+            "open wireless",
+            "open Wi-Fi settings",
+            "turn wireless on",
+            "turn off wifi",
+            "disable Wi-Fi",
+        ).forEach { command ->
+            assertEquals(command, AssistantCommand.OpenSystemSettings("wifi"), CommandParser.parse(command))
+        }
+    }
+
     @Test fun parsesHinglishAppCommand() {
         assertEquals(AssistantCommand.OpenApp(AppTarget.YouTube), CommandParser.parse("YouTube kholo"))
         assertEquals(AssistantCommand.OpenApp(AppTarget.WhatsApp), CommandParser.parse("WhatsApp kholo"))

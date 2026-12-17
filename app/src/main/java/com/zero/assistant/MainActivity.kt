@@ -158,6 +158,8 @@ import com.zero.assistant.core.LocalIntentParser
 import com.zero.assistant.data.PreferencesHistoryStorage
 import com.zero.assistant.data.BatteryAlertManager
 import com.zero.assistant.data.BatteryStatus
+import com.zero.assistant.data.AssistantFeedbackPlayer
+import com.zero.assistant.data.OnboardingPreferences
 import com.zero.assistant.data.ProductivityPreferences
 import com.zero.assistant.data.PlannerPreferences
 import com.zero.assistant.data.ReminderScheduler
@@ -217,6 +219,9 @@ private val Ink = Color.White
 
 class MainActivity : FragmentActivity() {
     private var speechOutputController: SpeechOutputController? = null
+    private var feedbackPlayer: AssistantFeedbackPlayer? = null
+    private val screenshotIndexerLifecycleLock = Any()
+    private var screenshotIndexerStartJob: Job? = null
     private val speechOutputStatus = mutableStateOf<SpeechOutputStatus>(SpeechOutputStatus.Initializing)
     private val offlineTtsVoices = mutableStateOf<List<OfflineTtsVoice>>(emptyList())
     private lateinit var speechModelManager: SpeechModelManager
@@ -253,6 +258,8 @@ class MainActivity : FragmentActivity() {
         var startupFailure by mutableStateOf<String?>(null)
         var startupAttempt by mutableIntStateOf(0)
         var startupCommand by mutableStateOf("")
+        var onboardingRequired by mutableStateOf(false)
+        var onboardingSelectedVoiceId by mutableStateOf<String?>(null)
         setContent {
             if (!runtimeReady) {
                 StartupHomeScreen(
@@ -311,6 +318,12 @@ class MainActivity : FragmentActivity() {
                                 humanoidVoices?.close()
                                 actionBrain?.close()
                                 throw failure
+                            } catch (failure: LinkageError) {
+                                speechModels.close()
+                                voiceModels?.close()
+                                humanoidVoices?.close()
+                                actionBrain?.close()
+                                throw failure
                             }
                         }
                         speechModelManager = components.speechModels
@@ -347,11 +360,71 @@ class MainActivity : FragmentActivity() {
                             runOnUiThread { batteryStatus.value = status }
                         }
                         batteryStatus.value = batteryAlertManager.status()
+                        onboardingRequired = withContext(Dispatchers.IO) {
+                            OnboardingPreferences(applicationContext).completed.first() != true
+                        }
+                        onboardingSelectedVoiceId = getSharedPreferences("zero_tts", Context.MODE_PRIVATE)
+                            .getString("voice_id", null)
                         runtimeReady = true
                         ZeroApplication.startDeferredMaintenance(application)
                     } catch (failure: Exception) {
                         startupFailure = failure.message ?: "ZERO's offline services could not initialize."
+                    } catch (failure: LinkageError) {
+                        android.util.Log.e("ZERO-Startup", "An offline native service could not load.", failure)
+                        startupFailure = failure.message
+                            ?.let { "An offline native service could not load: $it" }
+                            ?: "An offline native service could not load. Reinstall ZERO and try again."
                     }
+                }
+            } else if (onboardingRequired) {
+                ZeroTheme(ZeroThemeMode.System) {
+                    OnboardingScreen(
+                        voices = offlineTtsVoices.value,
+                        selectedVoiceId = onboardingSelectedVoiceId,
+                        onSelectVoice = { voiceId ->
+                            val selected = speechOutputController?.selectVoice(voiceId) == true
+                            if (selected) {
+                                onboardingSelectedVoiceId = voiceId
+                                getSharedPreferences("zero_tts", Context.MODE_PRIVATE)
+                                    .edit().putString("voice_id", voiceId).apply()
+                            }
+                            selected
+                        },
+                        onPreviewVoice = { voiceId ->
+                            if (speechOutputController?.selectVoice(voiceId) == true) {
+                                onboardingSelectedVoiceId = voiceId
+                                getSharedPreferences("zero_tts", Context.MODE_PRIVATE)
+                                    .edit().putString("voice_id", voiceId).apply()
+                                val voice = offlineTtsVoices.value.firstOrNull { it.id == voiceId }
+                                speechOutputController?.speak(
+                                    if (voice?.languageTag?.startsWith("hi", ignoreCase = true) == true) {
+                                        "नमस्ते। यह ${voice.displayName} की ऑफलाइन आवाज़ का नमूना है।"
+                                    } else {
+                                        "Hello. This is ${voice?.displayName ?: "ZERO's offline voice"}, running on your device."
+                                    },
+                                )
+                            } else {
+                                Toast.makeText(this@MainActivity, "This offline voice could not be selected for preview.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onComplete = {
+                            lifecycleScope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        OnboardingPreferences(applicationContext).markCompleted()
+                                    }
+                                    onboardingRequired = false
+                                } catch (failure: Exception) {
+                                    android.util.Log.e("ZERO-Onboarding", "Setup completion could not be saved.", failure)
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Setup could not be saved. Please try Finish setup again.",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        },
+                    )
                 }
             } else {
                 ZeroApp(
@@ -437,6 +510,7 @@ class MainActivity : FragmentActivity() {
             onResult("Microphone permission is needed for voice input. Tap the microphone again after granting it.")
             return
         }
+        playAssistantFeedback(processing = false)
         recognitionActive = true
         recognitionResult = onResult
         recognitionStateChanged = onStateChanged
@@ -449,11 +523,11 @@ class MainActivity : FragmentActivity() {
                 recognitionStateMachine.listening("Android on-device")
                 recognizer.setRecognitionListener(object : RecognitionListener {
                     override fun onResults(results: Bundle?) {
-                        finishRecognition(
-                            results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                                ?.takeIf(String::isNotBlank)
-                                ?: "I didn't catch that. Please try again, or type your command.",
-                        )
+                        val recognized = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.takeIf(String::isNotBlank)
+                        if (recognized != null) playAssistantFeedback(processing = true)
+                        finishRecognition(recognized ?: "I didn't catch that. Please try again, or type your command.")
                     }
 
                     override fun onError(error: Int) {
@@ -551,8 +625,23 @@ class MainActivity : FragmentActivity() {
 
     private fun finishWithHypothesis(hypothesis: String?) {
         val text = runCatching { JSONObject(hypothesis.orEmpty()).optString("text").trim() }.getOrDefault("")
-        if (text.isNotBlank()) finishRecognition(text)
+        if (text.isNotBlank()) {
+            playAssistantFeedback(processing = true)
+            finishRecognition(text)
+        }
         else finishRecognition("I didn't catch that. Please try again, or type your command.")
+    }
+
+    private fun playAssistantFeedback(processing: Boolean) {
+        try {
+            val player = feedbackPlayer
+                ?: AssistantFeedbackPlayer(applicationContext).also { feedbackPlayer = it }
+            if (processing) player.playProcessingTone() else player.playWakeChime()
+        } catch (failure: Exception) {
+            android.util.Log.w("ZERO-Feedback", "Assistant earcon could not be played.", failure)
+        } catch (failure: LinkageError) {
+            android.util.Log.w("ZERO-Feedback", "Assistant audio feedback could not load.", failure)
+        }
     }
 
     private fun finishRecognition(message: String) {
@@ -589,6 +678,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         finishRecognition("Voice input was stopped. Tap the microphone to try again.")
+        feedbackPlayer?.close()
+        feedbackPlayer = null
         speechOutputController?.close()
         speechOutputController = null
         smartAudioFocus?.close()
@@ -602,16 +693,37 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         finishRecognition("Voice input was stopped when ZERO left the screen. Tap the microphone to try again.")
-        runCatching { com.zero.assistant.data.ScreenshotOcrIndexer.get(applicationContext).stop() }
-            .onFailure { android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not stop.", it) }
-        if (::batteryAlertManager.isInitialized) batteryAlertManager.stopObserving(this)
         super.onStop()
+        screenshotIndexerStartJob?.cancel()
+        screenshotIndexerStartJob = lifecycleScope.launch(Dispatchers.IO) {
+            synchronized(screenshotIndexerLifecycleLock) {
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@synchronized
+                try {
+                    com.zero.assistant.data.ScreenshotOcrIndexer.stopIfCreated()
+                } catch (failure: Exception) {
+                    android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not stop.", failure)
+                } catch (failure: LinkageError) {
+                    android.util.Log.e("ZERO-CaptureIndexer", "The screenshot OCR service could not stop.", failure)
+                }
+            }
+        }
+        if (::batteryAlertManager.isInitialized) batteryAlertManager.stopObserving(this)
     }
 
     override fun onStart() {
         super.onStart()
-        runCatching { com.zero.assistant.data.ScreenshotOcrIndexer.get(applicationContext).start() }
-            .onFailure { android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not start.", it) }
+        screenshotIndexerStartJob = lifecycleScope.launch(Dispatchers.IO) {
+            synchronized(screenshotIndexerLifecycleLock) {
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@synchronized
+                try {
+                    com.zero.assistant.data.ScreenshotOcrIndexer.get(applicationContext).start()
+                } catch (failure: Exception) {
+                    android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not start.", failure)
+                } catch (failure: LinkageError) {
+                    android.util.Log.e("ZERO-CaptureIndexer", "The screenshot OCR service could not load.", failure)
+                }
+            }
+        }
         if (::batteryAlertManager.isInitialized) {
             window.decorView.post {
                 if (!isFinishing && ::batteryAlertManager.isInitialized) {
@@ -863,6 +975,7 @@ private fun ZeroApp(
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var backDestination by rememberSaveable { mutableStateOf(Page.Home) }
     var settingsSection by rememberSaveable { mutableStateOf(SettingsSection.Hub) }
+    var commandGuideVisible by rememberSaveable { mutableStateOf(false) }
     val privacyPreferences = remember { context.getSharedPreferences(VaultVisibility.PREF_FILE, Context.MODE_PRIVATE) }
     var vaultVisible by remember { mutableStateOf(privacyPreferences.getBoolean(VaultVisibility.PREF_VISIBLE, true)) }
     fun navigateTo(destination: Page) {
@@ -2079,8 +2192,15 @@ private fun ZeroApp(
                     humanoidTtsManager,
                 )
                 Page.TriggerTest -> TriggerTestScreen(Modifier.padding(padding))
-                Page.Help -> TextPage(Modifier.padding(padding), "Help and troubleshooting", "Try commands like:\n\n• Open YouTube / YouTube kholo\n• Torch chalu karo / Torch band karo\n• Abhi kitne baje hain? / battery status\n• note buy milk\n• remind me to call Sam, then set its date and time in Planner\n• planner / notes\n• call followed by a phone number (ZERO asks you to confirm)\n\nTo enable background wake listening, open Settings, enable Background wake listening, and grant microphone and notification permissions. Keep the persistent ZERO notification visible; its Stop action ends microphone use. Sherpa recognizes the included English wake phrases. After a wake phrase, command transcription requires Android's on-device speech recognizer (Android 12+ with an offline recognizer installed).\n\nAndroid and device manufacturers may pause or stop microphone use because of battery management, privacy controls, force-stop, or reboot policy. After reboot, Android requires you to tap a notification and reopen ZERO before microphone capture resumes. Battery optimization guidance opens Android system settings. Speech transcripts and actions are handled locally; unsupported or sensitive commands may require review in ZERO.")
-                Page.Privacy -> TextPage(Modifier.padding(padding), "Privacy and permissions", "Typed commands, command execution, history, speech recognition, notes, reminders, shortcuts, and model inference run on this device. ZERO does not upload commands, audio, notes, reminders, or history; it has no account, analytics, or ads. Local records and downloaded models use app-private storage. ZERO does not retain raw audio.\n\nMicrophone capture starts after you tap Mic or explicitly enable wake listening and grant permission. When enabled, the foreground service continues Sherpa keyword spotting after the Home screen closes and shows a persistent notification. Command transcription uses Android's on-device recognizer when available. ZERO does not request network recognition. Optional online AI sends only a confirmed text query to the configured provider; microphone audio and local history are not sent.\n\nAndroid may interrupt the foreground service or defer notifications because of battery management, permission changes, force-stop, or reboot policy. After reboot, ZERO requires a user tap before microphone access resumes. Android TTS uses an installed voice that reports it does not require a network connection.")
+                Page.Help -> TextPage(
+                    Modifier.padding(padding),
+                    "Help and troubleshooting",
+                    "Try commands like:\n\n• Open YouTube / YouTube kholo\n• Torch chalu karo / Torch band karo\n• Abhi kitne baje hain? / battery status\n• note buy milk\n• remind me to call Sam, then set its date and time in Planner\n• planner / notes\n• call followed by a phone number (ZERO asks you to confirm)\n\nTo enable background wake listening, open Settings, enable Background wake listening, and grant microphone and notification permissions. Keep the persistent ZERO notification visible; its Stop action ends microphone use. Sherpa recognizes the included English wake phrases. After a wake phrase, command transcription requires Android's on-device speech recognizer (Android 12+ with an offline recognizer installed).\n\nAndroid and device manufacturers may pause or stop microphone use because of battery management, privacy controls, force-stop, or reboot policy. After reboot, Android requires you to tap a notification and reopen ZERO before microphone capture resumes. Battery optimization guidance opens Android system settings. Speech transcripts and actions are handled locally; unsupported or sensitive commands may require review in ZERO.",
+                    footer = {
+                        TextButton(onClick = { commandGuideVisible = true }) { Text("Open interactive command guide") }
+                    },
+                )
+                Page.Privacy -> PrivacyPolicyScreen(Modifier.padding(padding))
                 Page.Terms -> TextPage(Modifier.padding(padding), "Terms of Use", "ZERO is provided as-is for personal use. Speech recognition uses Sherpa keyword spotting for the included English wake phrases and Android's on-device recognizer for commands when available. Speech accuracy depends on language, microphone, device performance, and installed recognizer capabilities. Android TTS must have a compatible local voice installed. Optional online AI sends text to a provider only after confirmation and requires the user to configure and trust that provider; the provider's own terms and data handling apply. Reminder delivery may be delayed or suppressed by Android power management, notification permission, or force-stop. External app launches, flashlight hardware, and calls depend on the device. ZERO confirms a target number before direct-call permission; if permission or calling is unavailable, it opens the dialer for review.")
                 Page.About -> AboutScreen(
                     modifier = Modifier.padding(padding),
@@ -2089,6 +2209,16 @@ private fun ZeroApp(
                     onOpenPrivacyPolicy = { navigateTo(Page.Privacy) },
                 )
             }
+        }
+        if (commandGuideVisible) {
+            CommandGuideBottomSheet(
+                onDismiss = { commandGuideVisible = false },
+                onTryNow = { command ->
+                    commandGuideVisible = false
+                    navigateTo(Page.Home)
+                    runCommand(command)
+                },
+            )
         }
         pendingCallNumber?.let { number ->
             AlertDialog(
@@ -3245,11 +3375,19 @@ private fun SettingSwitch(label: String, supporting: String, checked: Boolean, o
 }
 
 @Composable
-private fun TextPage(modifier: Modifier, title: String, body: String) {
+private fun TextPage(
+    modifier: Modifier,
+    title: String,
+    body: String,
+    footer: (@Composable () -> Unit)? = null,
+) {
     Column(modifier.fillMaxSize().padding(22.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(14.dp))
-        Text(body, style = MaterialTheme.typography.bodyLarge, lineHeight = 25.sp)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(14.dp))
+            Text(body, style = MaterialTheme.typography.bodyLarge, lineHeight = 25.sp)
+        }
+        footer?.invoke()
     }
 }
 

@@ -65,7 +65,6 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.core.content.ContextCompat
 import com.zero.assistant.BotFaceMode
-import com.zero.assistant.ui.OverlayBridgeShape
 import com.zero.assistant.BotBubbleOverlay
 import com.zero.assistant.BotBubbleMenuMetrics
 import com.zero.assistant.data.BotBubblePositionStore
@@ -577,8 +576,6 @@ private data class OverlayPresentation(
 )
 
 /* OverlayPanel removed: coin-sized bot bubble is the only overlay UI. */
-private fun deprecatedOverlayPanelMarker() {}
-
 /*
 @Composable
 private fun OverlayPanel(

@@ -76,6 +76,14 @@ class LocalIntentParserTest {
             parser.parse("Disable hotspot"),
         )
         assertEquals(
+            AssistantIntent.ToggleConnectivity(ConnectivityType.WIFI, true),
+            parser.parse("Turn wireless on"),
+        )
+        assertEquals(
+            AssistantIntent.ToggleConnectivity(ConnectivityType.WIFI, false),
+            parser.parse("Wireless band karo"),
+        )
+        assertEquals(
             AssistantIntent.ToggleConnectivity(ConnectivityType.BLUETOOTH, true),
             parser.parse("Bluetooth on"),
         )
