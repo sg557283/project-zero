@@ -244,7 +244,7 @@ internal class VoiceAudioCapture(
             }
         } catch (failure: Exception) {
             if (running.getAndSet(false)) onFailure(failure)
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             if (running.getAndSet(false)) {
                 onFailure(IllegalStateException("The offline audio runtime could not process microphone audio.", failure))
             }
@@ -306,7 +306,7 @@ internal class VoiceAudioCapture(
             warnings += "Silero VAD unavailable: ${failure.message ?: "model could not be loaded"}"
             Log.e(TAG, "Silero VAD could not be initialized.", failure)
             null
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             warnings += "Silero VAD unavailable: offline runtime could not be loaded"
             Log.e(TAG, "Silero VAD native runtime could not be loaded.", failure)
             null
@@ -357,7 +357,7 @@ internal class VoiceAudioCapture(
             warnings += "Sherpa keyword spotting unavailable: ${failure.message ?: "English wake model could not be loaded"}"
             Log.e(TAG, "Sherpa keyword spotter could not be initialized.", failure)
             null
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             warnings += "Sherpa keyword spotting unavailable: offline runtime could not be loaded"
             Log.e(TAG, "Sherpa keyword spotter native runtime could not be loaded.", failure)
             null
@@ -374,7 +374,7 @@ internal class VoiceAudioCapture(
             spotter.release()
             keywordSpotter = null
             null
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             warnings += "Sherpa keyword stream unavailable: offline runtime could not be loaded"
             Log.e(TAG, "Sherpa keyword stream native runtime could not be loaded.", failure)
             spotter.release()

@@ -461,6 +461,15 @@ internal fun CapsuleSettingsScreen(
             SettingsPanel {
                 Text("About ZERO-Assist", fontWeight = FontWeight.Bold)
                 Text("Version 17.07.2007 • Made By Love ❤️ @Shree", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SettingsFeatureCard(
+                    "View Last Crash Log",
+                    "Inspect the most recent saved fatal exception",
+                    "OPEN",
+                    icon = "!",
+                    onClick = {
+                        context.startActivity(Intent(context, CrashReportActivity::class.java))
+                    },
+                )
             }
         } else {
             Text(

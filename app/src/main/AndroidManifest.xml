@@ -113,6 +113,11 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@style/Theme.ZERO.TransparentTrigger" />
+        <activity
+            android:name=".CrashReportActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":crash_report" />
         <service
             android:name=".data.ZeroNotificationListenerService"
             android:exported="true"

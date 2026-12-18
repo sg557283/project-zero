@@ -44,7 +44,7 @@ class BookmarkedAudioRecorder(context: Context) {
                 val serviceIntent = Intent(appContext, BookmarkedRecordingService::class.java)
                     .setAction(BookmarkedRecordingService.ACTION_START)
                     .putExtra(BookmarkedRecordingService.EXTRA_TITLE, intent.sessionTitle)
-                ContextCompat.startForegroundService(appContext, serviceIntent)
+                ForegroundServiceGuard.startMicrophone(appContext, serviceIntent).getOrThrow()
                 "Starting local recording. Use an important-point bookmark to mark chapters."
             }
             is AssistantIntent.AddRecordingBookmark -> {
@@ -115,27 +115,38 @@ class BookmarkedRecordingService : Service() {
 
     private fun startRecording(rawTitle: String) {
         if (recorder != null) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Log.e(TAG, "Recording could not start because microphone permission is not granted.")
+            stopSelf()
+            return
+        }
         val directory = File(filesDir, RECORDING_DIRECTORY)
         if (!directory.exists() && !directory.mkdirs()) {
             Log.e(TAG, "The private recording folder could not be created.")
-            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
         val title = sanitizeTitle(rawTitle)
         val id = UUID.randomUUID().toString()
         val outputFile = File(directory, "$id.m4a")
-        val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+        val foregroundResult = ForegroundServiceGuard.promoteMicrophone(this, NOTIFICATION_ID, recordingNotification())
+        if (foregroundResult.isFailure) {
+            Log.e(TAG, "The recording service could not enter foreground mode.", foregroundResult.exceptionOrNull())
+            stopSelf()
+            return
+        }
+        var mediaRecorder: MediaRecorder? = null
         try {
-            startForeground(NOTIFICATION_ID, recordingNotification())
-            mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            mediaRecorder.setAudioEncodingBitRate(96_000)
-            mediaRecorder.setAudioSamplingRate(44_100)
-            mediaRecorder.setOutputFile(outputFile.absolutePath)
-            mediaRecorder.prepare()
-            mediaRecorder.start()
+            val createdRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+            mediaRecorder = createdRecorder
+            createdRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            createdRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            createdRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            createdRecorder.setAudioEncodingBitRate(96_000)
+            createdRecorder.setAudioSamplingRate(44_100)
+            createdRecorder.setOutputFile(outputFile.absolutePath)
+            createdRecorder.prepare()
+            createdRecorder.start()
             val now = System.currentTimeMillis()
             val session = RecordedSessionEntity(
                 id = id,
@@ -143,7 +154,7 @@ class BookmarkedRecordingService : Service() {
                 audioPath = outputFile.absolutePath,
                 startedAt = now,
             )
-            recorder = mediaRecorder
+            recorder = createdRecorder
             activeSession = session
             sessionPersisted = CompletableDeferred()
             startedElapsed = SystemClock.elapsedRealtime()
@@ -159,17 +170,11 @@ class BookmarkedRecordingService : Service() {
                 }
             }
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, recordingNotification(title))
-        } catch (failure: Exception) {
-            runCatching { mediaRecorder.release() }
+        } catch (failure: Throwable) {
+            runCatching { mediaRecorder?.release() }
             outputFile.delete()
             Log.e(TAG, "The local recording could not be started.", failure)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        } catch (failure: LinkageError) {
-            runCatching { mediaRecorder.release() }
-            outputFile.delete()
-            Log.e(TAG, "The local audio recorder could not be initialized.", failure)
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
         }
     }

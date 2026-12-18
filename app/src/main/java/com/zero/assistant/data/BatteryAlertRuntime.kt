@@ -63,7 +63,12 @@ class BatteryAlertManager(context: Context) {
                 onStatus(status)
             }
         }.also { batteryReceiver ->
-            owner.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            androidx.core.content.ContextCompat.registerReceiver(
+                owner,
+                batteryReceiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+            )
         }
         onStatus(status())
     }

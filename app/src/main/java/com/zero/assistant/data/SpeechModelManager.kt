@@ -61,7 +61,7 @@ class SpeechModelManager(context: Context) : AutoCloseable {
                 true
             } catch (_: Exception) {
                 false
-            } catch (_: LinkageError) {
+            } catch (_: Throwable) {
                 false
             }
         }

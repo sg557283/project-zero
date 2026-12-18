@@ -252,7 +252,7 @@ class KokoroSpeechOutputEngine(
             if (requestId == generation && !closed) {
                 errorListener?.invoke(failure.message ?: "Kokoro speech synthesis failed.")
             }
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             if (requestId == generation && !closed) {
                 errorListener?.invoke(failure.message ?: "Kokoro runtime could not be loaded.")
             }
@@ -277,7 +277,7 @@ class KokoroSpeechOutputEngine(
             if (requestId == generation && !closed) {
                 errorListener?.invoke(failure.message ?: "Neural speech synthesis failed.")
             }
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             if (requestId == generation && !closed) {
                 errorListener?.invoke(failure.message ?: "Sherpa-ONNX runtime could not be loaded.")
             }

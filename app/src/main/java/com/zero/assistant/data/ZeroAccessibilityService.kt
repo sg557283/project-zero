@@ -755,7 +755,8 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(focusTimerRunnable)
-        unregisterReceiver(assistantPanelReceiver)
+        runCatching { unregisterReceiver(assistantPanelReceiver) }
+            .onFailure { android.util.Log.w("ZERO-AccessibilityService", "Assistant broadcast receiver could not be unregistered.", it) }
         if (activeInstance() === this) activeService = null
         SensitiveAppPolicy.clearForegroundPackage()
         screenAiJob?.cancel()

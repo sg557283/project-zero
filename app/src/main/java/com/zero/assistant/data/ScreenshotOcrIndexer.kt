@@ -43,22 +43,30 @@ class ScreenshotOcrIndexer(context: Context) {
     }
 
     @Synchronized
-    fun start() {
+    fun start(): Result<Unit> = try {
         if (!running) {
-            running = true
             recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            running = true
             clipboardManager?.addPrimaryClipChangedListener(clipListener)
             indexCurrentClipboard()
         }
         if (hasImagePermission(appContext) && !observerRegistered) {
-            resolver.registerContentObserver(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                true,
-                screenshotObserver,
-            )
+            resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, screenshotObserver)
             observerRegistered = true
             indexRecentScreenshots()
         }
+        Result.success(Unit)
+    } catch (failure: Throwable) {
+        running = false
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
+        runCatching { recognizer?.close() }
+        recognizer = null
+        if (observerRegistered) {
+            runCatching { resolver.unregisterContentObserver(screenshotObserver) }
+            observerRegistered = false
+        }
+        Log.e(TAG, "Offline clipboard and screenshot indexing could not start.", failure)
+        Result.failure(IllegalStateException("On-device OCR could not start. Clipboard indexing is unavailable.", failure))
     }
 
     @Synchronized
@@ -71,7 +79,8 @@ class ScreenshotOcrIndexer(context: Context) {
                 .onFailure { Log.w(TAG, "Screenshot observer could not be unregistered.", it) }
             observerRegistered = false
         }
-        recognizer?.close()
+        runCatching { recognizer?.close() }
+            .onFailure { Log.w(TAG, "On-device OCR recognizer could not close cleanly.", it) }
         recognizer = null
     }
 
@@ -165,29 +174,33 @@ class ScreenshotOcrIndexer(context: Context) {
         val currentRecognizer = recognizer ?: return
         val image = try {
             InputImage.fromFilePath(appContext, uri)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             Log.w(TAG, "Screenshot could not be opened for offline OCR: $uri", failure)
             return
         }
-        currentRecognizer.process(image)
-            .addOnSuccessListener { result ->
-                scope.launch {
-                    val key = uri.toString()
-                    val existing = dao.captureByUriOrText(key)
-                    dao.upsertCapture(
-                        IndexedCaptureEntity(
-                            id = existing?.id ?: 0L,
-                            uriOrText = key,
-                            extractedOcrText = result.text.take(MAX_OCR_CHARS),
-                            isScreenshot = true,
-                            timestamp = timestamp,
-                        ),
-                    )
+        try {
+            currentRecognizer.process(image)
+                .addOnSuccessListener { result ->
+                    scope.launch {
+                        val key = uri.toString()
+                        val existing = dao.captureByUriOrText(key)
+                        dao.upsertCapture(
+                            IndexedCaptureEntity(
+                                id = existing?.id ?: 0L,
+                                uriOrText = key,
+                                extractedOcrText = result.text.take(MAX_OCR_CHARS),
+                                isScreenshot = true,
+                                timestamp = timestamp,
+                            ),
+                        )
+                    }
                 }
-            }
-            .addOnFailureListener { failure ->
-                Log.e(TAG, "Offline OCR failed for screenshot $uri.", failure)
-            }
+                .addOnFailureListener { failure ->
+                    Log.e(TAG, "Offline OCR failed for screenshot $uri.", failure)
+                }
+        } catch (failure: Throwable) {
+            Log.e(TAG, "Offline OCR could not process screenshot $uri.", failure)
+        }
     }
 
     companion object {

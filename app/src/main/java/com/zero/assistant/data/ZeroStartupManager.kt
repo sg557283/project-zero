@@ -21,12 +21,10 @@ internal object ZeroStartupManager {
             WakeWordSettings.setActive(appContext, false, "Notification permission is required to show listening controls.")
             return false
         }
-        return runCatching {
-            ContextCompat.startForegroundService(
-                appContext,
-                Intent(appContext, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
-            )
-        }.fold(
+        return ForegroundServiceGuard.startMicrophone(
+            appContext,
+            Intent(appContext, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
+        ).fold(
             onSuccess = { true },
             onFailure = {
                 WakeWordSettings.setActive(appContext, false, it.message ?: "Android could not start background listening.")

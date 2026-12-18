@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.room.withTransaction
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -84,7 +85,12 @@ class OfflineDocVaultRepository(context: Context) {
     private suspend fun extractPdfText(uri: Uri): String {
         val descriptor = appContext.contentResolver.openFileDescriptor(uri, "r")
             ?: throw IllegalArgumentException("The selected PDF could not be opened.")
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val recognizer = try {
+            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        } catch (failure: Throwable) {
+            runCatching { descriptor.close() }
+            throw IllegalStateException("On-device PDF OCR could not initialize.", failure)
+        }
         return try {
             PdfRenderer(descriptor).use { renderer ->
                 buildString {
@@ -108,8 +114,10 @@ class OfflineDocVaultRepository(context: Context) {
                 }
             }
         } finally {
-            recognizer.close()
-            descriptor.close()
+            runCatching { recognizer.close() }
+                .onFailure { Log.w(TAG, "On-device PDF OCR recognizer could not close cleanly.", it) }
+            runCatching { descriptor.close() }
+                .onFailure { Log.w(TAG, "PDF file descriptor could not close cleanly.", it) }
         }
     }
 
@@ -117,13 +125,21 @@ class OfflineDocVaultRepository(context: Context) {
         recognizer: com.google.mlkit.vision.text.TextRecognizer,
         bitmap: Bitmap,
     ): String = suspendCancellableCoroutine { continuation ->
-        recognizer.process(InputImage.fromBitmap(bitmap, 0))
-            .addOnSuccessListener { result ->
-                if (continuation.isActive) continuation.resume(result.text)
+        try {
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { result ->
+                    if (continuation.isActive) continuation.resume(result.text)
+                }
+                .addOnFailureListener { failure ->
+                    if (continuation.isActive) continuation.resumeWithException(failure)
+                }
+        } catch (failure: Throwable) {
+            if (continuation.isActive) {
+                continuation.resumeWithException(
+                    IllegalStateException("On-device PDF OCR failed to process the document.", failure),
+                )
             }
-            .addOnFailureListener { failure ->
-                if (continuation.isActive) continuation.resumeWithException(failure)
-            }
+        }
     }
 
     private fun displayName(uri: Uri): String {
@@ -162,6 +178,7 @@ class OfflineDocVaultRepository(context: Context) {
             .toSet()
 
     private companion object {
+        const val TAG = "ZERO-DocVault"
         const val CHUNK_SIZE = 900
         const val CHUNK_OVERLAP = 100
         const val MAX_ANSWER_CHARS = 1_800

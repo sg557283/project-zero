@@ -111,12 +111,10 @@ object ActionExecutor {
     }
 
     private fun startCommandListening(context: Context): String =
-        runCatching {
-            androidx.core.content.ContextCompat.startForegroundService(
-                context,
-                Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ACTIVATE),
-            )
-        }.fold(
+        ForegroundServiceGuard.startMicrophone(
+            context,
+            Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ACTIVATE),
+        ).fold(
             onSuccess = { "ZERO is listening for a command." },
             onFailure = { "ZERO could not start listening: ${it.message ?: "microphone service unavailable"}." },
         )

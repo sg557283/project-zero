@@ -147,7 +147,7 @@ class PlaceZoneManager(context: Context) {
             setMonitoringEnabled(context, true)
             try {
                 val intent = Intent(context, PlaceZoneMonitorService::class.java).setAction(PlaceZoneMonitorService.ACTION_START)
-                ContextCompat.startForegroundService(context, intent)
+                ForegroundServiceGuard.startLocation(context, intent).getOrThrow()
             } catch (failure: Exception) {
                 setMonitoringEnabled(context, false)
                 throw failure
@@ -202,11 +202,15 @@ class PlaceZoneMonitorService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, monitoringNotification())
         if (!PlaceZoneManager.hasLocationPermission(this)) {
             Log.e(TAG, "Place-zone monitoring requires location permission.")
             PlaceZoneManager.setMonitoringEnabled(this, false)
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (ForegroundServiceGuard.promoteLocation(this, NOTIFICATION_ID, monitoringNotification()).isFailure) {
+            PlaceZoneManager.setMonitoringEnabled(this, false)
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         requestLocationUpdates()
@@ -245,8 +249,12 @@ class PlaceZoneMonitorService : Service() {
     private fun registerWifiReceiver() {
         if (wifiReceiverRegistered) return
         val filter = IntentFilter(WifiManager.NETWORK_STATE_CHANGED_ACTION)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(wifiReceiver, filter, RECEIVER_NOT_EXPORTED)
-        else registerReceiver(wifiReceiver, filter)
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            wifiReceiver,
+            filter,
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+        )
         wifiReceiverRegistered = true
     }
 

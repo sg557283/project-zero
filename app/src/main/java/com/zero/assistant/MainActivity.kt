@@ -171,6 +171,7 @@ import com.zero.assistant.data.KokoroSpeechOutputEngine
 import com.zero.assistant.data.WakeWordService
 import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.ZeroStartupManager
+import com.zero.assistant.data.ForegroundServiceGuard
 import com.zero.assistant.data.ImportantNotificationHub
 import com.zero.assistant.data.ImportantNotificationItem
 import com.zero.assistant.data.IntentActionExecutor
@@ -246,6 +247,7 @@ class MainActivity : FragmentActivity() {
     private val offlineRecognitionState = mutableStateOf<OfflineRecognitionState>(OfflineRecognitionState.Idle)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        CrashReporter.install(application)
         installSplashScreen()
         super.onCreate(savedInstanceState)
         applyLockscreenWindowSettings()
@@ -319,7 +321,7 @@ class MainActivity : FragmentActivity() {
                                 humanoidVoices?.close()
                                 actionBrain?.close()
                                 throw failure
-                            } catch (failure: LinkageError) {
+                            } catch (failure: Throwable) {
                                 speechModels.close()
                                 voiceModels?.close()
                                 humanoidVoices?.close()
@@ -370,7 +372,7 @@ class MainActivity : FragmentActivity() {
                         ZeroApplication.startDeferredMaintenance(application)
                     } catch (failure: Exception) {
                         startupFailure = failure.message ?: "ZERO's offline services could not initialize."
-                    } catch (failure: LinkageError) {
+                    } catch (failure: Throwable) {
                         android.util.Log.e("ZERO-Startup", "An offline native service could not load.", failure)
                         startupFailure = failure.message
                             ?.let { "An offline native service could not load: $it" }
@@ -555,7 +557,7 @@ class MainActivity : FragmentActivity() {
                 runCatching { speechRecognizer?.cancel() }
                 runCatching { speechRecognizer?.destroy() }
                 speechRecognizer = null
-            } catch (failure: LinkageError) {
+            } catch (failure: Throwable) {
                 runCatching { speechRecognizer?.cancel() }
                 runCatching { speechRecognizer?.destroy() }
                 speechRecognizer = null
@@ -611,7 +613,7 @@ class MainActivity : FragmentActivity() {
                         finishRecognition(
                             "Offline speech recognition couldn't start: ${failure.message ?: "audio input unavailable"}. You can type your command instead.",
                         )
-                    } catch (_: LinkageError) {
+                    } catch (_: Throwable) {
                         finishRecognition("Offline speech engine failed to load. Reinstall ZERO or type your command instead.")
                     }
                 },
@@ -640,7 +642,7 @@ class MainActivity : FragmentActivity() {
             if (processing) player.playProcessingTone() else player.playWakeChime()
         } catch (failure: Exception) {
             android.util.Log.w("ZERO-Feedback", "Assistant earcon could not be played.", failure)
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             android.util.Log.w("ZERO-Feedback", "Assistant audio feedback could not load.", failure)
         }
     }
@@ -703,7 +705,7 @@ class MainActivity : FragmentActivity() {
                     com.zero.assistant.data.ScreenshotOcrIndexer.stopIfCreated()
                 } catch (failure: Exception) {
                     android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not stop.", failure)
-                } catch (failure: LinkageError) {
+                } catch (failure: Throwable) {
                     android.util.Log.e("ZERO-CaptureIndexer", "The screenshot OCR service could not stop.", failure)
                 }
             }
@@ -718,9 +720,12 @@ class MainActivity : FragmentActivity() {
                 if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@synchronized
                 try {
                     com.zero.assistant.data.ScreenshotOcrIndexer.get(applicationContext).start()
+                        .onFailure {
+                            android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not start.", it)
+                        }
                 } catch (failure: Exception) {
                     android.util.Log.e("ZERO-CaptureIndexer", "Foreground clipboard and screenshot monitoring could not start.", failure)
-                } catch (failure: LinkageError) {
+                } catch (failure: Throwable) {
                     android.util.Log.e("ZERO-CaptureIndexer", "The screenshot OCR service could not load.", failure)
                 }
             }
@@ -1081,12 +1086,10 @@ private fun ZeroApp(
 
     fun startBackgroundListening() {
         WakeWordSettings.setEnabled(context, true)
-        try {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
-            )
-        } catch (failure: Exception) {
+        ForegroundServiceGuard.startMicrophone(
+            context,
+            Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
+        ).onFailure { failure ->
             WakeWordSettings.setActive(context, false, failure.message ?: "Android could not start the microphone service.")
             notice = WakeWordSettings.error(context)
         }

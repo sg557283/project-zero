@@ -68,7 +68,10 @@ class DoubleShakeService : Service(), SensorEventListener {
         if (!AssistantActionSettings.shouldRunGestureService(this)) {
             stopSelf(); return START_NOT_STICKY
         }
-        startForegroundNotification()
+        if (!startForegroundNotification()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val manager = getSystemService(SensorManager::class.java)
         val accelerometer = manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (manager == null || accelerometer == null) {
@@ -151,9 +154,9 @@ class DoubleShakeService : Service(), SensorEventListener {
         if (speechReady) speech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "zero-trigger-feedback")
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(): Boolean {
         if (Build.VERSION.SDK_INT >= 26) {
-            val manager = getSystemService(NotificationManager::class.java) ?: return
+            val manager = getSystemService(NotificationManager::class.java) ?: return false
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "ZERO shake flashlight", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         }
         val activityIntent = PendingIntent.getActivity(this, 7111, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -167,7 +170,7 @@ class DoubleShakeService : Service(), SensorEventListener {
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
-        startForeground(NOTIFICATION_ID, notification)
+        return ForegroundServiceGuard.promoteCamera(this, NOTIFICATION_ID, notification).isSuccess
     }
 
     override fun onDestroy() {

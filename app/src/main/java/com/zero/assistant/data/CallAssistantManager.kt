@@ -17,17 +17,20 @@ class CallAssistantManager(context: Context) {
             ?: return "Call audio controls are unavailable."
         return when (action) {
             CallControlAction.Answer -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    return "Answering calls is unavailable on this Android version."
+                }
                 if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
                     return "Grant the Answer phone calls permission in Android app settings to answer calls by voice."
                 }
                 val manager = appContext.getSystemService(TelecomManager::class.java)
                     ?: return "Android call controls are unavailable."
-                try {
+                runCatching {
                     manager.acceptRingingCall()
-                    "Answered the incoming call."
-                } catch (failure: SecurityException) {
-                    "Android denied call answering: ${failure.message ?: "permission unavailable"}."
-                }
+                }.fold(
+                    { "Answered the incoming call." },
+                    { "This device or dialer could not answer the call: ${it.message ?: "call control unavailable"}." },
+                )
             }
             CallControlAction.End -> {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return "Ending calls is unavailable on this Android version."
@@ -36,12 +39,10 @@ class CallAssistantManager(context: Context) {
                 }
                 val manager = appContext.getSystemService(TelecomManager::class.java)
                     ?: return "Android call controls are unavailable."
-                val ended = try {
-                    manager.endCall()
-                } catch (failure: SecurityException) {
-                    return "Android denied call ending: ${failure.message ?: "permission unavailable"}."
-                }
-                if (ended) "Call ended." else "Android could not end the active call."
+                runCatching { manager.endCall() }.fold(
+                    { ended -> if (ended) "Call ended." else "Android could not end the active call." },
+                    { "This device or dialer could not end the call: ${it.message ?: "call control unavailable"}." },
+                )
             }
             CallControlAction.Mute, CallControlAction.Unmute -> {
                 val mute = action == CallControlAction.Mute

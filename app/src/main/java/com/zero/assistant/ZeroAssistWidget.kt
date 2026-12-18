@@ -24,6 +24,7 @@ import androidx.glance.layout.padding
 import androidx.glance.text.Text
 import androidx.compose.ui.unit.dp
 import com.zero.assistant.data.ActionExecutor
+import com.zero.assistant.data.ForegroundServiceGuard
 import com.zero.assistant.data.TorchController
 import com.zero.assistant.data.WakeWordService
 import com.zero.assistant.data.WakeWordSettings
@@ -60,12 +61,10 @@ class ActivateZeroFromWidget : ActionCallback {
             openApp(context)
             return
         }
-        runCatching {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ACTIVATE),
-            )
-        }.onFailure { openApp(context) }
+        ForegroundServiceGuard.startMicrophone(
+            context,
+            Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ACTIVATE),
+        ).onFailure { openApp(context) }
     }
 }
 

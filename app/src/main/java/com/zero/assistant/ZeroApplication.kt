@@ -4,36 +4,18 @@ import android.app.Application
 import android.os.SystemClock
 import android.util.Log
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ZeroApplication : Application() {
     override fun onCreate() {
+        CrashReporter.install(this)
         super.onCreate()
+        if (CrashReporter.isCrashReportProcess(this)) return
         com.zero.assistant.data.DefaultAppsRepository(this)
         processStartElapsedMs = SystemClock.elapsedRealtime()
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
-            runCatching {
-                val log = File(filesDir, "diagnostics/crashes.log")
-                log.parentFile?.mkdirs()
-                log.appendText(
-                    "\n${SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT).format(Date())} " +
-                        "thread=${thread.name}\n${Log.getStackTraceString(failure)}\n",
-                )
-            }.onFailure { Log.e(TAG, "Could not persist crash diagnostics.", it) }
-            if (previous != null) previous.uncaughtException(thread, failure)
-            else {
-                android.os.Process.killProcess(android.os.Process.myPid())
-                kotlin.system.exitProcess(10)
-            }
-        }
     }
 
     companion object {
-        private const val TAG = "ZERO-CrashLog"
         @Volatile private var processStartElapsedMs: Long = 0L
         @Volatile private var firstFrameElapsedMs: Long? = null
         private val maintenanceStarted = AtomicBoolean(false)

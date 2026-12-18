@@ -122,7 +122,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
             service,
             screenOffReceiver,
             IntentFilter(Intent.ACTION_SCREEN_OFF),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
+            ContextCompat.RECEIVER_EXPORTED,
         )
         bubbleScope.launch {
             visibilityPreferences.mode.collectLatest { mode ->
@@ -257,7 +257,8 @@ internal class AssistantOverlayService(private val service: AccessibilityService
     fun destroy() {
         handler.removeCallbacksAndMessages(null)
         bubbleScope.cancel()
-        service.unregisterReceiver(screenOffReceiver)
+        runCatching { service.unregisterReceiver(screenOffReceiver) }
+            .onFailure { Log.w(TAG, "Screen-off broadcast receiver could not be unregistered.", it) }
         dismiss()
     }
 
@@ -290,6 +291,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                     bubbleParams?.let { params ->
                         if (menuExpanded) updateExpandedMenuPosition(params) else params.y = bubbleY
                         runCatching { windowManager.updateViewLayout(this@apply, params) }
+                            .onFailure { Log.w(TAG, "Overlay position could not follow the keyboard.", it) }
                     }
                 }
                 val current = presentation
@@ -343,6 +345,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                         view?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                                     }
                                     runCatching { windowManager.updateViewLayout(this@apply, params) }
+                                        .onFailure { Log.w(TAG, "Overlay could not follow the drag position.", it) }
                                 }
                             },
                             onDragEnd = {
@@ -404,11 +407,13 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                     )
                                 }
                                 com.zero.assistant.RadialBubbleAction.VOICE_LISTEN -> {
-                                    ContextCompat.startForegroundService(
+                                    com.zero.assistant.data.ForegroundServiceGuard.startMicrophone(
                                         service,
                                         android.content.Intent(service, com.zero.assistant.data.WakeWordService::class.java)
                                             .setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
-                                    )
+                                    ).onFailure {
+                                        WakeWordSettings.updateAssistantPanel(service, it.message ?: "ZERO could not start voice input.")
+                                    }
                                 }
                                 com.zero.assistant.RadialBubbleAction.VIP_ALERTS -> {
                                     WakeWordSettings.updateAssistantPanel(service, "Important VIP alerts are available in ZERO.")
@@ -430,6 +435,12 @@ internal class AssistantOverlayService(private val service: AccessibilityService
 
     private fun attach(composeView: ComposeView): Boolean {
         val parameters = layoutParams().also { bubbleParams = it }
+        val overlayPermissionGranted = runCatching { Settings.canDrawOverlays(service) }
+            .onFailure { Log.w(TAG, "Overlay permission could not be checked.", it) }
+            .getOrDefault(false)
+        if (parameters.type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY && !overlayPermissionGranted) {
+            parameters.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
         val firstAttempt = runCatching { windowManager.addView(composeView, parameters) }
         if (firstAttempt.isSuccess) {
             attachedWindowType = parameters.type

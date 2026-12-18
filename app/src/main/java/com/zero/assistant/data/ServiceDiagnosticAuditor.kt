@@ -61,7 +61,7 @@ object ServiceDiagnosticAuditor {
             throw cancelled
         } catch (failure: Exception) {
             "STUCK" to rootCause(failure)
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             "STUCK" to rootCause(failure)
         }
         return ServiceDiagnostic(title, status, detail, SystemClock.elapsedRealtime() - start)
@@ -78,7 +78,7 @@ object ServiceDiagnosticAuditor {
             throw cancelled
         } catch (failure: Exception) {
             "STUCK" to rootCause(failure)
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             "STUCK" to rootCause(failure)
         }
         return ServiceDiagnostic(title, status, detail, SystemClock.elapsedRealtime() - start)
@@ -122,7 +122,7 @@ object ServiceDiagnosticAuditor {
                 WakeVoiceAudioCapture.verifyBundledModel(context)
             } catch (failure: Exception) {
                 return "STUCK" to "Sherpa KWS native model/stream initialization failed: ${rootCause(failure)}"
-            } catch (failure: LinkageError) {
+            } catch (failure: Throwable) {
                 return "STUCK" to "Sherpa KWS native runtime could not initialize: ${rootCause(failure)}"
             }
         }
@@ -240,7 +240,7 @@ object ServiceDiagnosticAuditor {
         }
     } catch (failure: Exception) {
         "STUCK" to "Piper silent synthesis failed: ${rootCause(failure)}"
-    } catch (failure: LinkageError) {
+    } catch (failure: Throwable) {
         "STUCK" to "Piper native initialization failed: ${rootCause(failure)}"
     }
 
@@ -256,7 +256,7 @@ object ServiceDiagnosticAuditor {
         }
     } catch (failure: Exception) {
         "STUCK" to "Kokoro silent synthesis failed: ${rootCause(failure)}"
-    } catch (failure: LinkageError) {
+    } catch (failure: Throwable) {
         "STUCK" to "Kokoro native initialization failed: ${rootCause(failure)}"
     }
 

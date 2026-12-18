@@ -182,13 +182,18 @@ class WakeWordService : Service() {
         }
 
         serviceRunning = true
-        try {
-            startForegroundCompat(buildNotification("Wake listening is active. Microphone access is in use."))
-        } catch (failure: SecurityException) {
-            handleForegroundStartFailure(startId, failure)
-            return START_NOT_STICKY
-        } catch (failure: IllegalStateException) {
-            handleForegroundStartFailure(startId, failure)
+        val foregroundResult = ForegroundServiceGuard.promoteMicrophone(
+            this,
+            WakeWordSettings.NOTIFICATION_ID,
+            buildNotification("Wake listening is active. Microphone access is in use."),
+        )
+        if (foregroundResult.isFailure) {
+            val failure = foregroundResult.exceptionOrNull()
+            handleForegroundStartFailure(
+                startId,
+                failure as? RuntimeException
+                    ?: IllegalStateException(failure?.message ?: "Android denied microphone service startup.", failure),
+            )
             return START_NOT_STICKY
         }
         applyPocketSleepState(
@@ -315,7 +320,7 @@ class WakeWordService : Service() {
             markEngineUnavailable(failure.message ?: "Microphone could not start.")
             updateNotification("Microphone could not start: ${failure.message ?: "audio input unavailable"}")
             false
-        } catch (failure: LinkageError) {
+        } catch (failure: Throwable) {
             stopCapture()
             markEngineUnavailable("Offline audio runtime could not be loaded.")
             updateNotification("Offline audio runtime could not be loaded: ${failure.message ?: "native library unavailable"}")
@@ -832,14 +837,6 @@ class WakeWordService : Service() {
             if (!serviceRunning || !WakeWordSettings.enabled(this)) return@postDelayed
             startCapture(commandMode = false)
         }, RESTART_DELAY_MS)
-    }
-
-    private fun startForegroundCompat(notification: android.app.Notification) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(WakeWordSettings.NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(WakeWordSettings.NOTIFICATION_ID, notification)
-        }
     }
 
     private fun acquireCpuWakeLock() {

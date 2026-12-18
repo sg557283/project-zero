@@ -101,11 +101,11 @@ class ZeroNotificationListenerService : NotificationListenerService() {
         FloatingBotOverlayService.show(this)
         updateExpression("Listening")
         scope.launch {
-            ContextCompat.startForegroundService(
+            ForegroundServiceGuard.startMicrophone(
                 this@ZeroNotificationListenerService,
                 Intent(this@ZeroNotificationListenerService, WakeWordService::class.java)
                     .setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
-            )
+            ).onFailure { updateExpression("Idle") }
         }
     }
 

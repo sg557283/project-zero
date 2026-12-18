@@ -10,6 +10,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.zero.assistant.data.WakeWordService
 import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.data.ForegroundServiceGuard
 
 class TransparentVoiceTriggerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,19 +37,14 @@ class TransparentVoiceTriggerActivity : Activity() {
     }
 
     private fun startVoiceCommand() {
-        try {
-            ContextCompat.startForegroundService(
-                this,
-                Intent(this, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
-            )
+        ForegroundServiceGuard.startMicrophone(
+            this,
+            Intent(this, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
+        ).onSuccess {
             finish()
-        } catch (failure: SecurityException) {
+        }.onFailure { failure ->
             findViewById<TextView>(R.id.trigger_message).text =
                 failure.message ?: "Android denied microphone service startup."
-            findViewById<Button>(R.id.trigger_cancel).text = "Close"
-        } catch (failure: IllegalStateException) {
-            findViewById<TextView>(R.id.trigger_message).text =
-                failure.message ?: "ZERO could not start voice input."
             findViewById<Button>(R.id.trigger_cancel).text = "Close"
         }
     }

@@ -192,8 +192,10 @@ internal fun OfflineSmartFeaturesScreen() {
 
     val imagePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            captureIndexer.start()
-            captureMessage = "Screenshot indexing is active while ZERO is in the foreground."
+            captureMessage = captureIndexer.start().fold(
+                { "Screenshot indexing is active while ZERO is in the foreground." },
+                { it.message ?: "Offline screenshot indexing could not start." },
+            )
             refreshLocalLists()
         } else {
             captureMessage = "Image permission was denied. Clipboard indexing remains available while ZERO is open."
@@ -466,17 +468,22 @@ internal fun OfflineSmartFeaturesScreen() {
                 )
                 FeatureCapsule("Allow Screenshot OCR") {
                     if (ScreenshotOcrIndexer.hasImagePermission(context)) {
-                        captureIndexer.start()
-                        captureMessage = "Screenshot indexing is active while ZERO is in the foreground."
+                        captureMessage = captureIndexer.start().fold(
+                            { "Screenshot indexing is active while ZERO is in the foreground." },
+                            { it.message ?: "Offline screenshot indexing could not start." },
+                        )
                         refreshLocalLists()
                     } else {
                         imagePermissionLauncher.launch(ScreenshotOcrIndexer.imagePermission())
                     }
                 }
                 FeatureCapsule("Refresh Local Index") {
-                    captureIndexer.start()
+                    val startResult = captureIndexer.start()
                     refreshLocalLists()
-                    captureMessage = "Refreshing the local screenshot and clipboard index."
+                    captureMessage = startResult.fold(
+                        { "Refreshing the local screenshot and clipboard index." },
+                        { it.message ?: "The local capture index could not start." },
+                    )
                 }
                 captureMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
                 recentCaptures.take(4).forEach { capture ->

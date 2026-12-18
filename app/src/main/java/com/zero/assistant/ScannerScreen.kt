@@ -211,19 +211,29 @@ internal fun ScannerScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     status = "Recognizing locally..."
-                    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                    recognizer.process(InputImage.fromBitmap(source, 0))
-                        .addOnSuccessListener { result ->
-                            extractedText = ScannerText.normalize(result.text)
-                            status = if (extractedText.isBlank()) {
-                                "No text was found. Try another angle or a tighter crop."
-                            } else "Offline OCR complete. Review and edit the result."
-                            recognizer.close()
-                        }
-                        .addOnFailureListener { failure ->
-                            status = "OCR failed: ${failure.message ?: "processing error"}"
-                            recognizer.close()
-                        }
+                    val recognizer = try {
+                        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    } catch (failure: Throwable) {
+                        status = "On-device OCR could not initialize: ${failure.message ?: "native runtime unavailable"}"
+                        return@Button
+                    }
+                    try {
+                        recognizer.process(InputImage.fromBitmap(source, 0))
+                            .addOnSuccessListener { result ->
+                                extractedText = ScannerText.normalize(result.text)
+                                status = if (extractedText.isBlank()) {
+                                    "No text was found. Try another angle or a tighter crop."
+                                } else "Offline OCR complete. Review and edit the result."
+                                closeRecognizer(recognizer)
+                            }
+                            .addOnFailureListener { failure ->
+                                status = "OCR failed: ${failure.message ?: "processing error"}"
+                                closeRecognizer(recognizer)
+                            }
+                    } catch (failure: Throwable) {
+                        closeRecognizer(recognizer)
+                        status = "On-device OCR failed: ${failure.message ?: "native runtime unavailable"}"
+                    }
                 }) { Text("Run offline OCR") }
                 Button(onClick = {
                     status = "Creating PDF..."
@@ -328,4 +338,9 @@ private fun cropCenter(source: Bitmap): Bitmap {
     val width = source.width - left * 2
     val height = source.height - top * 2
     return Bitmap.createBitmap(source, left, top, width.coerceAtLeast(1), height.coerceAtLeast(1))
+}
+
+private fun closeRecognizer(recognizer: com.google.mlkit.vision.text.TextRecognizer) {
+    runCatching { recognizer.close() }
+        .onFailure { android.util.Log.w("ZERO-Scanner", "On-device OCR recognizer could not close cleanly.", it) }
 }

@@ -45,7 +45,7 @@ object AssistantActionSettings {
             check(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
             ) { "Camera permission is needed by Android's camera-type gesture service." }
-            ContextCompat.startForegroundService(context, serviceIntent)
+            ForegroundServiceGuard.startCamera(context, serviceIntent).getOrThrow()
         } else {
             context.startService(serviceIntent)
         }
