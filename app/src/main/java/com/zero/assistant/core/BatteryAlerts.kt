@@ -1,5 +1,8 @@
 package com.zero.assistant.core
 
+import androidx.annotation.Keep
+
+@Keep
 data class BatteryAlertSettings(
     val lowEnabled: Boolean = true,
     val lowThreshold: Int = 20,
@@ -23,6 +26,7 @@ sealed interface BatteryAlertEvent {
     data object FullyCharged : BatteryAlertEvent
 }
 
+@Keep
 data class BatteryAlertState(
     val settings: BatteryAlertSettings = BatteryAlertSettings(),
     val lastPercent: Int? = null,

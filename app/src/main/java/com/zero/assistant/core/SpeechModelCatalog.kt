@@ -1,24 +1,27 @@
 package com.zero.assistant.core
 
+import androidx.annotation.Keep
 import com.google.gson.Gson
 import java.net.URI
 
+@Keep
 data class SpeechModelSpec(
-    val id: String,
-    val language: String,
-    val languageName: String,
-    val name: String,
-    val version: String,
-    val archiveSizeBytes: Long,
-    val maxExtractedBytes: Long,
-    val sha256: String,
-    val archiveRoot: String,
-    val sourceUrl: String,
-    val license: String,
-    val bundledAsset: String?,
+    val id: String = "",
+    val language: String = "",
+    val languageName: String = "",
+    val name: String = "",
+    val version: String = "",
+    val archiveSizeBytes: Long = 0L,
+    val maxExtractedBytes: Long = 0L,
+    val sha256: String = "",
+    val archiveRoot: String = "",
+    val sourceUrl: String = "",
+    val license: String = "",
+    val bundledAsset: String? = null,
 )
 
-data class SpeechModelCatalog(val version: Int, val models: List<SpeechModelSpec>) {
+@Keep
+data class SpeechModelCatalog(val version: Int = 0, val models: List<SpeechModelSpec> = emptyList()) {
     fun model(id: String): SpeechModelSpec? = models.firstOrNull { it.id == id }
 }
 

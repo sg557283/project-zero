@@ -1,5 +1,6 @@
 package com.zero.assistant.core
 
+import androidx.annotation.Keep
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -9,10 +10,11 @@ import java.util.UUID
 
 enum class ReminderRepeat { Never, Daily, Weekly }
 
+@Keep
 data class PlannerReminder(
     val id: String = UUID.randomUUID().toString(),
-    val title: String,
-    val localDateTime: String,
+    val title: String = "",
+    val localDateTime: String = "",
     val repeat: ReminderRepeat = ReminderRepeat.Never,
     val enabled: Boolean = true,
     val completed: Boolean = false,

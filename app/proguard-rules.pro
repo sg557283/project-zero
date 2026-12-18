@@ -1,7 +1,17 @@
+-keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
+-keep class com.zero.assistant.** { *; }
+-keepclassmembers class com.zero.assistant.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class * extends com.google.gson.TypeAdapter
+-keep class * implements com.google.gson.TypeAdapterFactory
+-keep class * implements com.google.gson.JsonSerializer
+-keep class * implements com.google.gson.JsonDeserializer
+-dontwarn sun.misc.Unsafe
+
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keep class org.vosk.** { *; }
 
--keepattributes Signature,RuntimeVisibleAnnotations,AnnotationDefault
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 -keep class com.zero.assistant.core.SpeechModelCatalog { *; }
 -keep class com.zero.assistant.core.SpeechModelSpec { *; }
 -keep class com.zero.assistant.core.BatteryAlertSettings { *; }

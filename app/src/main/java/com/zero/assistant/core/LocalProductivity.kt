@@ -1,10 +1,12 @@
 package com.zero.assistant.core
 
+import androidx.annotation.Keep
 import java.util.UUID
 
+@Keep
 data class LocalNote(
     val id: String = UUID.randomUUID().toString(),
-    val text: String,
+    val text: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
@@ -41,12 +43,14 @@ enum class ShortcutActionType {
     SpeakText,
 }
 
-data class ShortcutAction(val type: ShortcutActionType, val value: String = "")
+@Keep
+data class ShortcutAction(val type: ShortcutActionType = ShortcutActionType.OpenApp, val value: String = "")
 
+@Keep
 data class UserShortcut(
     val id: String = UUID.randomUUID().toString(),
-    val name: String,
-    val actions: List<ShortcutAction>,
+    val name: String = "",
+    val actions: List<ShortcutAction> = emptyList(),
     val enabled: Boolean = true,
 )
 

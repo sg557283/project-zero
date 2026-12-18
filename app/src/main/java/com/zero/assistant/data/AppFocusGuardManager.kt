@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import androidx.annotation.Keep
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.util.Locale
@@ -15,10 +16,11 @@ data class AppUsageTimerSummary(
     val expired: Boolean,
 )
 
+@Keep
 private data class StoredAppTimer(
-    val packageName: String,
-    val appLabel: String,
-    val remainingMillis: Long,
+    val packageName: String = "",
+    val appLabel: String = "",
+    val remainingMillis: Long = 0L,
     val expired: Boolean = false,
 )
 

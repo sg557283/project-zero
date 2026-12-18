@@ -7,6 +7,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.provider.DocumentsContract
+import androidx.annotation.Keep
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.zero.assistant.core.VaultAttemptState
@@ -29,11 +30,12 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+@Keep
 data class VaultFile(
-    val id: String,
-    val name: String,
-    val size: Long,
-    val modifiedMillis: Long,
+    val id: String = "",
+    val name: String = "",
+    val size: Long = 0L,
+    val modifiedMillis: Long = 0L,
     val mimeType: String = "application/octet-stream",
     val folderId: String = "",
     val trashedMillis: Long = 0L,
@@ -41,7 +43,12 @@ data class VaultFile(
     val hidden: Boolean = false,
 )
 
-data class VaultFolder(val id: String, val name: String, val modifiedMillis: Long)
+@Keep
+data class VaultFolder(
+    val id: String = "",
+    val name: String = "",
+    val modifiedMillis: Long = 0L,
+)
 
 class VaultManager(context: Context) {
     private val appContext = context.applicationContext

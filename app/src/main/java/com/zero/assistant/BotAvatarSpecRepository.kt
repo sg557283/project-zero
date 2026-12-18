@@ -1,8 +1,10 @@
 package com.zero.assistant
 
 import android.content.Context
+import androidx.annotation.Keep
 import com.google.gson.Gson
 
+@Keep
 internal data class BotAvatarSpec(
     val theme_palette: Map<String, String> = emptyMap(),
     val avatars: List<BotAvatarDefinition> = emptyList(),
@@ -11,6 +13,7 @@ internal data class BotAvatarSpec(
         avatars.firstOrNull { it.id == id } ?: error("Avatar spec '$id' is missing")
 }
 
+@Keep
 internal data class BotAvatarDefinition(
     val id: String = "",
     val name: String = "",
@@ -25,6 +28,7 @@ internal data class BotAvatarDefinition(
     val animation: BotAvatarAnimation = BotAvatarAnimation(),
 )
 
+@Keep
 internal data class ArcReactorLayer(
     val name: String = "",
     val radius_ratio: Float? = null,
@@ -48,6 +52,7 @@ internal data class ArcReactorLayer(
     val z_elevation_dp: Float? = null,
 )
 
+@Keep
 internal data class ArcReactorPhysics(
     val perspective_camera_distance: Float = 12f,
     val idle_tilt_x_deg: Float = 10f,
@@ -60,6 +65,7 @@ internal data class ArcReactorPhysics(
     val ambient_star_particles: Int = 45,
 )
 
+@Keep
 internal data class BotAvatarColors(
     val base: String? = null,
     val outer_petals: String? = null,
@@ -78,6 +84,7 @@ internal data class BotAvatarColors(
     val omStroke: String? = null,
 )
 
+@Keep
 internal data class BotAvatarAnimation(
     val idle_zoom_min: Float? = null,
     val idle_zoom_max: Float? = null,
