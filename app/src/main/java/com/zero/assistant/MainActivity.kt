@@ -248,13 +248,34 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashReporter.install(application)
-        installSplashScreen()
+        try {
+            installSplashScreen()
+        } catch (failure: Throwable) {
+            android.util.Log.e("ZERO-Startup", "Android splash-screen setup failed; continuing with the app theme.", failure)
+        }
         super.onCreate(savedInstanceState)
-        applyLockscreenWindowSettings()
-        pendingVoiceCommand.value = intent.getStringExtra(WakeWordSettings.EXTRA_COMMAND)
-        pendingActionPage.value = intent.getStringExtra(ActionExecutor.EXTRA_OPEN_PAGE)
-        recognitionStateMachine = OfflineRecognitionStateMachine { state ->
-            runOnUiThread { offlineRecognitionState.value = state }
+        try {
+            applyLockscreenWindowSettings()
+        } catch (failure: Throwable) {
+            android.util.Log.e("ZERO-Startup", "Lock-screen window settings could not be applied.", failure)
+        }
+        try {
+            pendingVoiceCommand.value = intent.getStringExtra(WakeWordSettings.EXTRA_COMMAND)
+        } catch (failure: Throwable) {
+            android.util.Log.e("ZERO-Startup", "The initial voice command could not be read.", failure)
+        }
+        try {
+            pendingActionPage.value = intent.getStringExtra(ActionExecutor.EXTRA_OPEN_PAGE)
+        } catch (failure: Throwable) {
+            android.util.Log.e("ZERO-Startup", "The initial navigation request could not be read.", failure)
+        }
+        recognitionStateMachine = try {
+            OfflineRecognitionStateMachine { state ->
+                runOnUiThread { offlineRecognitionState.value = state }
+            }
+        } catch (failure: Throwable) {
+            android.util.Log.e("ZERO-Startup", "Offline recognition state could not be initialized.", failure)
+            OfflineRecognitionStateMachine()
         }
 
         var runtimeReady by mutableStateOf(false)
@@ -315,17 +336,15 @@ class MainActivity : FragmentActivity() {
                                     requireNotNull(actionBrain),
                                     batteryAlerts,
                                 )
-                            } catch (failure: Exception) {
-                                speechModels.close()
-                                voiceModels?.close()
-                                humanoidVoices?.close()
-                                actionBrain?.close()
-                                throw failure
                             } catch (failure: Throwable) {
-                                speechModels.close()
-                                voiceModels?.close()
-                                humanoidVoices?.close()
-                                actionBrain?.close()
+                                runCatching { speechModels.close() }
+                                    .onFailure { android.util.Log.w("ZERO-Startup", "Speech model cleanup failed.", it) }
+                                runCatching { voiceModels?.close() }
+                                    .onFailure { android.util.Log.w("ZERO-Startup", "Voice model cleanup failed.", it) }
+                                runCatching { humanoidVoices?.close() }
+                                    .onFailure { android.util.Log.w("ZERO-Startup", "Humanoid voice cleanup failed.", it) }
+                                runCatching { actionBrain?.close() }
+                                    .onFailure { android.util.Log.w("ZERO-Startup", "Action brain cleanup failed.", it) }
                                 throw failure
                             }
                         }
@@ -744,10 +763,20 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        applyLockscreenWindowSettings()
+        try {
+            applyLockscreenWindowSettings()
+        } catch (failure: Throwable) {
+            android.util.Log.e("ZERO-Startup", "Lock-screen window settings could not be applied after resume.", failure)
+        }
         lifecycleScope.launch(Dispatchers.IO) {
-            val voices = speechOutputController?.availableOfflineVoices().orEmpty()
-            withContext(Dispatchers.Main) { offlineTtsVoices.value = voices }
+            try {
+                val voices = speechOutputController?.availableOfflineVoices().orEmpty()
+                withContext(Dispatchers.Main) { offlineTtsVoices.value = voices }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                android.util.Log.e("ZERO-Startup", "Offline voices could not be loaded after resume.", failure)
+            }
         }
     }
 

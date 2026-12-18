@@ -117,7 +117,8 @@
             android:name=".CrashReportActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:process=":crash_report" />
+            android:process=":crash"
+            android:theme="@style/Theme.ZeroAssist" />
         <service
             android:name=".data.ZeroNotificationListenerService"
             android:exported="true"

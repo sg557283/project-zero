@@ -1,10 +1,12 @@
 package com.zero.assistant.data
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -27,11 +29,17 @@ class DefaultAppsRepository(context: Context) {
 
     init {
         cacheScope.launch {
-            selectedPackages.collect { selected ->
-                cache.edit().apply {
-                    clear()
-                    selected.forEach { (category, packageName) -> putString(category, packageName) }
-                }.apply()
+            try {
+                selectedPackages.collect { selected ->
+                    cache.edit().apply {
+                        clear()
+                        selected.forEach { (category, packageName) -> putString(category, packageName) }
+                    }.apply()
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Throwable) {
+                Log.e(TAG, "Saved default-app settings could not be loaded into the local cache.", failure)
             }
         }
     }
@@ -44,6 +52,7 @@ class DefaultAppsRepository(context: Context) {
     }
 
     private companion object {
+        const val TAG = "ZERO-DefaultApps"
         const val CACHE_PREFERENCES = "zero_default_apps_cache"
     }
 }

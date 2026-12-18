@@ -18,12 +18,19 @@ internal object CrashReporter {
     const val KEY_THREAD = "last_crash_thread"
     const val KEY_EXCEPTION = "last_crash_exception"
     const val KEY_MESSAGE = "last_crash_message"
-    private const val CRASH_PROCESS_SUFFIX = ":crash_report"
+    const val EXTRA_TRACE = "com.zero.assistant.extra.CRASH_TRACE"
+    const val EXTRA_THREAD = "com.zero.assistant.extra.CRASH_THREAD"
+    const val EXTRA_EXCEPTION = "com.zero.assistant.extra.CRASH_EXCEPTION"
+    const val EXTRA_MESSAGE = "com.zero.assistant.extra.CRASH_MESSAGE"
+    private const val CRASH_PROCESS_SUFFIX = ":crash"
     private const val TAG = "ZERO-CrashReporter"
     private val installed = AtomicBoolean(false)
     private val handlingCrash = AtomicBoolean(false)
 
     fun install(application: Application) {
+        if (Build.FINGERPRINT.startsWith("robolectric", ignoreCase = true) ||
+            runCatching { Class.forName("org.robolectric.RobolectricTestRunner", false, javaClass.classLoader) }.isSuccess
+        ) return
         if (!installed.compareAndSet(false, true)) return
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
@@ -54,7 +61,10 @@ internal object CrashReporter {
                     application.startActivity(
                         Intent(application, CrashReportActivity::class.java).addFlags(
                             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK,
-                        ),
+                        ).putExtra(EXTRA_TRACE, trace)
+                            .putExtra(EXTRA_THREAD, thread.name)
+                            .putExtra(EXTRA_EXCEPTION, failure.javaClass.name)
+                            .putExtra(EXTRA_MESSAGE, failure.message.orEmpty()),
                     )
                 }
             } catch (reportFailure: Throwable) {
@@ -86,10 +96,16 @@ internal object CrashReporter {
         thread: Thread,
         failure: Throwable,
     ) {
-        if (previous != null) {
-            previous.uncaughtException(thread, failure)
-        } else {
-            Process.killProcess(Process.myPid())
+        try {
+            previous?.uncaughtException(thread, failure)
+        } catch (handlerFailure: Throwable) {
+            Log.e(TAG, "The previous uncaught exception handler failed.", handlerFailure)
+        } finally {
+            try {
+                Process.killProcess(Process.myPid())
+            } catch (killFailure: Throwable) {
+                Log.e(TAG, "The crashed process could not be terminated directly.", killFailure)
+            }
             kotlin.system.exitProcess(10)
         }
     }

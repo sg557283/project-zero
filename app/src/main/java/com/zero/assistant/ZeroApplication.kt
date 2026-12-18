@@ -10,9 +10,23 @@ class ZeroApplication : Application() {
     override fun onCreate() {
         CrashReporter.install(this)
         super.onCreate()
-        if (CrashReporter.isCrashReportProcess(this)) return
-        com.zero.assistant.data.DefaultAppsRepository(this)
-        processStartElapsedMs = SystemClock.elapsedRealtime()
+        val isCrashReporterProcess = try {
+            CrashReporter.isCrashReportProcess(this)
+        } catch (failure: Throwable) {
+            Log.e("ZERO-Startup", "Crash-report process could not be identified.", failure)
+            false
+        }
+        if (isCrashReporterProcess) return
+        try {
+            processStartElapsedMs = SystemClock.elapsedRealtime()
+        } catch (failure: Throwable) {
+            Log.e("ZERO-Startup", "Process startup time could not be recorded.", failure)
+        }
+        try {
+            com.zero.assistant.data.DefaultAppsRepository(this)
+        } catch (failure: Throwable) {
+            Log.e("ZERO-Startup", "Saved default-app settings could not be initialized.", failure)
+        }
     }
 
     companion object {
