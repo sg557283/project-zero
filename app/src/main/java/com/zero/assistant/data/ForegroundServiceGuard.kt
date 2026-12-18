@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.util.Log
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 internal object ForegroundServiceGuard {
@@ -55,16 +56,22 @@ internal object ForegroundServiceGuard {
         notification: Notification,
         serviceType: Int,
         vararg anyPermissions: String,
-    ): Result<Unit> = runCatching {
-        check(anyPermissions.any { hasPermission(service, it) }) {
-            "Required runtime permission is not granted for this foreground service."
+    ): Result<Unit> {
+        return try {
+            check(anyPermissions.any { hasPermission(service, it) }) {
+                "Required runtime permission is not granted for this foreground service."
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(service, id, notification, serviceType)
+            } else {
+                service.startForeground(id, notification)
+            }
+            Result.success(Unit)
+        } catch (failure: Throwable) {
+            Log.e(TAG, "Service could not enter foreground mode.", failure)
+            Result.failure(failure)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            service.startForeground(id, notification, serviceType)
-        } else {
-            service.startForeground(id, notification)
-        }
-    }.onFailure { Log.e(TAG, "Service could not enter foreground mode.", it) }
+    }
 
     private fun hasPermission(context: Context, permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED

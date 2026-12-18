@@ -14,11 +14,31 @@ class WakeWordFileManager(context: Context) {
     val keywordsFile: File = store.keywordsFile
     val tokensFile: File = File(kwsDirectory, "tokens.txt")
 
-    fun ensureWritableFiles() {
-        store.ensureDirectories()
-        ensureDirectory(kwsDirectory)
-        copyAssetIfMissing(DEFAULT_KEYWORDS_ASSET, keywordsFile)
-        copyAssetIfMissing(DEFAULT_TOKENS_ASSET, tokensFile)
+    internal fun ensureWritableFiles(): WakeWordModelFiles {
+        try {
+            store.ensureDirectories()
+            ensureDirectory(kwsDirectory)
+            copyAssetIfMissing(DEFAULT_KEYWORDS_ASSET, keywordsFile)
+            copyAssetIfMissing(DEFAULT_TOKENS_ASSET, tokensFile)
+            copyAssetIfMissing(KWS_ENCODER_ASSET, File(kwsDirectory, "encoder.int8.onnx"))
+            copyAssetIfMissing(KWS_DECODER_ASSET, File(kwsDirectory, "decoder.onnx"))
+            copyAssetIfMissing(KWS_JOINER_ASSET, File(kwsDirectory, "joiner.int8.onnx"))
+            copyAssetIfMissing(KWS_BPE_ASSET, File(kwsDirectory, "bpe.model"))
+            copyAssetIfMissing(VAD_ASSET, File(store.root, "silero_vad.onnx"))
+        } catch (failure: Exception) {
+            throw WakeWordModelUnavailableException(failure)
+        }
+        val files = WakeWordModelFiles(
+            encoder = File(kwsDirectory, "encoder.int8.onnx"),
+            decoder = File(kwsDirectory, "decoder.onnx"),
+            joiner = File(kwsDirectory, "joiner.int8.onnx"),
+            tokens = tokensFile,
+            keywords = keywordsFile,
+            bpe = File(kwsDirectory, "bpe.model"),
+            vad = File(store.root, "silero_vad.onnx"),
+        )
+        if (!files.isValid()) throw WakeWordModelUnavailableException()
+        return files
     }
 
     fun rewriteAtomically(lines: List<String>) {
@@ -69,5 +89,27 @@ class WakeWordFileManager(context: Context) {
     private companion object {
         const val DEFAULT_KEYWORDS_ASSET = "voice-models/sherpa-kws/keywords.txt"
         const val DEFAULT_TOKENS_ASSET = "voice-models/sherpa-kws/tokens.txt"
+        const val KWS_ENCODER_ASSET = "voice-models/sherpa-kws/encoder.int8.onnx"
+        const val KWS_DECODER_ASSET = "voice-models/sherpa-kws/decoder.onnx"
+        const val KWS_JOINER_ASSET = "voice-models/sherpa-kws/joiner.int8.onnx"
+        const val KWS_BPE_ASSET = "voice-models/sherpa-kws/bpe.model"
+        const val VAD_ASSET = "voice-models/vad/silero_vad.onnx"
     }
 }
+
+internal data class WakeWordModelFiles(
+    val encoder: File,
+    val decoder: File,
+    val joiner: File,
+    val tokens: File,
+    val keywords: File,
+    val bpe: File,
+    val vad: File,
+) {
+    fun isValid(): Boolean = listOf(encoder, decoder, joiner, tokens, keywords, bpe, vad)
+        .all { it.isFile && it.length() > 0L }
+}
+
+internal class WakeWordModelUnavailableException(
+    cause: Throwable? = null,
+) : java.io.IOException("Downloading Wake-Word model...", cause)

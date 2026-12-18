@@ -1,7 +1,10 @@
 package com.zero.assistant.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 import java.nio.charset.StandardCharsets
 
@@ -30,6 +33,34 @@ class WakeWordModelStoreTest {
         } finally {
             Files.deleteIfExists(registryFile)
             Files.deleteIfExists(directory)
+        }
+    }
+
+    @Test
+    fun modelValidationRejectsMissingAndEmptyFiles() {
+        val directory = Files.createTempDirectory("wakeword-model-test").toFile()
+        val files = (0 until 7).map { File(directory, "model-$it") }
+        try {
+            files.forEach { it.writeBytes(byteArrayOf(1)) }
+            val models = WakeWordModelFiles(
+                encoder = files[0],
+                decoder = files[1],
+                joiner = files[2],
+                tokens = files[3],
+                keywords = files[4],
+                bpe = files[5],
+                vad = files[6],
+            )
+            assertTrue(models.isValid())
+
+            files[3].writeBytes(byteArrayOf())
+            assertFalse(models.isValid())
+
+            files[3].writeBytes(byteArrayOf(1))
+            files[6].delete()
+            assertFalse(models.isValid())
+        } finally {
+            directory.deleteRecursively()
         }
     }
 }

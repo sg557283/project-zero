@@ -104,12 +104,16 @@ internal class VoiceAudioCapture(
         check(!released.get()) { "Microphone capture has already been released." }
         check(running.compareAndSet(false, true)) { "Microphone capture is already running." }
         try {
+            if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                throw IOException("Android microphone is no longer initialized.")
+            }
             audioRecord.startRecording()
             if (audioRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 throw IOException("Android did not start microphone recording.")
             }
             worker = Thread(::captureLoop, "ZERO-VoiceAudioCapture").apply {
                 isDaemon = true
+                Thread.getDefaultUncaughtExceptionHandler()?.let(::setUncaughtExceptionHandler)
                 start()
             }
         } catch (failure: Exception) {
@@ -286,11 +290,12 @@ internal class VoiceAudioCapture(
 
     private fun createVad(context: Context, sensitivity: WakeWordSettings.Sensitivity): Vad? {
         return try {
+            val model = WakeWordFileManager(context).ensureWritableFiles().vad
             Vad(
-                context.assets,
+                null,
                 VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
-                        model = VAD_MODEL_ASSET,
+                        model = model.absolutePath,
                         threshold = sensitivity.vadThreshold,
                         minSilenceDuration = VAD_MIN_SILENCE_SECONDS,
                         minSpeechDuration = VAD_MIN_SPEECH_SECONDS,
@@ -329,25 +334,25 @@ internal class VoiceAudioCapture(
 
     private fun createKeywordSpotter(context: Context, sensitivity: WakeWordSettings.Sensitivity, fromHotReload: Boolean = false): KeywordSpotter? {
         return try {
-            WakeWordFileManager(context).ensureWritableFiles()
+            val modelFiles = WakeWordFileManager(context).ensureWritableFiles()
             KeywordSpotter(
-                context.assets,
+                null,
                 KeywordSpotterConfig(
                     featConfig = FeatureConfig(sampleRate = SAMPLE_RATE_HZ, featureDim = KWS_FEATURE_DIM),
                     modelConfig = OnlineModelConfig(
                         transducer = OnlineTransducerModelConfig(
-                            encoder = KWS_ENCODER_ASSET,
-                            decoder = KWS_DECODER_ASSET,
-                            joiner = KWS_JOINER_ASSET,
+                            encoder = modelFiles.encoder.absolutePath,
+                            decoder = modelFiles.decoder.absolutePath,
+                            joiner = modelFiles.joiner.absolutePath,
                         ),
-                        tokens = KWS_TOKENS_ASSET,
+                        tokens = modelFiles.tokens.absolutePath,
                         numThreads = 1,
                         provider = CPU_PROVIDER,
                         modelingUnit = BPE_MODELING_UNIT,
-                        bpeVocab = KWS_BPE_ASSET,
+                        bpeVocab = modelFiles.bpe.absolutePath,
                     ),
                     maxActivePaths = KWS_MAX_ACTIVE_PATHS,
-                    keywordsFile = WakeWordFileManager(context).keywordsFile.absolutePath,
+                    keywordsFile = modelFiles.keywords.absolutePath,
                     keywordsScore = sensitivity.keywordBoost,
                     keywordsThreshold = sensitivity.keywordThreshold,
                     numTrailingBlanks = KWS_TRAILING_BLANKS,
@@ -424,11 +429,5 @@ internal class VoiceAudioCapture(
         const val VAD_MAX_SPEECH_SECONDS = 20f
         const val CPU_PROVIDER = "cpu"
         const val BPE_MODELING_UNIT = "bpe"
-        const val KWS_ENCODER_ASSET = "voice-models/sherpa-kws/encoder.int8.onnx"
-        const val KWS_DECODER_ASSET = "voice-models/sherpa-kws/decoder.onnx"
-        const val KWS_JOINER_ASSET = "voice-models/sherpa-kws/joiner.int8.onnx"
-        const val KWS_TOKENS_ASSET = "voice-models/sherpa-kws/tokens.txt"
-        const val KWS_BPE_ASSET = "voice-models/sherpa-kws/bpe.model"
-        const val VAD_MODEL_ASSET = "voice-models/vad/silero_vad.onnx"
     }
 }

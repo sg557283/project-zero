@@ -4,6 +4,7 @@ import android.content.Context
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -40,7 +41,6 @@ internal class NeuralVoiceGatekeeper private constructor(
         const val HIGH_PASS_HZ = 100
         const val LOW_PASS_HZ = 3_800
         const val DEFAULT_HANGOVER_MILLIS = 600L
-        const val MODEL_ASSET = "voice-models/vad/silero_vad.onnx"
         const val MODEL_VOICE_THRESHOLD = 0.35f
 
         fun create(
@@ -48,26 +48,35 @@ internal class NeuralVoiceGatekeeper private constructor(
             sampleRateHz: Int = SAMPLE_RATE_HZ,
             frameSize: Int = FRAME_SIZE,
             hangoverMillis: Long = DEFAULT_HANGOVER_MILLIS,
+            modelFile: File? = null,
         ): NeuralVoiceGatekeeper {
             require(sampleRateHz > LOW_PASS_HZ) { "Sample rate must exceed the low-pass cutoff frequency." }
             require(frameSize > 0) { "VAD frame size must be positive." }
             require(hangoverMillis >= 0L) { "VAD hangover cannot be negative." }
-            val vad = Vad(
-                context.applicationContext.assets,
-                VadModelConfig(
-                    sileroVadModelConfig = SileroVadModelConfig(
-                        model = MODEL_ASSET,
-                        threshold = MODEL_VOICE_THRESHOLD,
-                        minSilenceDuration = 0.45f,
-                        minSpeechDuration = 0.1f,
-                        windowSize = frameSize,
-                        maxSpeechDuration = 20f,
+            val validatedModel = modelFile ?: WakeWordFileManager(context).ensureWritableFiles().vad
+            check(validatedModel.isFile && validatedModel.length() > 0L) {
+                "Downloading Wake-Word model..."
+            }
+            val vad = try {
+                Vad(
+                    null,
+                    VadModelConfig(
+                        sileroVadModelConfig = SileroVadModelConfig(
+                            model = validatedModel.absolutePath,
+                            threshold = MODEL_VOICE_THRESHOLD,
+                            minSilenceDuration = 0.45f,
+                            minSpeechDuration = 0.1f,
+                            windowSize = frameSize,
+                            maxSpeechDuration = 20f,
+                        ),
+                        sampleRate = sampleRateHz,
+                        numThreads = 1,
+                        provider = "cpu",
                     ),
-                    sampleRate = sampleRateHz,
-                    numThreads = 1,
-                    provider = "cpu",
-                ),
-            )
+                )
+            } catch (failure: Throwable) {
+                throw IllegalStateException("Sherpa VAD native runtime could not be initialized.", failure)
+            }
             return NeuralVoiceGatekeeper(vad, sampleRateHz, hangoverMillis)
         }
     }

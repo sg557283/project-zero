@@ -43,6 +43,7 @@ import com.zero.assistant.data.TorchController
 import org.vosk.Model
 import org.vosk.Recognizer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -57,7 +58,12 @@ import java.util.Locale
 
 class WakeWordService : Service() {
     private val handler = Handler(Looper.getMainLooper())
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, failure ->
+            Log.e(TAG, "Uncaught wake-word service coroutine failure.", failure)
+            Thread.getDefaultUncaughtExceptionHandler()?.uncaughtException(Thread.currentThread(), failure)
+        },
+    )
     private var commandRecognizer: SpeechRecognizer? = null
     private var audioCapture: WakeVoiceAudioCapture? = null
     private val voiceCaptureEffects = VoiceCaptureEffects()
@@ -66,6 +72,7 @@ class WakeWordService : Service() {
     @Volatile private var prewarmedSpeechModel: Model? = null
     @Volatile private var serviceDestroyed = false
     private var serviceRunning = false
+    private var serviceInitialized = false
     private var pocketSleepPaused = false
     private var awaitingCommand = false
     private var commandCapture = false
@@ -113,7 +120,13 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        createNotificationChannel()
         runningInstance = this
+    }
+
+    private fun initializeService() {
+        if (serviceInitialized) return
+        serviceInitialized = true
         pocketGuard = PocketGuardManager.get(this).also(PocketGuardManager::start)
         AssistantDiagnostics.initialize(this)
         serviceScope.launch {
@@ -137,7 +150,6 @@ class WakeWordService : Service() {
             runCatching { manager.start() }
                 .onFailure { Log.w(TAG, "Microphone coexistence monitoring is unavailable.", it) }
         }
-        createNotificationChannel()
         initializeLocalTts()
         ContextCompat.registerReceiver(
             this,
@@ -151,6 +163,7 @@ class WakeWordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        createNotificationChannel()
         if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
             oneShotCommand = true
             oneShotCommandRequested = true
@@ -169,19 +182,22 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            WakeWordSettings.setActive(this, false, "Microphone permission is required to resume background listening.")
+            val message = "Microphone permission is required to resume background listening. Open ZERO and grant Microphone permission."
+            WakeWordSettings.setActive(this, false, message)
             WakeWordSettings.setEnabled(this, false)
+            WakeWordSettings.updateAssistantPanel(this, message)
             stopSelf(startId)
             return START_NOT_STICKY
         }
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            WakeWordSettings.setActive(this, false, "Notification permission is required to show persistent microphone controls.")
+            val message = "Notification permission is required to show persistent microphone controls."
+            WakeWordSettings.setActive(this, false, message)
             WakeWordSettings.setEnabled(this, false)
+            WakeWordSettings.updateAssistantPanel(this, message)
             stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        serviceRunning = true
         val foregroundResult = ForegroundServiceGuard.promoteMicrophone(
             this,
             WakeWordSettings.NOTIFICATION_ID,
@@ -193,6 +209,17 @@ class WakeWordService : Service() {
                 startId,
                 failure as? RuntimeException
                     ?: IllegalStateException(failure?.message ?: "Android denied microphone service startup.", failure),
+            )
+            return START_NOT_STICKY
+        }
+        serviceRunning = true
+        try {
+            initializeService()
+        } catch (failure: Throwable) {
+            Log.e(TAG, "Wake-word service initialization failed.", failure)
+            handleForegroundStartFailure(
+                startId,
+                IllegalStateException(failure.message ?: "Wake-word service initialization failed.", failure),
             )
             return START_NOT_STICKY
         }
@@ -238,7 +265,7 @@ class WakeWordService : Service() {
     private fun beginLoadingModel() {
         if (!serviceRunning) return
         if (!startCapture(commandMode = false) && !pocketGuard.shouldPauseWakeWord.value) {
-            updateNotification("Sherpa offline wake detection could not start.")
+            updateNotification(WakeWordSettings.error(this) ?: "Sherpa offline wake detection could not start.")
         }
     }
 
@@ -317,13 +344,21 @@ class WakeWordService : Service() {
             true
         } catch (failure: Exception) {
             stopCapture()
-            markEngineUnavailable(failure.message ?: "Microphone could not start.")
-            updateNotification("Microphone could not start: ${failure.message ?: "audio input unavailable"}")
+            val message = if (failure is WakeWordModelUnavailableException) {
+                failure.message ?: "Downloading Wake-Word model..."
+            } else {
+                failure.message ?: "Microphone could not start."
+            }
+            markEngineUnavailable(message)
+            WakeWordSettings.updateAssistantPanel(this, message)
+            updateNotification(message)
             false
         } catch (failure: Throwable) {
             stopCapture()
-            markEngineUnavailable("Offline audio runtime could not be loaded.")
-            updateNotification("Offline audio runtime could not be loaded: ${failure.message ?: "native library unavailable"}")
+            val message = "Offline audio runtime could not be loaded: ${failure.message ?: "native library unavailable"}"
+            markEngineUnavailable(message)
+            WakeWordSettings.updateAssistantPanel(this, message)
+            updateNotification(message)
             false
         }
     }

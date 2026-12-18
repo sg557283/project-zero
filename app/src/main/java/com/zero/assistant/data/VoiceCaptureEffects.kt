@@ -12,13 +12,13 @@ internal class VoiceCaptureEffects {
     fun attach(audioSessionId: Int, enabled: Boolean): Boolean {
         release()
         if (!enabled) return false
-        attachEffect("acoustic echo cancellation", AcousticEchoCanceler.isAvailable()) {
+        attachEffect("acoustic echo cancellation", { AcousticEchoCanceler.isAvailable() }) {
             AcousticEchoCanceler.create(audioSessionId)
         }
-        attachEffect("noise suppression", NoiseSuppressor.isAvailable()) {
+        attachEffect("noise suppression", { NoiseSuppressor.isAvailable() }) {
             NoiseSuppressor.create(audioSessionId)
         }
-        attachEffect("automatic microphone gain control", AutomaticGainControl.isAvailable()) {
+        attachEffect("automatic microphone gain control", { AutomaticGainControl.isAvailable() }) {
             AutomaticGainControl.create(audioSessionId)
         }
         return effects.isNotEmpty()
@@ -33,44 +33,35 @@ internal class VoiceCaptureEffects {
 
     private inline fun attachEffect(
         name: String,
-        available: Boolean,
+        available: () -> Boolean,
         create: () -> AudioEffect?,
     ) {
-        if (!available) {
+        val isAvailable = runCatching(available).onFailure {
+            Log.w(TAG, "Could not check whether $name is supported.", it)
+        }.getOrDefault(false)
+        if (!isAvailable) {
             Log.i(TAG, "$name is not available on this device.")
             return
         }
-        val effect = try {
-            create()
-        } catch (failure: IllegalArgumentException) {
-            Log.w(TAG, "$name rejected the recording session.", failure)
-            return
-        } catch (failure: IllegalStateException) {
-            Log.w(TAG, "$name could not be initialized.", failure)
-            return
-        } catch (failure: SecurityException) {
-            Log.w(TAG, "Android denied $name.", failure)
-            return
-        } catch (failure: UnsupportedOperationException) {
-            Log.i(TAG, "$name is unsupported on this device.", failure)
-            return
-        }
+        val effect = runCatching(create).onFailure {
+            Log.w(TAG, "$name could not be initialized.", it)
+        }.getOrNull()
         if (effect == null) {
             Log.w(TAG, "$name could not be attached to the recording session.")
             return
         }
-        try {
+        val enabled = runCatching {
             effect.enabled = true
-            if (effect.enabled) effects += effect else {
-                Log.w(TAG, "$name remained disabled on this device.")
-                effect.release()
-            }
-        } catch (failure: IllegalStateException) {
-            Log.w(TAG, "$name could not be enabled.", failure)
-            effect.release()
-        } catch (failure: UnsupportedOperationException) {
-            Log.i(TAG, "$name could not be enabled on this device.", failure)
-            effect.release()
+            effect.enabled
+        }.onFailure {
+            Log.w(TAG, "$name could not be enabled.", it)
+        }.getOrDefault(false)
+        if (enabled) {
+            effects += effect
+        } else {
+            Log.w(TAG, "$name remained disabled on this device.")
+            runCatching { effect.release() }
+                .onFailure { Log.w(TAG, "$name could not be released.", it) }
         }
     }
 

@@ -52,10 +52,10 @@ internal class WakeVoiceAudioCapture(
     private val released = AtomicBoolean(false)
     private val warnings = mutableListOf<String>()
     private val normalizer = AutomaticGainController()
-    private var keywordSpotter = createKeywordSpotter(context, sensitivity)
-    private var keywordStream: OnlineStream? = createKeywordStream()
-    private var voiceGatekeeper: NeuralVoiceGatekeeper? = createVoiceGatekeeper(context)
-    private var neuralWakeWordEngine: NeuralWakeWordEngine? = createNeuralWakeWordEngine(sensitivity)
+    private var keywordSpotter: KeywordSpotter? = null
+    private var keywordStream: OnlineStream? = null
+    private var voiceGatekeeper: NeuralVoiceGatekeeper? = null
+    private var neuralWakeWordEngine: NeuralWakeWordEngine? = null
     private val audioRecord: AudioRecord
     private var worker: Thread? = null
 
@@ -89,8 +89,18 @@ internal class WakeVoiceAudioCapture(
         }
         if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
             audioRecord.release()
-            releaseModels()
             throw IOException("Android could not initialize the voice-recognition microphone.")
+        }
+        try {
+            val modelFiles = WakeWordFileManager(context).ensureWritableFiles()
+            keywordSpotter = createKeywordSpotter(modelFiles, sensitivity)
+            keywordStream = createKeywordStream()
+            voiceGatekeeper = createVoiceGatekeeper(context, modelFiles.vad)
+            neuralWakeWordEngine = createNeuralWakeWordEngine(sensitivity)
+        } catch (failure: Throwable) {
+            audioRecord.release()
+            releaseModels()
+            throw failure
         }
     }
 
@@ -98,12 +108,16 @@ internal class WakeVoiceAudioCapture(
         check(running.compareAndSet(false, true)) { "Microphone capture is already running." }
         try {
             captureStartedElapsedMs = SystemClock.elapsedRealtime()
+            if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                throw IOException("Android microphone is no longer initialized.")
+            }
             audioRecord.startRecording()
             if (audioRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 throw IOException("Android did not start microphone recording.")
             }
             worker = Thread(::captureLoop, "ZERO-WakeAudioCapture").apply {
                 isDaemon = true
+                Thread.getDefaultUncaughtExceptionHandler()?.let(::setUncaughtExceptionHandler)
                 start()
             }
         } catch (failure: Exception) {
@@ -191,26 +205,26 @@ internal class WakeVoiceAudioCapture(
         }
     }
 
-    private fun createKeywordSpotter(context: Context, sensitivity: WakeWordSettings.Sensitivity): KeywordSpotter? =
+    private fun createKeywordSpotter(files: WakeWordModelFiles, sensitivity: WakeWordSettings.Sensitivity): KeywordSpotter? =
         try {
             KeywordSpotter(
-                context.assets,
+                null,
                 KeywordSpotterConfig(
                     featConfig = FeatureConfig(sampleRate = SAMPLE_RATE_HZ, featureDim = KWS_FEATURE_DIM),
                     modelConfig = OnlineModelConfig(
                         transducer = OnlineTransducerModelConfig(
-                            encoder = KWS_ENCODER_ASSET,
-                            decoder = KWS_DECODER_ASSET,
-                            joiner = KWS_JOINER_ASSET,
+                            encoder = files.encoder.absolutePath,
+                            decoder = files.decoder.absolutePath,
+                            joiner = files.joiner.absolutePath,
                         ),
-                        tokens = KWS_TOKENS_ASSET,
+                        tokens = files.tokens.absolutePath,
                         numThreads = 1,
                         provider = CPU_PROVIDER,
                         modelingUnit = BPE_MODELING_UNIT,
-                        bpeVocab = KWS_BPE_ASSET,
+                        bpeVocab = files.bpe.absolutePath,
                     ),
                     maxActivePaths = KWS_MAX_ACTIVE_PATHS,
-                    keywordsFile = KWS_KEYWORDS_ASSET,
+                    keywordsFile = files.keywords.absolutePath,
                     keywordsScore = sensitivity.keywordBoost,
                     keywordsThreshold = sensitivity.keywordThreshold,
                     numTrailingBlanks = KWS_TRAILING_BLANKS,
@@ -245,9 +259,9 @@ internal class WakeVoiceAudioCapture(
         }
     }
 
-    private fun createVoiceGatekeeper(context: Context): NeuralVoiceGatekeeper? =
+    private fun createVoiceGatekeeper(context: Context, modelFile: java.io.File): NeuralVoiceGatekeeper? =
         try {
-            NeuralVoiceGatekeeper.create(context)
+            NeuralVoiceGatekeeper.create(context, modelFile = modelFile)
         } catch (failure: Exception) {
             warnings += "Silero voice gatekeeper unavailable: ${failure.message ?: "VAD model could not be loaded"}"
             Log.e(TAG, "Silero voice gatekeeper could not be initialized.", failure)
@@ -296,39 +310,38 @@ internal class WakeVoiceAudioCapture(
         const val KWS_TRAILING_BLANKS = 1
         const val CPU_PROVIDER = "cpu"
         const val BPE_MODELING_UNIT = "bpe"
-        const val KWS_ENCODER_ASSET = "voice-models/sherpa-kws/encoder.int8.onnx"
-        const val KWS_DECODER_ASSET = "voice-models/sherpa-kws/decoder.onnx"
-        const val KWS_JOINER_ASSET = "voice-models/sherpa-kws/joiner.int8.onnx"
-        const val KWS_TOKENS_ASSET = "voice-models/sherpa-kws/tokens.txt"
-        const val KWS_BPE_ASSET = "voice-models/sherpa-kws/bpe.model"
-        const val KWS_KEYWORDS_ASSET = "voice-models/sherpa-kws/keywords.txt"
 
         fun verifyBundledModel(context: Context) {
-            val gatekeeper = NeuralVoiceGatekeeper.create(context)
+            val files = WakeWordFileManager(context).ensureWritableFiles()
+            val gatekeeper = NeuralVoiceGatekeeper.create(context, modelFile = files.vad)
             try {
-                val spotter = KeywordSpotter(
-                    context.applicationContext.assets,
-                    KeywordSpotterConfig(
-                        featConfig = FeatureConfig(sampleRate = SAMPLE_RATE_HZ, featureDim = KWS_FEATURE_DIM),
-                        modelConfig = OnlineModelConfig(
-                            transducer = OnlineTransducerModelConfig(
-                                encoder = KWS_ENCODER_ASSET,
-                                decoder = KWS_DECODER_ASSET,
-                                joiner = KWS_JOINER_ASSET,
+                val spotter = try {
+                    KeywordSpotter(
+                        null,
+                        KeywordSpotterConfig(
+                            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE_HZ, featureDim = KWS_FEATURE_DIM),
+                            modelConfig = OnlineModelConfig(
+                                transducer = OnlineTransducerModelConfig(
+                                    encoder = files.encoder.absolutePath,
+                                    decoder = files.decoder.absolutePath,
+                                    joiner = files.joiner.absolutePath,
+                                ),
+                                tokens = files.tokens.absolutePath,
+                                numThreads = 1,
+                                provider = CPU_PROVIDER,
+                                modelingUnit = BPE_MODELING_UNIT,
+                                bpeVocab = files.bpe.absolutePath,
                             ),
-                            tokens = KWS_TOKENS_ASSET,
-                            numThreads = 1,
-                            provider = CPU_PROVIDER,
-                            modelingUnit = BPE_MODELING_UNIT,
-                            bpeVocab = KWS_BPE_ASSET,
+                            maxActivePaths = KWS_MAX_ACTIVE_PATHS,
+                            keywordsFile = files.keywords.absolutePath,
+                            keywordsScore = WakeWordSettings.Sensitivity.Normal.keywordBoost,
+                            keywordsThreshold = WakeWordSettings.Sensitivity.Normal.keywordThreshold,
+                            numTrailingBlanks = KWS_TRAILING_BLANKS,
                         ),
-                        maxActivePaths = KWS_MAX_ACTIVE_PATHS,
-                        keywordsFile = KWS_KEYWORDS_ASSET,
-                        keywordsScore = WakeWordSettings.Sensitivity.Normal.keywordBoost,
-                        keywordsThreshold = WakeWordSettings.Sensitivity.Normal.keywordThreshold,
-                        numTrailingBlanks = KWS_TRAILING_BLANKS,
-                    ),
-                )
+                    )
+                } catch (failure: Throwable) {
+                    throw IllegalStateException("Sherpa keyword spotter native runtime could not be initialized.", failure)
+                }
                 try {
                     spotter.createStream().release()
                 } finally {
