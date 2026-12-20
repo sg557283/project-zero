@@ -48,7 +48,9 @@ internal fun SystemHealthScreen(
 
     LaunchedEffect(revision) {
         refreshing = true
-        report = ServiceDiagnosticAuditor.audit(context, speechModels, kokoroModels, humanoidVoices)
+        report = withContext(Dispatchers.IO) {
+            ServiceDiagnosticAuditor.audit(context, speechModels, kokoroModels, humanoidVoices)
+        }
         refreshing = false
     }
 

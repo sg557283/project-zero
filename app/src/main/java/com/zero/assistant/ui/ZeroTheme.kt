@@ -54,7 +54,7 @@ enum class ZeroThemeMode(val persistenceValue: String, val label: String) {
 class ZeroThemePreferences(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun mode(): ZeroThemeMode = ZeroThemeMode.entries.firstOrNull { it.persistenceValue == preferences.getString(KEY_MODE, ZeroThemeMode.System.persistenceValue) } ?: ZeroThemeMode.System
+    fun mode(): ZeroThemeMode = ZeroThemeMode.entries.firstOrNull { it.persistenceValue == preferences.getString(KEY_MODE, ZeroThemeMode.Dark.persistenceValue) } ?: ZeroThemeMode.Dark
     fun setMode(mode: ZeroThemeMode) = preferences.edit().putString(KEY_MODE, mode.persistenceValue).apply()
 
     companion object {

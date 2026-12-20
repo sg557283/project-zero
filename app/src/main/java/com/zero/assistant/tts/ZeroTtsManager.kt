@@ -11,6 +11,8 @@ import com.zero.assistant.core.SpeechOutputEngine
 import com.zero.assistant.core.StreamingTtsManager
 import com.zero.assistant.voice.VoiceResponseFormatter
 import com.zero.assistant.data.HumanoidTtsManager
+import com.zero.assistant.data.KokoroTtsSession
+import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.PiperTtsSession
 import com.zero.assistant.network.UniversalAiClient
 import com.zero.assistant.network.UniversalPcmAudio
@@ -22,6 +24,7 @@ enum class ZeroVoiceGender { MALE, FEMALE }
 class ZeroTtsManager(
     context: Context,
     private val humanoidManager: HumanoidTtsManager? = null,
+    private val kokoroManager: ModelDownloadManager? = null,
 ) : PipelineTextToSpeech, SpeechOutputEngine {
     private val appContext = context.applicationContext
     private val universalAi = UniversalAiClient(appContext)
@@ -31,6 +34,8 @@ class ZeroTtsManager(
     private val activePlayer = AtomicReference<MediaPlayer?>()
     private var localSession: PiperTtsSession? = null
     private var localSessionDirectory: String? = null
+    private var kokoroSession: KokoroTtsSession? = null
+    private var kokoroSessionDirectory: String? = null
     private var completionListener: (() -> Unit)? = null
     private var errorListener: ((String) -> Unit)? = null
     @Volatile private var closed = false
@@ -39,11 +44,45 @@ class ZeroTtsManager(
         setGender(appContext, gender)
     }
 
+    private fun speakKokoro(
+        text: String,
+        voiceId: String,
+        onFailure: (String) -> Unit,
+    ): Boolean {
+        val manager = kokoroManager ?: return false
+        val directory = manager.modelDirectory() ?: return false
+        val speaker = com.zero.assistant.core.KokoroSpeakerCatalog
+            .speaker(voiceId.removePrefix("kokoro:")) ?: return false
+        return try {
+            val session = synchronized(this) {
+                if (kokoroSessionDirectory != directory.absolutePath) {
+                    releaseKokoroSession()
+                    kokoroSession = KokoroTtsSession(directory, "en-us")
+                    kokoroSessionDirectory = directory.absolutePath
+                }
+                requireNotNull(kokoroSession)
+            }
+            val audio = session.generate(text, speaker.speakerId)
+            playOfflineSamples(audio.samples, audio.sampleRate)
+            true
+        } catch (failure: Throwable) {
+            onFailure(failure.message ?: "Kokoro synthesis failed.")
+            false
+        }
+    }
+
+    private fun releaseKokoroSession() {
+        kokoroSession?.close()
+        kokoroSession = null
+        kokoroSessionDirectory = null
+    }
+
     override fun speak(text: String, onComplete: () -> Unit, onFailure: (String) -> Unit) {
         if (closed) {
             onFailure("TTS is closed.")
             return
         }
+
         executor.execute {
             val cleanText = VoiceResponseFormatter.formatForSpeech(text)
             val sentences = mutableListOf<String>()
@@ -53,16 +92,22 @@ class ZeroTtsManager(
             var failureMessage: String? = null
             for (sentence in sentences) {
                 try {
+                    val voiceId = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                        .getString("voice_id", null)
+                    if (voiceId?.startsWith("piper:") == true && speakOffline(sentence, {}, { failureMessage = it })) {
+                        continue
+                    }
+                    if (voiceId?.startsWith("kokoro:") == true && speakKokoro(sentence, voiceId, { failureMessage = it })) {
+                        continue
+                    }
                     val gender = selectedGender()
                     val edgeVoice = edgeVoice(sentence, gender)
+                    val selectedEdge = voiceId?.takeIf { it.startsWith("edge:") }
+                        ?.removePrefix("edge:")
                     try {
+                        val selected = selectedEdge?.let(::edgeVoiceById) ?: edgeVoice
                         playEdgeMp3(
-                            edgeTts.synthesize(
-                                sentence,
-                                edgeVoice.voice,
-                                edgeVoice.pitch,
-                                edgeVoice.rate,
-                            ),
+                            edgeTts.synthesize(sentence, selected.voice, selected.pitch, selected.rate),
                         )
                     } catch (_: Throwable) {
                         try {
@@ -114,12 +159,40 @@ class ZeroTtsManager(
                 languageLabel = voice.languageLabel,
                 quality = if (voice.style.contains("HD", ignoreCase = true)) 600 else 550,
             )
-        }.orEmpty()
+        }.orEmpty() + edgeVoices + if (kokoroManager?.modelDirectory() != null) {
+            com.zero.assistant.core.KokoroSpeakerCatalog.english.map { speaker ->
+                OfflineTtsVoice(
+                    id = "kokoro:${speaker.name}",
+                    displayName = "Kokoro · ${speaker.displayName}",
+                    languageTag = speaker.languageTag,
+                    languageLabel = speaker.languageLabel,
+                    quality = 500,
+                )
+            }
+        } else emptyList()
 
     override fun selectVoice(voiceId: String): Boolean {
+        if (voiceId.startsWith("edge:")) {
+            releaseLocalSession()
+            releaseKokoroSession()
+            return appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .edit().putString("voice_id", voiceId).commit()
+        }
+        if (voiceId.startsWith("kokoro:")) {
+            val speaker = voiceId.removePrefix("kokoro:")
+            val manager = kokoroManager ?: return false
+            if (com.zero.assistant.core.KokoroSpeakerCatalog.speaker(speaker) == null ||
+                manager.modelDirectory() == null || !manager.activate()
+            ) return false
+            releaseLocalSession()
+            releaseKokoroSession()
+            return appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .edit().putString("voice_id", voiceId).commit()
+        }
         val manager = humanoidManager ?: return false
         if (!manager.activate(voiceId)) return false
         releaseLocalSession()
+        releaseKokoroSession()
         return true
     }
 
@@ -154,6 +227,7 @@ class ZeroTtsManager(
         closed = true
         stop()
         releaseLocalSession()
+        releaseKokoroSession()
         executor.shutdownNow()
     }
 
@@ -276,6 +350,13 @@ class ZeroTtsManager(
         }
     }
 
+    private fun edgeVoiceById(voiceId: String): EdgeVoice = when (voiceId) {
+        "hi-IN-SwaraNeural" -> EdgeVoice(voiceId, "0%", "+0%")
+        "hi-IN-MadhurNeural" -> EdgeVoice(voiceId, "0%", "+0%")
+        "en-GB-RyanNeural" -> EdgeVoice(voiceId, "-8%", "+2%")
+        else -> error("Unknown Edge-TTS voice: $voiceId")
+    }
+
     private fun tuneJarvisSamples(samples: FloatArray, sampleRate: Int): FloatArray {
         val targetRate = (sampleRate - 5).coerceAtLeast(8_000)
         val resampled = FloatArray((samples.size * targetRate / sampleRate).coerceAtLeast(1))
@@ -308,7 +389,7 @@ class ZeroTtsManager(
         AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -326,6 +407,11 @@ class ZeroTtsManager(
     companion object {
         private const val PREFERENCES = "zero_tts"
         private const val PREFERRED_GENDER = "preferred_gender"
+        private val edgeVoices = listOf(
+            OfflineTtsVoice("edge:hi-IN-SwaraNeural", "SwaraNeural · Online Free Edge-TTS", "hi-IN", "Hindi", 400),
+            OfflineTtsVoice("edge:hi-IN-MadhurNeural", "MadhurNeural · Online Free Edge-TTS", "hi-IN", "Hindi", 400),
+            OfflineTtsVoice("edge:en-GB-RyanNeural", "RyanNeural · J.A.R.V.I.S. · Online Free Edge-TTS", "en-GB", "English (UK)", 400),
+        )
 
         fun setGender(context: Context, gender: ZeroVoiceGender) {
             context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)

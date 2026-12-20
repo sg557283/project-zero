@@ -243,12 +243,15 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         check(staging.mkdir()) { "Unable to create a temporary voice model directory." }
         try {
             extractTarBz2(cacheFile, staging, extractedRoot)
-            check(validModelDirectory(extractedRoot)) { "The Kokoro archive is missing required model files." }
+            val modelFolder = staging.walkTopDown()
+                .filter(File::isDirectory)
+                .firstOrNull(::validModelDirectory)
+                ?: error("The Kokoro archive is missing required model files.")
             check(!closed) { "Model manager is closed." }
             val backup = File(base, ".kokoro-${UUID.randomUUID()}.backup")
             if (modelRoot.exists()) check(modelRoot.renameTo(backup)) { "Unable to stage the previous voice model." }
             try {
-                check(extractedRoot.renameTo(modelRoot)) { "Unable to activate the installed voice model files." }
+                check(modelFolder.renameTo(modelRoot)) { "Unable to activate the installed voice model files." }
                 deleteTree(backup)
             } catch (failure: Exception) {
                 if (backup.exists()) backup.renameTo(modelRoot)

@@ -14,7 +14,7 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.util.concurrent.atomic.AtomicBoolean
 
 interface WakeWordDetector : AutoCloseable {
-    fun start(onDetected: () -> Unit)
+    fun start(onDetected: () -> Unit, onFailure: (Throwable) -> Unit = {})
     fun stop()
     override fun close()
 }
@@ -29,7 +29,7 @@ abstract class AudioRecordWakeWordDetector(
     protected abstract fun initialize(): DetectorRuntime
     protected abstract fun DetectorRuntime.process(frame: ShortArray): Boolean
 
-    override fun start(onDetected: () -> Unit) {
+    override fun start(onDetected: () -> Unit, onFailure: (Throwable) -> Unit) {
         if (running.get()) return
         try {
             val runtime = initialize()
@@ -60,13 +60,17 @@ abstract class AudioRecordWakeWordDetector(
                     }
                 } catch (failure: Throwable) {
                     Log.e(TAG, "$engineName wake-word capture failed.", failure)
+                    onFailure(failure)
                 } finally {
+                    running.set(false)
                     runtime.close()
                     releaseRecord()
                 }
             }, "ZERO-$engineName").start()
         } catch (failure: Throwable) {
+            running.set(false)
             releaseRecord()
+            onFailure(failure)
             throw WakeWordUnavailableException("$engineName model is unavailable.", failure)
         }
     }

@@ -459,17 +459,22 @@ internal fun CapsuleSettingsScreen(
                                 label = { Text("Hindi") },
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             OutlinedButton(
                                 onClick = { onTestSpeech(SpeechLanguage.English) },
                                 enabled = speechEngineReady,
+                                modifier = Modifier.weight(1f),
                             ) { Text("Test English") }
                             OutlinedButton(
                                 onClick = { onTestSpeech(SpeechLanguage.Hindi) },
                                 enabled = speechEngineReady,
-                            ) { Text("Test Hindi") }
-                            TextButton(onClick = onStopSpeech, enabled = speechEngineReady) { Text("Stop") }
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Test Hindi", maxLines = 1, softWrap = false) }
                         }
+                        TextButton(onClick = onStopSpeech, enabled = speechEngineReady) { Text("Stop") }
                     }
                     SettingsFeatureCard(
                         "Android On-device Recognition",

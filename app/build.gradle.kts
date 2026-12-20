@@ -43,7 +43,7 @@ android {
         applicationId = "com.zero.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17072007
+        versionCode = 17072007 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
         versionName = "17.07.2007"
 
         ndk {
@@ -89,6 +89,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (hasCompleteReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

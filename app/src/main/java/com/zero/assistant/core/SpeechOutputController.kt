@@ -10,7 +10,6 @@ enum class SpeechLanguage(val tag: String, val label: String) {
 enum class VoiceLibraryCategory(val label: String) {
     HumanoidFemale("Humanoid Female"),
     HumanoidMale("Humanoid Male"),
-    MultiSpeaker("Multi-Speaker"),
     OfflineAI("Offline AI"),
 }
 

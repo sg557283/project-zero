@@ -260,7 +260,10 @@ internal fun OfflineSmartFeaturesScreen() {
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier.padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Text(
             "Offline Smart Actions",
             style = MaterialTheme.typography.headlineSmall,

@@ -16,9 +16,8 @@ object ZeroCallManager {
     fun placeCall(context: Context, number: String): Boolean {
         val clean = number.filter { it.isDigit() || it == '+' }.takeIf(String::isNotBlank)
             ?: return false
+        if (!isDefaultDialer(context)) return false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) !=
-            PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.MANAGE_OWN_CALLS) !=
             PackageManager.PERMISSION_GRANTED
         ) return false
         val manager = context.getSystemService(TelecomManager::class.java) ?: return false
@@ -29,11 +28,22 @@ object ZeroCallManager {
     }
 
     fun dialerRoleIntent(context: Context): Intent? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        val role = context.getSystemService(RoleManager::class.java) ?: return null
-        if (role.isRoleHeld(RoleManager.ROLE_DIALER)) return null
-        return role.createRequestRoleIntent(RoleManager.ROLE_DIALER)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val role = context.getSystemService(RoleManager::class.java) ?: return null
+            if (role.isRoleHeld(RoleManager.ROLE_DIALER)) return null
+            return role.createRequestRoleIntent(RoleManager.ROLE_DIALER)
+        }
+        return Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER)
+            .putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, context.packageName)
     }
+
+    fun isDefaultDialer(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.getSystemService(RoleManager::class.java)
+                ?.isRoleHeld(RoleManager.ROLE_DIALER) == true
+        } else {
+            context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage == context.packageName
+        }
 
     fun execute(context: Context, action: CallControlAction): String {
         val audio = context.getSystemService(AudioManager::class.java)

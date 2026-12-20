@@ -39,35 +39,25 @@ jobs:
 
       - name: Configure release signing
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ZERO_KEYSTORE_PASSWORD: ${{ secrets.ZERO_KEYSTORE_PASSWORD }}
+          ZERO_KEY_ALIAS: ${{ secrets.ZERO_KEY_ALIAS }}
+          ZERO_KEY_PASSWORD: ${{ secrets.ZERO_KEY_PASSWORD }}
         run: |
-          KEYSTORE_PATH="$RUNNER_TEMP/zero-release.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-              echo "All four release-signing secrets must be set together." >&2
+          if [ -n "$SIGNING_KEY" ]; then
+            if [ -z "$ZERO_KEYSTORE_PASSWORD" ] || [ -z "$ZERO_KEY_ALIAS" ] || [ -z "$ZERO_KEY_PASSWORD" ]; then
+              echo "All signing secrets are required when SIGNING_KEY is configured." >&2
               exit 1
             fi
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          else
-            KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
-            KEY_ALIAS="zero-release"
-            KEY_PASSWORD="$KEYSTORE_PASSWORD"
-            keytool -genkeypair -v \
-              -storetype JKS \
-              -keystore "$KEYSTORE_PATH" \
-              -storepass "$KEYSTORE_PASSWORD" \
-              -alias "$KEY_ALIAS" \
-              -keypass "$KEY_PASSWORD" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=ZERO-Assist"
+            KEYSTORE_PATH="$RUNNER_TEMP/zero-release.jks"
+            printf '%s' "$SIGNING_KEY" | base64 --decode > "$KEYSTORE_PATH"
+            {
+              printf 'ZERO_KEYSTORE_PATH=%s\n' "$KEYSTORE_PATH"
+              printf 'ZERO_KEYSTORE_PASSWORD=%s\n' "$ZERO_KEYSTORE_PASSWORD"
+              printf 'ZERO_KEY_ALIAS=%s\n' "$ZERO_KEY_ALIAS"
+              printf 'ZERO_KEY_PASSWORD=%s\n' "$ZERO_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
           fi
-          printf 'ZERO_KEYSTORE_PATH=%s\n' "$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          printf 'ZERO_KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          printf 'ZERO_KEY_ALIAS=%s\n' "$KEY_ALIAS" >> "$GITHUB_ENV"
-          printf 'ZERO_KEY_PASSWORD=%s\n' "$KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Build signed release APK and bundle
         run: ./gradlew assembleRelease bundleRelease
@@ -87,3 +77,10 @@ jobs:
             app/build/outputs/apk/release/ZERO-Assist-release-signed.apk
             app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
+
+      - name: Remove temporary signing keystore
+        if: always()
+        run: |
+          if [ -n "$ZERO_KEYSTORE_PATH" ]; then
+            rm -f "$ZERO_KEYSTORE_PATH"
+          fi

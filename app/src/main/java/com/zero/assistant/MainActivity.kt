@@ -20,6 +20,8 @@ import android.provider.MediaStore
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.speech.SpeechRecognizer
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -226,6 +228,7 @@ class MainActivity : FragmentActivity() {
     private val pendingVoiceCommand = mutableStateOf<String?>(null)
     private val pendingActionPage = mutableStateOf<String?>(null)
     private var zeroSttManager: SherpaSttManager? = null
+    private var androidSpeechRecognizer: SpeechRecognizer? = null
     private var recognitionActive = false
     private var recognitionResult: ((String) -> Unit)? = null
     private var recognitionStateChanged: ((Boolean) -> Unit)? = null
@@ -344,7 +347,7 @@ class MainActivity : FragmentActivity() {
                             SpeechLanguage.English
                         }
                         speechOutputController = SpeechOutputController(
-                            ZeroTtsManager(applicationContext, humanoidTtsManager),
+                            ZeroTtsManager(applicationContext, humanoidTtsManager, voiceModelManager),
                         ) { status ->
                             runOnUiThread {
                                 speechOutputStatus.value = status
@@ -377,7 +380,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             } else if (onboardingRequired) {
-                ZeroTheme(ZeroThemeMode.System) {
+                ZeroTheme(ZeroThemeMode.Dark) {
                     OnboardingScreen(
                         voices = offlineTtsVoices.value,
                         selectedVoiceId = onboardingSelectedVoiceId,
@@ -516,16 +519,101 @@ class MainActivity : FragmentActivity() {
         recognitionResult = onResult
         recognitionStateChanged = onStateChanged
         onStateChanged(true)
-        recognitionStateMachine.begin("Android on-device")
-        recognitionStateMachine.listening("Android on-device")
-        zeroSttManager = SherpaSttManager(this)
-        zeroSttManager?.start(
+        val manager = speechModelManager
+        val modelId = manager.currentActiveModelId()
+            ?: manager.catalog.firstOrNull {
+                manager.states.value[it.id] == com.zero.assistant.core.ModelTransferState.Installed
+            }?.id
+        if (modelId == null) {
+            startAndroidSpeechRecognition("No offline Sherpa model is installed.")
+            return
+        }
+
+        zeroSttManager = manager
+        if (manager.currentActiveModelId() != modelId) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val activated = manager.activate(modelId)
+                runOnUiThread {
+                    if (!recognitionActive) return@runOnUiThread
+                    if (activated) startSherpaRecognition(manager)
+                    else startAndroidSpeechRecognition("The installed Sherpa model could not be loaded.")
+                }
+            }
+        } else {
+            startSherpaRecognition(manager)
+        }
+    }
+
+    private fun startSherpaRecognition(manager: SherpaSttManager) {
+        recognitionStateMachine.begin("Sherpa offline")
+        recognitionStateMachine.listening("Sherpa offline")
+        manager.start(
             onResult = { text ->
-                playAssistantFeedback(processing = true)
-                finishRecognition(text)
+                runOnUiThread {
+                    if (recognitionActive) {
+                        playAssistantFeedback(processing = true)
+                        finishRecognition(text)
+                    }
+                }
             },
-            onFailure = { message -> finishRecognition(message) },
+            onFailure = {
+                runOnUiThread {
+                    if (recognitionActive) startAndroidSpeechRecognition(it)
+                }
+            },
         )
+    }
+
+    private fun startAndroidSpeechRecognition(sherpaIssue: String? = null) {
+        if (!recognitionActive) return
+        zeroSttManager?.stop()
+        recognitionStateMachine.begin("Android SpeechRecognizer")
+        recognitionStateMachine.listening("Android SpeechRecognizer")
+        try {
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            androidSpeechRecognizer = recognizer
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onResults(results: Bundle?) {
+                    val text = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.takeIf(String::isNotBlank)
+                    finishRecognition(text ?: "I didn't catch that. Please try again.")
+                }
+                override fun onError(error: Int) {
+                    val detail = when (error) {
+                        SpeechRecognizer.ERROR_AUDIO -> "audio capture failed"
+                        SpeechRecognizer.ERROR_CLIENT -> "the recognition service stopped"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "microphone permission was denied"
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "the recognition service is unavailable"
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no speech was recognized"
+                        else -> "recognition failed (code $error)"
+                    }
+                    finishRecognition("Android speech recognition $detail. " +
+                        (sherpaIssue?.let { "Offline fallback reason: $it" } ?: "Try again or type your command."))
+                }
+            })
+            val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            recognizer.startListening(request)
+        } catch (failure: Exception) {
+            finishRecognition(
+                "Android speech recognition could not start: ${failure.message ?: failure.javaClass.simpleName}. " +
+                    (sherpaIssue?.let { "Offline fallback reason: $it" } ?: "Try again or type your command."),
+            )
+        }
     }
 
     private fun playAssistantFeedback(processing: Boolean) {
@@ -543,6 +631,11 @@ class MainActivity : FragmentActivity() {
     private fun finishRecognition(message: String) {
         if (!recognitionActive) return
         recognitionActive = false
+        androidSpeechRecognizer?.let { recognizer ->
+            runCatching { recognizer.cancel() }
+            recognizer.destroy()
+        }
+        androidSpeechRecognizer = null
         zeroSttManager?.release()
         zeroSttManager = null
         val result = recognitionResult
@@ -675,7 +768,7 @@ private fun StartupHomeScreen(
         androidx.compose.runtime.withFrameNanos { }
         ZeroApplication.recordFirstFrame()
     }
-    ZeroTheme(ZeroThemeMode.System) {
+    ZeroTheme(ZeroThemeMode.Dark) {
         Box(Modifier.fillMaxSize()) {
             HomeScreen(
                 modifier = Modifier.fillMaxSize(),
@@ -728,6 +821,7 @@ private enum class PhoneHubTab(val label: String) { Keypad("Keypad"), Recents("R
 private fun isSpeechError(message: String): Boolean =
     listOf(
         "Offline speech",
+        "Android speech recognition",
         "On-device speech recognition failed",
         "The selected offline speech",
         "The on-device speech service",
@@ -2674,13 +2768,35 @@ private fun DockIconButton(symbol: String, description: String, onClick: () -> U
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun PhoneHubScreen(modifier: Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val contactRepository = remember(context) { com.zero.assistant.data.ZeroContactRepository(context) }
     var contactSyncStatus by remember { mutableStateOf("Contacts sync is ready.") }
+    var dialerRoleHeld by remember(context) {
+        mutableStateOf(com.zero.assistant.call.ZeroCallManager.isDefaultDialer(context))
+    }
+    val dialerRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        dialerRoleHeld = com.zero.assistant.call.ZeroCallManager.isDefaultDialer(context)
+    }
+    var pendingDialNumber by remember { mutableStateOf<String?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val number = pendingDialNumber
+        pendingDialNumber = null
+        if (granted && number != null &&
+            !com.zero.assistant.call.ZeroCallManager.placeCall(context, number)
+        ) {
+            Toast.makeText(context, "ZERO could not place the call.", Toast.LENGTH_SHORT).show()
+        } else if (!granted) {
+            Toast.makeText(context, "Call permission was denied.", Toast.LENGTH_SHORT).show()
+        }
+    }
     LaunchedEffect(Unit) {
-        com.zero.assistant.call.ZeroCallManager.dialerRoleIntent(context)?.let(context::startActivity)
         contactRepository.sync().fold(
             onSuccess = { contactSyncStatus = "$it contacts synced." },
             onFailure = { contactSyncStatus = it.message ?: "Contacts could not be synced." },
@@ -2722,10 +2838,53 @@ private fun PhoneHubScreen(modifier: Modifier) {
         }
     }
 
+    fun placePhoneCall(number: String) {
+        if (!dialerRoleHeld) {
+            Toast.makeText(context, "Set ZERO-Assist as the default phone app first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDialNumber = number
+            callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+            return
+        }
+        if (!com.zero.assistant.call.ZeroCallManager.placeCall(context, number)) {
+            Toast.makeText(context, "ZERO could not place the call.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                if (!dialerRoleHeld) {
+                    com.zero.assistant.call.ZeroCallManager.dialerRoleIntent(context)?.let(dialerRoleLauncher::launch)
+                }
+            },
+            colors = CardDefaults.cardColors(
+                containerColor = if (dialerRoleHeld) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.secondaryContainer,
+            ),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    if (dialerRoleHeld) "ZERO-Assist is your Default Phone App"
+                    else "Set ZERO-Assist as Default Phone App",
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    if (dialerRoleHeld) "Calls will open ZERO's In-Call screen."
+                    else "Required for ZERO to place and manage calls.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2753,7 +2912,7 @@ private fun PhoneHubScreen(modifier: Modifier) {
                         IconButton(
                             onClick = {
                                 if (dialNumber.isNotBlank()) {
-                                    com.zero.assistant.call.ZeroCallManager.placeCall(context, dialNumber)
+                                    placePhoneCall(dialNumber)
                                 }
                             },
                         ) {
@@ -2780,15 +2939,22 @@ private fun PhoneHubScreen(modifier: Modifier) {
                         }
                     }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton(
-                        onClick = { dialNumber = dialNumber.dropLast(1) },
-                        modifier = Modifier.weight(1f),
-                        enabled = dialNumber.isNotEmpty(),
-                    ) { Text("Delete") }
+                    Box(
+                        Modifier.weight(1f)
+                            .combinedClickable(
+                                enabled = dialNumber.isNotEmpty(),
+                                onClick = { dialNumber = dialNumber.dropLast(1) },
+                                onLongClick = { dialNumber = "" },
+                            )
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.primary)
+                    }
                     Button(
                         onClick = {
                             if (dialNumber.isNotBlank()) {
-                                com.zero.assistant.call.ZeroCallManager.placeCall(context, dialNumber)
+                                placePhoneCall(dialNumber)
                             }
                         },
                         modifier = Modifier.weight(1f),

@@ -264,13 +264,16 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         check(staging.mkdir()) { "Unable to create a temporary voice model directory." }
         try {
             extractTarBz2(archive, staging, extractedRoot)
-            check(isValidModelDirectory(extractedRoot)) { "The voice archive is missing required model files." }
+            val modelFolder = staging.walkTopDown()
+                .filter(File::isDirectory)
+                .firstOrNull(::isValidModelDirectory)
+                ?: error("The voice archive is missing required model files.")
             check(!closed) { "Voice model manager is closed." }
             val destination = modelDirectory(spec)
             val backup = File(modelRoot, ".${spec.modelId}-${UUID.randomUUID()}.backup")
             if (destination.exists()) check(destination.renameTo(backup)) { "Unable to stage the previous voice files." }
             try {
-                check(extractedRoot.renameTo(destination)) { "Unable to activate the installed voice model files." }
+                check(modelFolder.renameTo(destination)) { "Unable to activate the installed voice model files." }
                 deleteTree(backup)
             } catch (failure: Exception) {
                 if (backup.exists()) backup.renameTo(destination)
@@ -349,7 +352,9 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     private fun isValidModelDirectory(directory: File): Boolean =
         directory.isDirectory &&
-            directory.listFiles().orEmpty().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) } &&
+            directory.listFiles().orEmpty().any {
+                it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L
+            } &&
             File(directory, "tokens.txt").isFile &&
             File(directory, "espeak-ng-data").isDirectory
 

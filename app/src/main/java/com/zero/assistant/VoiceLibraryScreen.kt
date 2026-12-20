@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -18,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -204,6 +208,27 @@ internal fun VoiceLibraryScreen(
                 )
             }
         }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Online Free Edge-TTS voices", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Internet is required. RyanNeural uses -8% pitch for the J.A.R.V.I.S. voice.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            listOf(
+                "edge:hi-IN-SwaraNeural" to "Hindi female · SwaraNeural",
+                "edge:hi-IN-MadhurNeural" to "Hindi male · MadhurNeural",
+                "edge:en-GB-RyanNeural" to "J.A.R.V.I.S. · RyanNeural · -8% pitch",
+            ).forEach { (voiceId, label) ->
+                FilterChip(
+                    selected = selectedTtsVoiceId == voiceId,
+                    onClick = {
+                        feedback = if (onSelectTtsVoice(voiceId)) "Selected $label." else "$label is unavailable."
+                    },
+                    label = { Text(label, maxLines = 1) },
+                )
+            }
+        }
         feedback?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
         Spacer(Modifier.height(12.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -233,6 +258,30 @@ internal fun VoiceLibraryScreen(
                             onRemove = { pendingHumanoidRemoval = voice },
                         )
                     }
+                    item { Text("Kokoro · Humanoid Female", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+                    item {
+                        KokoroModelCard(
+                            state = voiceModelState,
+                            active = activeVoiceModelId == VoiceModelCatalog.KOKORO_ID,
+                            selectedVoiceId = selectedTtsVoiceId,
+                            manager = voiceModelManager,
+                            onDownload = { confirmVoiceDownload = true },
+                            onActivate = {
+                                feedback = if (voiceModelManager.activate()) {
+                                    refreshTtsVoices()
+                                    "Kokoro is active."
+                                } else "Kokoro could not be activated."
+                            },
+                            onResume = {
+                                if (!voiceModelManager.resume()) feedback = "Kokoro download could not resume."
+                            },
+                            onSelectVoice = { voiceId ->
+                                feedback = if (onSelectTtsVoice(voiceId)) "Selected $voiceId." else "This Kokoro voice is not ready."
+                            },
+                            onPreviewVoice = onPreviewTtsVoice,
+                            onUninstall = { confirmVoiceUninstall = true },
+                        )
+                    }
                 }
                 VoiceLibraryCategory.HumanoidMale -> {
                     item { Text("Humanoid male voices", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
@@ -257,35 +306,6 @@ internal fun VoiceLibraryScreen(
                                 } else "Download ${voice.name} before selecting it."
                             },
                             onRemove = { pendingHumanoidRemoval = voice },
-                        )
-                    }
-                }
-                VoiceLibraryCategory.MultiSpeaker -> {
-                    item { Text("Multi-speaker studio voice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
-                    item {
-                        KokoroModelCard(
-                            state = voiceModelState,
-                            active = activeVoiceModelId == VoiceModelCatalog.KOKORO_ID,
-                            selectedVoiceId = selectedTtsVoiceId,
-                            manager = voiceModelManager,
-                            onDownload = { confirmVoiceDownload = true },
-                            onActivate = {
-                                feedback = if (voiceModelManager.activate()) {
-                                    refreshTtsVoices()
-                                    "Kokoro is active."
-                                }
-                                else "Kokoro could not be activated."
-                            },
-                            onResume = {
-                                if (!voiceModelManager.resume()) feedback = "Kokoro download could not resume."
-                            },
-                            onSelectVoice = { voiceId ->
-                                feedback = if (onSelectTtsVoice(voiceId)) "Selected $voiceId." else "This Kokoro voice is not ready."
-                            },
-                            onPreviewVoice = onPreviewTtsVoice,
-                            onUninstall = {
-                                confirmVoiceUninstall = true
-                            },
                         )
                     }
                 }
@@ -326,7 +346,11 @@ internal fun VoiceLibraryScreen(
     if (preferredGender == null) {
         ModalBottomSheet(onDismissRequest = {}) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(

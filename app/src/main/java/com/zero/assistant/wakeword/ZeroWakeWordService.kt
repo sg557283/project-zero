@@ -12,14 +12,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.telephony.TelephonyCallback
+import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
 import com.zero.assistant.R
@@ -39,6 +42,8 @@ class ZeroWakeWordService : Service() {
     private var screenWakeLock: PowerManager.WakeLock? = null
     private var callPaused = false
     private var telephonyCallback: TelephonyCallback? = null
+    @Suppress("DEPRECATION")
+    private var legacyPhoneStateListener: PhoneStateListener? = null
     private var modeListener: AudioManager.OnModeChangedListener? = null
 
     private val modeReceiver = object : BroadcastReceiver() {
@@ -55,21 +60,32 @@ class ZeroWakeWordService : Service() {
         val wake = object : PipelineWakeWord {
             override fun start(onDetected: () -> Unit) {
                 if (callPaused) return
-                runCatching {
+                try {
                     val next = createDetector()
                     detector = next
-                    next.start {
-                        wakeScreen()
-                        onDetected()
-                    }
-                }.onFailure {
+                    next.start(
+                        onDetected = {
+                            WakeWordSettings.recordDetection(this@ZeroWakeWordService)
+                            wakeScreen()
+                            onDetected()
+                        },
+                        onFailure = { failure ->
+                            WakeWordSettings.setActive(
+                                this@ZeroWakeWordService,
+                                false,
+                                failureReason(failure),
+                            )
+                        },
+                    )
+                    WakeWordSettings.setActive(this@ZeroWakeWordService, true)
+                } catch (failure: Throwable) {
                     detector?.close()
                     detector = null
-                    Toast.makeText(
+                    WakeWordSettings.setActive(
                         this@ZeroWakeWordService,
-                        it.message ?: "Wake-word model unavailable.",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                        false,
+                        failureReason(failure),
+                    )
                 }
             }
             override fun stop() {
@@ -94,18 +110,30 @@ class ZeroWakeWordService : Service() {
         }
         if (intent?.action == WakeWordSettings.ACTION_STOP) {
             WakeWordSettings.setEnabled(this, false)
+            WakeWordSettings.setActive(this, false)
             stopListening()
+            return START_NOT_STICKY
+        }
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } catch (failure: Exception) {
+            WakeWordSettings.setActive(this, false, failureReason(failure))
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            WakeWordSettings.setEnabled(this, false)
+            WakeWordSettings.setActive(this, false, "Microphone permission is required for wake-word listening.")
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, notification())
-        WakeWordSettings.setActive(this, true)
+        WakeWordSettings.setActive(this, false)
         pipeline?.start()
         if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
             pipeline?.startCommand()
@@ -168,6 +196,19 @@ class ZeroWakeWordService : Service() {
                 getSystemService(AudioManager::class.java)
                     ?.addOnModeChangedListener(mainExecutor, listener)
             }
+        } else {
+            @Suppress("DEPRECATION")
+            val listener = object : PhoneStateListener() {
+                override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                    applyCallState(state != TelephonyManager.CALL_STATE_IDLE)
+                }
+            }
+            legacyPhoneStateListener = listener
+            @Suppress("DEPRECATION")
+            runCatching {
+                getSystemService(TelephonyManager::class.java)
+                    ?.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
         }
         ContextCompat.registerReceiver(
             this,
@@ -190,8 +231,17 @@ class ZeroWakeWordService : Service() {
                     getSystemService(AudioManager::class.java)?.removeOnModeChangedListener(listener)
                 }
             }
+        } else {
+            legacyPhoneStateListener?.let { listener ->
+                @Suppress("DEPRECATION")
+                runCatching {
+                    getSystemService(TelephonyManager::class.java)
+                        ?.listen(listener, PhoneStateListener.LISTEN_NONE)
+                }
+            }
         }
         telephonyCallback = null
+        legacyPhoneStateListener = null
         modeListener = null
         runCatching { unregisterReceiver(modeReceiver) }
     }
@@ -257,6 +307,12 @@ class ZeroWakeWordService : Service() {
     private fun createChannel() {
         val channel = NotificationChannel(CHANNEL_ID, "ZERO wake word", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+    }
+
+    private fun failureReason(failure: Throwable): String {
+        var root = failure
+        while (root.cause != null && root.cause !== root) root = root.cause!!
+        return "${root.javaClass.simpleName}: ${root.message ?: "No error message was provided."}"
     }
 
     private fun notification(): Notification {
