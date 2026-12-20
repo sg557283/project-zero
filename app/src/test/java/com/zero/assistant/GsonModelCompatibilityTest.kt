@@ -6,8 +6,6 @@ import com.zero.assistant.core.BatteryAlertState
 import com.zero.assistant.core.LocalNote
 import com.zero.assistant.core.PlannerReminder
 import com.zero.assistant.core.ShortcutAction
-import com.zero.assistant.core.SpeechModelCatalog
-import com.zero.assistant.core.SpeechModelSpec
 import com.zero.assistant.core.UserShortcut
 import com.zero.assistant.data.VaultFile
 import com.zero.assistant.data.VaultFolder
@@ -19,8 +17,6 @@ class GsonModelCompatibilityTest {
     @Test
     fun gsonModelsExposeNoArgConstructorsAndDeserializeDefaults() {
         val modelTypes = listOf(
-            SpeechModelCatalog::class.java,
-            SpeechModelSpec::class.java,
             PlannerReminder::class.java,
             LocalNote::class.java,
             ShortcutAction::class.java,
@@ -42,9 +38,6 @@ class GsonModelCompatibilityTest {
         }
 
         val gson = Gson()
-        val catalog = gson.fromJson("""{"version":1,"models":[{}]}""", SpeechModelCatalog::class.java)
-        assertEquals(1, catalog.version)
-        assertEquals("", catalog.models.single().id)
         val shortcut = gson.fromJson("""{"actions":[{}]}""", UserShortcut::class.java)
         assertEquals("", shortcut.name)
         assertEquals(ShortcutAction(), shortcut.actions.single())

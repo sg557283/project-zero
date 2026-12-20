@@ -28,14 +28,14 @@ import com.zero.assistant.data.HumanoidTtsManager
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.ServiceDiagnostic
 import com.zero.assistant.data.ServiceDiagnosticAuditor
-import com.zero.assistant.data.SpeechModelManager
+import com.zero.assistant.stt.ZeroSttManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SystemHealthScreen(
-    speechModels: SpeechModelManager,
+    speechModels: ZeroSttManager,
     kokoroModels: ModelDownloadManager,
     humanoidVoices: HumanoidTtsManager,
 ) {
@@ -93,12 +93,8 @@ internal fun SystemHealthScreen(
                                 val sttIssue = report.firstOrNull { it.title == "Offline speech recognition" }
                                     ?.status?.let { it in setOf("MISSING MODEL", "STUCK") } == true
                                 if (activeDirectory == null || sttIssue) {
-                                    if (activeId == null || speechModels.catalog.model(activeId)?.bundledAsset != null) {
-                                        messages += if (speechModels.repairBundledModel()) {
-                                            "Bundled offline STT model repair queued."
-                                        } else {
-                                            "Bundled offline STT repair is already running or unavailable."
-                                        }
+                                if (activeId == null) {
+                                    messages += "Download and activate an offline STT model."
                                     } else {
                                         messages += if (if (activeDirectory == null) {
                                             speechModels.download(activeId)

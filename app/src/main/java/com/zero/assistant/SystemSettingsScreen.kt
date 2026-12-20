@@ -76,9 +76,7 @@ import com.zero.assistant.core.WakePhraseConfiguration
 import com.zero.assistant.ui.ZeroGlassCard
 import com.zero.assistant.ui.ZeroHairlineDivider
 import com.zero.assistant.ui.ZeroSettingTile
-import com.zero.assistant.data.AiProviderConfiguration
-import com.zero.assistant.data.AiProviderSettings
-import com.zero.assistant.data.GeminiRouterRepository
+import com.zero.assistant.data.ApiKeyManager
 import com.zero.assistant.data.HardwareActivationSettings
 import com.zero.assistant.data.BackgroundGuardManager
 import com.zero.assistant.data.AssistantActionSettings
@@ -106,179 +104,123 @@ internal enum class SettingsSection {
 }
 
 @Composable
-internal fun MultiApiProviderSettings(
-    settings: AiProviderSettings,
-    initialConfiguration: AiProviderConfiguration,
-    onConfigurationChanged: (AiProviderConfiguration) -> Unit,
-) {
-    var configuration by remember(settings) { mutableStateOf(initialConfiguration) }
-    var selectedId by remember(settings) { mutableStateOf(configuration.selectedProfileId) }
-    var profileName by remember(settings) {
-        mutableStateOf(configuration.profiles.firstOrNull { it.id == selectedId }?.name.orEmpty())
-    }
-    var endpoint by remember(settings) { mutableStateOf(configuration.endpoint) }
-    var model by remember(settings) { mutableStateOf(configuration.model) }
-    var apiKeyDraft by remember { mutableStateOf("") }
+internal fun UniversalApiSettings(apiKeyManager: ApiKeyManager) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val client = remember(context) { com.zero.assistant.network.UniversalAiClient(context) }
+    var enabled by remember { mutableStateOf(apiKeyManager.isEnabled()) }
+    var entries by remember { mutableStateOf(apiKeyManager.entries()) }
+    var keyDraft by remember { mutableStateOf("") }
+    var providerChoice by remember { mutableStateOf<ApiKeyManager.Provider?>(null) }
+    var customUrl by remember { mutableStateOf("") }
+    var customModel by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
-    var profileMenuExpanded by remember { mutableStateOf(false) }
 
-    fun refreshConfiguration() {
-        configuration = settings.configuration()
-        selectedId = configuration.selectedProfileId
-        val selected = configuration.profiles.firstOrNull { it.id == selectedId }
-        profileName = selected?.name.orEmpty()
-        endpoint = selected?.endpoint.orEmpty()
-        model = selected?.model.orEmpty()
-        apiKeyDraft = ""
-        onConfigurationChanged(configuration)
-    }
-
-    Text("Multiple OpenAI-compatible text API profiles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+    Text("Universal API key pool", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
     Text(
-        "Supported local commands stay offline. ZERO uses the selected provider only for unsupported questions, after you confirm sending text. Image and web-search APIs are not configured here.",
+        "Paste keys for Gemini, Groq, OpenRouter, OpenAI, DeepSeek, or a custom OpenAI-compatible URL. ZERO rotates keys after 401, 402, or 429 responses.",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
     )
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box {
-            OutlinedButton(
-                onClick = { profileMenuExpanded = true },
-                enabled = configuration.profiles.isNotEmpty(),
-            ) {
-                Text(
-                    configuration.profiles.firstOrNull { it.id == selectedId }?.name ?: "Select API profile",
-                    maxLines = 1,
-                )
-            }
-            DropdownMenu(
-                expanded = profileMenuExpanded,
-                onDismissRequest = { profileMenuExpanded = false },
-            ) {
-                configuration.profiles.forEach { profile ->
-                    DropdownMenuItem(
-                        text = { Text(profile.name) },
-                        onClick = {
-                            settings.selectProfile(profile.id)
-                                .onSuccess {
-                                    refreshConfiguration()
-                                    message = null
-                                }
-                                .onFailure { message = it.message ?: "API profile could not be selected." }
-                            profileMenuExpanded = false
-                        },
-                    )
-                }
-            }
-        }
-        TextButton(
-            onClick = {
-                selectedId = null
-                profileName = "API ${configuration.profiles.size + 1}"
-                endpoint = ""
-                model = ""
-                apiKeyDraft = ""
-                message = null
-            },
-            enabled = configuration.profiles.size < AiProviderSettings.MAX_PROFILES,
-        ) { Text("Add API") }
-        TextButton(
-            onClick = {
-                val id = selectedId
-                if (id != null) {
-                    settings.deleteProfile(id)
-                        .onSuccess {
-                            refreshConfiguration()
-                            message = "API profile removed from this device."
-                        }
-                        .onFailure { message = it.message ?: "API profile could not be removed." }
-                }
-            },
-            enabled = selectedId != null,
-        ) { Text("Delete") }
-    }
-    OutlinedTextField(
-        value = profileName,
-        onValueChange = { profileName = it },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text("Profile name") },
-        singleLine = true,
-    )
     SettingsToggle(
-        "Enable Online AI (BYOK)",
-        if (selectedId == null) {
-            "Save this API profile before enabling online AI."
-        } else if (configuration.hasApiKey) {
-            "Online answers are sent only after confirmation."
-        } else {
-            "Save an API key before enabling. Local commands remain available offline."
+        "Enable Universal API routing",
+        "Confirmed text questions are sent to the first enabled key; failed keys are skipped automatically.",
+        enabled,
+        onCheckedChange = {
+            enabled = it
+            apiKeyManager.setEnabled(it)
         },
-        selectedId != null && configuration.enabled,
-        onCheckedChange = { enabled ->
-            settings.saveConfiguration(endpoint, model, enabled)
-                .onSuccess {
-                    refreshConfiguration()
-                    message = null
-                }
-                .onFailure { message = it.message ?: "Online AI settings could not be saved." }
-        },
-        enabled = selectedId != null,
     )
     OutlinedTextField(
-        value = endpoint,
-        onValueChange = { endpoint = it },
+        value = keyDraft,
+        onValueChange = { keyDraft = it },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text("HTTPS Chat Completions endpoint", maxLines = 1, softWrap = false) },
-        shape = RoundedCornerShape(18.dp),
-        singleLine = true,
-    )
-    OutlinedTextField(
-        value = model,
-        onValueChange = { model = it },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text("Provider model identifier", maxLines = 1, softWrap = false) },
-        shape = RoundedCornerShape(18.dp),
-        singleLine = true,
-    )
-    OutlinedTextField(
-        value = apiKeyDraft,
-        onValueChange = { apiKeyDraft = it },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(if (configuration.hasApiKey && selectedId != null) "Replace API key" else "API key") },
+        label = { Text("Paste API key") },
         visualTransformation = PasswordVisualTransformation(),
         shape = RoundedCornerShape(18.dp),
         singleLine = true,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
+        FilterChip(
+            selected = providerChoice == ApiKeyManager.Provider.DEEPSEEK,
             onClick = {
-                settings.saveProfile(selectedId, profileName, endpoint, model, apiKeyDraft)
-                    .onSuccess {
-                        refreshConfiguration()
-                        message = "Profile saved. Each online question still asks before sending."
-                    }
-                    .onFailure { message = it.message ?: "API profile could not be saved." }
+                providerChoice = if (providerChoice == ApiKeyManager.Provider.DEEPSEEK) null
+                else ApiKeyManager.Provider.DEEPSEEK
             },
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
-        ) { Text("Save API profile") }
-        TextButton(
+            label = { Text("DeepSeek") },
+        )
+        FilterChip(
+            selected = providerChoice == ApiKeyManager.Provider.CUSTOM,
             onClick = {
-                settings.clearApiKey()
-                refreshConfiguration()
-                message = "Saved API key removed from this device."
+                providerChoice = if (providerChoice == ApiKeyManager.Provider.CUSTOM) null
+                else ApiKeyManager.Provider.CUSTOM
             },
-            enabled = selectedId != null && configuration.hasApiKey,
-        ) { Text("Clear key") }
+            label = { Text("Custom URL") },
+        )
     }
-    Text(
-        "API keys are encrypted with Android Keystore. ZERO sends text only after confirmation; microphone audio, reminders, notes, and history are not sent.",
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
-    )
-    message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+    if (providerChoice == ApiKeyManager.Provider.CUSTOM) {
+        OutlinedTextField(
+            value = customUrl,
+            onValueChange = { customUrl = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("HTTPS base URL") },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = customModel,
+            onValueChange = { customModel = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Model identifier") },
+            singleLine = true,
+        )
+    }
+    Button(
+        onClick = {
+            apiKeyManager.addKey(
+                keyDraft,
+                overrideProvider = providerChoice,
+                customBaseUrl = customUrl,
+                customModel = customModel,
+            ).onSuccess {
+                keyDraft = ""
+                entries = apiKeyManager.entries()
+                message = "API key saved on this device."
+            }.onFailure {
+                message = it.message ?: "API key could not be saved."
+            }
+        },
+        enabled = keyDraft.isNotBlank(),
+    ) { Text("Paste & Add") }
+    entries.forEach { entry ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("${entry.provider.label} · ${entry.id}", style = MaterialTheme.typography.bodySmall)
+                Text(entry.model, style = MaterialTheme.typography.labelSmall)
+            }
+            Switch(
+                checked = entry.enabled,
+                onCheckedChange = {
+                    apiKeyManager.setKeyEnabled(entry.id, it)
+                    entries = apiKeyManager.entries()
+                },
+            )
+            TextButton(onClick = {
+                scope.launch {
+                    message = "Testing ${entry.provider.label}…"
+                    client.testApiKey(entry.id)
+                        .onSuccess { message = "${entry.provider.label} key is valid." }
+                        .onFailure { message = it.message ?: "Key test failed." }
+                }
+            }) { Text("Test") }
+            TextButton(onClick = {
+                apiKeyManager.removeKey(entry.id)
+                entries = apiKeyManager.entries()
+            }) { Text("Remove") }
+        }
+    }
+    message?.let {
+        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @Composable
@@ -307,7 +249,7 @@ internal fun CapsuleSettingsScreen(
     onReducedMotion: (Boolean) -> Unit,
     themeMode: com.zero.assistant.ui.ZeroThemeMode,
     onThemeMode: (com.zero.assistant.ui.ZeroThemeMode) -> Unit,
-    aiProviderSettings: AiProviderSettings,
+    apiKeyManager: ApiKeyManager,
     onNavigate: (Page) -> Unit,
     onRequestShakeCameraPermission: () -> Unit,
     vaultVisible: Boolean,
@@ -356,14 +298,8 @@ internal fun CapsuleSettingsScreen(
     var phraseEditorVisible by remember { mutableStateOf(false) }
     var phraseEditorError by remember { mutableStateOf<String?>(null) }
     var vaultMenuExpanded by remember { mutableStateOf(false) }
-    var aiConfiguration by remember { mutableStateOf(aiProviderSettings.configuration()) }
     var accessibilityDisclosureVisible by remember { mutableStateOf(false) }
     var accessibilitySettingsAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val geminiRouter = remember { GeminiRouterRepository(context.applicationContext) }
-    var geminiEnabled by remember { mutableStateOf(geminiRouter.isEnabled()) }
-    var geminiKeyIds by remember { mutableStateOf(geminiRouter.apiKeyIds()) }
-    var geminiKeyDraft by remember { mutableStateOf("") }
-    var geminiSettingsMessage by remember { mutableStateOf<String?>(null) }
     var systemActionError by remember { mutableStateOf<String?>(null) }
     var floatingBotMode by remember { mutableStateOf(com.zero.assistant.data.OverlayVisibilityMode.ON_DEMAND) }
     val floatingBotPreferences = remember { com.zero.assistant.data.OverlayVisibilityPreferences(context) }
@@ -438,7 +374,7 @@ internal fun CapsuleSettingsScreen(
                 )
                 SettingsFeatureCard("Default Apps", "Music • Photos • Browser • Maps • Messages", "OPEN", icon = "♫", accentPurple = true, onClick = { onSection(SettingsSection.DefaultApps) })
                 SettingsFeatureCard("Personal Offline Memory", "Private local vault", "OPEN", icon = "◆", accentPurple = true, onClick = { onNavigate(Page.Vault) })
-                SettingsFeatureCard("Multi-Key Gemini Pool", if (aiConfiguration.enabled) "Enabled" else "Optional", "OPEN", icon = "✦", accentPurple = true, onClick = { onSection(SettingsSection.OnlineSystem) })
+                SettingsFeatureCard("Universal API Pool", if (apiKeyManager.isEnabled()) "Enabled" else "Optional", "OPEN", icon = "✦", accentPurple = true, onClick = { onSection(SettingsSection.OnlineSystem) })
                 SettingsFeatureCard("Battery Alerts", "Proactive low & high notices", "OPEN", icon = "◒", accentPurple = true, onClick = { onNavigate(Page.BatteryAlerts) })
             }
             SettingsPanel {
@@ -561,15 +497,11 @@ internal fun CapsuleSettingsScreen(
                 SettingsSection.WakePhrases -> {
                     SettingsPanel {
                         Text("Wake-word engine", fontWeight = FontWeight.Bold)
-                        Text("Choose one of the installed on-device engines. Porcupine and OpenWakeWord are not installed in this build.", style = MaterialTheme.typography.bodySmall)
+                        Text("Locked to the bundled Sherpa-ONNX 3.3M keyword model.", style = MaterialTheme.typography.bodySmall)
                         ActionPillRow(
                             listOf(
                                 Triple("Sherpa-ONNX", wakeEngine == WakeWordSettings.Engine.SherpaOnnx, {
                                     wakeEngine = WakeWordSettings.Engine.SherpaOnnx
-                                    WakeWordSettings.setEngine(context, wakeEngine)
-                                }),
-                                Triple("Vosk", wakeEngine == WakeWordSettings.Engine.Vosk, {
-                                    wakeEngine = WakeWordSettings.Engine.Vosk
                                     WakeWordSettings.setEngine(context, wakeEngine)
                                 }),
                             ),
@@ -1055,65 +987,10 @@ internal fun CapsuleSettingsScreen(
                 SettingsSection.OnlineSystem -> {
                     SettingsPanel {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            MultiApiProviderSettings(
-                                settings = aiProviderSettings,
-                                initialConfiguration = aiConfiguration,
-                                onConfigurationChanged = { aiConfiguration = it },
-                            )
+                            UniversalApiSettings(apiKeyManager)
                         }
                     }
-                    Text("Gemini key pool", fontWeight = FontWeight.Bold)
-                    Text("Keys are encrypted with Android Keystore. ZERO rotates keys after quota or rate-limit responses.", style = MaterialTheme.typography.bodySmall)
-                    SettingsToggle(
-                        "Enable Gemini API routing",
-                        "Sends confirmed text questions to Gemini. Audio and local history are not uploaded.",
-                        geminiEnabled,
-                        onCheckedChange = {
-                            geminiEnabled = it
-                            geminiRouter.setEnabled(it)
-                        },
-                    )
-                    OutlinedTextField(
-                        value = geminiKeyDraft,
-                        onValueChange = { geminiKeyDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Gemini API key", maxLines = 1, softWrap = false) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = RoundedCornerShape(18.dp),
-                        singleLine = true,
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            geminiRouter.addApiKey(geminiKeyDraft).onSuccess {
-                                geminiKeyDraft = ""
-                                geminiKeyIds = geminiRouter.apiKeyIds()
-                                geminiSettingsMessage = "Gemini key saved on this device."
-                            }.onFailure { geminiSettingsMessage = it.message ?: "Gemini key could not be saved." }
-                        },
-                        enabled = geminiKeyDraft.isNotBlank(),
-                        shape = RoundedCornerShape(50),
-                    ) { Text("+ Add API Key") }
-                    geminiKeyIds.forEach { id ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Saved key · $id", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = {
-                                settingsScope.launch {
-                                    geminiSettingsMessage = "Testing key $id…"
-                                    geminiRouter.testApiKey(id)
-                                        .onSuccess { geminiSettingsMessage = "Key $id is valid and can reach Gemini." }
-                                        .onFailure { geminiSettingsMessage = it.message ?: "Key $id test failed." }
-                                }
-                            }) { Text("Test") }
-                            TextButton(onClick = {
-                                if (geminiRouter.removeApiKey(id)) {
-                                    geminiKeyIds = geminiRouter.apiKeyIds()
-                                    geminiSettingsMessage = "Gemini key removed from this device."
-                                } else geminiSettingsMessage = "Gemini key could not be removed."
-                            }) { Text("Remove") }
-                        }
-                    }
-                    geminiSettingsMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    GeminiImageQueryCard(geminiRouter)
+                    UniversalImageQueryCard(com.zero.assistant.network.UniversalAiClient(context))
                     SettingsFeatureCard("System Health & Diagnostics", "Inspect local models and device services", "OPEN", onClick = { onNavigate(Page.Diagnostics) })
                     SettingsFeatureCard("Privacy Dashboard", "Review permissions and on-device data", "OPEN", onClick = { onNavigate(Page.Dashboard) })
                 }

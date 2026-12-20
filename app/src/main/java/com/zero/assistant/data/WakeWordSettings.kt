@@ -7,12 +7,9 @@ import com.zero.assistant.core.WakeServiceHeartbeat
 import com.zero.assistant.core.WakeWord
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 object WakeWordSettings {
-    enum class Engine { SherpaOnnx, Vosk }
+    enum class Engine { SherpaOnnx }
     enum class Sensitivity(
         val vadThreshold: Float,
         val keywordThreshold: Float,
@@ -132,21 +129,6 @@ object WakeWordSettings {
         }
         preferences(context).edit().putString(KEY_PHRASES, json.toString()).apply()
         context.sendBroadcast(android.content.Intent(ACTION_PHRASES_CHANGED).setPackage(context.packageName))
-        CoroutineScope(Dispatchers.IO).launch {
-            val repository = WakeWordRepository(context.applicationContext)
-            val desired = canonical.filterNot { it.isDefault }.filter { it.enabled }
-            val existing = repository.entries().filter { it.custom }
-            existing.forEach { entry ->
-                if (desired.none { WakeWord.normalizePhrase(it.phrase) == WakeWord.normalizePhrase(entry.rawPhrase) }) {
-                    repository.removeWakeWord(entry.tag)
-                }
-            }
-            desired.forEach { phrase ->
-                if (existing.none { WakeWord.normalizePhrase(it.rawPhrase) == WakeWord.normalizePhrase(phrase.phrase) }) {
-                    repository.addCustomWakeWord(phrase.phrase)
-                }
-            }
-        }
     }
 
     fun error(context: Context): String? = preferences(context).getString(KEY_ERROR, null)

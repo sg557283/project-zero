@@ -21,8 +21,8 @@ data class VoiceModelSpec(
 )
 
 object VoiceModelCatalog {
-    const val KOKORO_ID = "kokoro-multi-lang-v1_1"
-    const val KOKORO_SHA256 = "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c"
+    const val KOKORO_ID = "kokoro-en-v0_19"
+    const val KOKORO_SHA256 = "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7"
 
     val actionBrain = MobileActionBrainSpec(
         id = "functiongemma-270m-mobile-actions",
@@ -39,14 +39,14 @@ object VoiceModelCatalog {
     val models = listOf(
         VoiceModelSpec(
             id = KOKORO_ID,
-            name = "Kokoro Multi-Speaker · INT8 · v1.1",
-            summary = "103 English / Chinese speakers; three named English voices exposed here, no Hindi support",
-            language = "English · Chinese",
+            name = "Kokoro English · v0.19",
+            summary = "English female voices af_bella and af_heart; no Hindi support",
+            language = "English",
             category = VoiceModelCategory.EmotionBased,
-            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2",
-            archiveSizeBytes = 147_052_523,
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
+            archiveSizeBytes = 319_625_534,
             sha256 = KOKORO_SHA256,
-            archiveRoot = "kokoro-int8-multi-lang-v1_1",
+            archiveRoot = "kokoro-en-v0_19",
             license = "Apache-2.0",
             licenseUrl = "https://huggingface.co/hexgrad/Kokoro-82M",
         ),
@@ -71,9 +71,8 @@ data class KokoroSpeakerSpec(
 
 object KokoroSpeakerCatalog {
     val english = listOf(
-        KokoroSpeakerSpec("af_maple", 0, "Maple", HumanoidVoiceGender.Female, "en-US", "English (US)"),
-        KokoroSpeakerSpec("af_sol", 1, "Sol", HumanoidVoiceGender.Female, "en-US", "English (US)"),
-        KokoroSpeakerSpec("bf_vale", 2, "Vale", HumanoidVoiceGender.Female, "en-GB", "English (UK)"),
+        KokoroSpeakerSpec("af_bella", 2, "Bella", HumanoidVoiceGender.Female, "en-US", "English (US)"),
+        KokoroSpeakerSpec("af_heart", 3, "Heart", HumanoidVoiceGender.Female, "en-US", "English (US)"),
     )
 
     fun speaker(name: String): KokoroSpeakerSpec? = english.firstOrNull { it.name == name }
@@ -150,6 +149,11 @@ object HumanoidVoiceCatalog {
             34_473_341, "df13fc140db80fd586e98834cad703a8988c1004748daa068dd07a59e502013e",
         ),
         HumanoidVoiceSpec(
+            "vits-piper-en_US-ryan-medium", "Ryan", "English US",
+            HumanoidVoiceGender.Male, "Clear Male", "en-US", "English (US)",
+            21_083_446, "376eb489d42e98cb49f0e13a633e8d88580bd247ed8aacc298a733210404f771",
+        ),
+        HumanoidVoiceSpec(
             "vits-piper-en_US-joe-medium", "Joe", "English US",
             HumanoidVoiceGender.Male, "Deep Jarvis-Style Male", "en-US", "English (US)",
             21_230_019, "644527f29eca0ada5595d7b6e4daf6388f5ac0c4870b4d42996a6687fcefeb37",
@@ -163,6 +167,11 @@ object HumanoidVoiceCatalog {
             "vits-piper-en_GB-alan-medium", "Alan", "English UK",
             HumanoidVoiceGender.Male, "Classic Male", "en-GB", "English (UK)",
             21_103_831, "f0b2526c9600657141ccbbe412f6159dceedab5bab4ba4e8857d9443acb50de4",
+        ),
+        HumanoidVoiceSpec(
+            "vits-piper-en_GB-northern_english_male-medium", "Northern English Male", "English UK",
+            HumanoidVoiceGender.Male, "J.A.R.V.I.S.-Style British Male", "en-GB", "English (UK)",
+            21_100_291, "9b2afdc8f35426f6b2739f255e67841679a52b56d19ece874a1eae208cb88ad1",
         ),
     )
 

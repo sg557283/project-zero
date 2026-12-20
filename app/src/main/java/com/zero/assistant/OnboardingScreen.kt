@@ -206,11 +206,17 @@ internal fun OnboardingScreen(
                                         wakeEngine = engine
                                         WakeWordSettings.setEngine(context, engine)
                                     },
-                                    label = { Text(if (engine == WakeWordSettings.Engine.SherpaOnnx) "Sherpa-ONNX" else "Vosk") },
+                                    label = {
+                                        Text(
+                                            when (engine) {
+                                                WakeWordSettings.Engine.SherpaOnnx -> "Sherpa-ONNX"
+                                            },
+                                        )
+                                    },
                                 )
                             }
                         }
-                        Text("Porcupine and OpenWakeWord are not installed in this build. The included Vosk model installs on first run; Sherpa keyword assets are bundled.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Locked to the bundled Sherpa-ONNX 3.3M keyword model.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 2 -> {

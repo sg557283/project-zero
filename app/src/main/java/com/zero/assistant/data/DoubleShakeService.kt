@@ -9,7 +9,6 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.speech.tts.TextToSpeech
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -18,10 +17,10 @@ import androidx.core.app.NotificationCompat
 import com.zero.assistant.MainActivity
 import com.zero.assistant.R
 import com.zero.assistant.core.AssistantTrigger
+import com.zero.assistant.tts.ZeroTtsManager
 import com.zero.assistant.core.BackTapPulseDetector
 import com.zero.assistant.core.BackTapSequenceDetector
 import com.zero.assistant.core.DoubleShakeDetector
-import java.util.Locale
 
 class DoubleShakeService : Service(), SensorEventListener {
     companion object {
@@ -38,7 +37,8 @@ class DoubleShakeService : Service(), SensorEventListener {
     private val tapPulseDetector = BackTapPulseDetector()
     private val tapSequenceDetector = BackTapSequenceDetector()
     private var lastSensorAt = 0L
-    private var speech: TextToSpeech? = null
+    private var speech: ZeroTtsManager? = null
+    private var humanoidManager: HumanoidTtsManager? = null
     private var speechReady = false
     private val finishTapSequence = Runnable {
         tapSequenceDetector.flush(System.currentTimeMillis())?.let(::runBackTap)
@@ -47,14 +47,9 @@ class DoubleShakeService : Service(), SensorEventListener {
     override fun onCreate() {
         super.onCreate()
         pocketGuard = PocketGuardManager.get(this).also(PocketGuardManager::start)
-        speech = TextToSpeech(applicationContext) { status ->
-            val engine = speech ?: return@TextToSpeech
-            val localVoice = engine.voices.orEmpty().firstOrNull {
-                !it.isNetworkConnectionRequired && it.locale.language == Locale.getDefault().language
-            } ?: engine.voices.orEmpty().firstOrNull { !it.isNetworkConnectionRequired }
-            speechReady = status == TextToSpeech.SUCCESS && localVoice != null &&
-                runCatching { engine.voice = localVoice }.isSuccess
-        }
+        humanoidManager = HumanoidTtsManager(applicationContext)
+        speech = ZeroTtsManager(applicationContext, humanoidManager)
+        speech?.initialize { ready -> speechReady = ready }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -151,7 +146,7 @@ class DoubleShakeService : Service(), SensorEventListener {
     }
 
     private fun speak(message: String) {
-        if (speechReady) speech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "zero-trigger-feedback")
+        if (speechReady) speech?.speak(message)
     }
 
     private fun startForegroundNotification(): Boolean {
@@ -180,6 +175,8 @@ class DoubleShakeService : Service(), SensorEventListener {
         speech?.stop()
         speech?.shutdown()
         speech = null
+        humanoidManager?.close()
+        humanoidManager = null
         super.onDestroy()
     }
 

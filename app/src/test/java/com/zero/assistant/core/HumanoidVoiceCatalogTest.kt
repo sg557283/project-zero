@@ -19,14 +19,16 @@ class HumanoidVoiceCatalogTest {
             "vits-piper-hi_IN-pratham-medium",
             "vits-piper-hi_IN-rohan-medium",
             "vits-piper-en_US-ryan-high",
+            "vits-piper-en_US-ryan-medium",
             "vits-piper-en_US-joe-medium",
             "vits-piper-en_US-bryce-medium",
             "vits-piper-en_GB-alan-medium",
+            "vits-piper-en_GB-northern_english_male-medium",
         )
 
         assertEquals(expectedFemale, HumanoidVoiceCatalog.female.map { it.modelId }.toSet())
         assertEquals(expectedMale, HumanoidVoiceCatalog.male.map { it.modelId }.toSet())
-        assertEquals(12, HumanoidVoiceCatalog.all.map { it.modelId }.toSet().size)
+        assertEquals(14, HumanoidVoiceCatalog.all.map { it.modelId }.toSet().size)
         assertTrue(HumanoidVoiceCatalog.all.all {
             it.archiveSizeBytes > 0L && it.sha256.matches(Regex("[a-f0-9]{64}")) &&
                 it.downloadUrl.endsWith("${it.archiveId}.tar.bz2")
@@ -36,7 +38,7 @@ class HumanoidVoiceCatalogTest {
     @Test
     fun exposesOnlyTheDocumentedKokoroEnglishSpeakers() {
         assertEquals(
-            listOf("af_maple" to 0, "af_sol" to 1, "bf_vale" to 2),
+            listOf("af_bella" to 2, "af_heart" to 3),
             KokoroSpeakerCatalog.english.map { it.name to it.speakerId },
         )
         assertTrue(KokoroSpeakerCatalog.english.all { it.languageTag.startsWith("en-") })

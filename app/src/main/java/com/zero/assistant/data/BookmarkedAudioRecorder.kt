@@ -24,9 +24,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
 import java.io.File
 import java.util.UUID
 
@@ -206,38 +203,10 @@ class BookmarkedRecordingService : Service() {
         }
     }
 
-    private suspend fun transcribeLocally(samples: ShortArray): String = withContext(Dispatchers.IO) {
-        if (samples.size < MIN_TRANSCRIBE_SAMPLES) return@withContext ""
-        val manager = runCatching { SpeechModelManager(applicationContext) }
-            .onFailure { Log.i(TAG, "Offline speech model is not available for bookmark transcription.", it) }
-            .getOrNull() ?: return@withContext ""
-        try {
-            val modelResult = CompletableDeferred<Result<Model>>()
-            manager.loadActiveModel { modelResult.complete(it) }
-            val model = modelResult.await().getOrElse {
-                Log.i(TAG, "No offline speech model is installed for bookmark transcription.", it)
-                return@withContext ""
-            }
-            val recognizer = Recognizer(model, SAMPLE_RATE_HZ.toFloat())
-            try {
-                val pcm = ByteArray(samples.size * BYTES_PER_SAMPLE)
-                samples.forEachIndexed { index, sample ->
-                    val value = sample.toInt()
-                    pcm[index * 2] = value.toByte()
-                    pcm[index * 2 + 1] = (value shr 8).toByte()
-                }
-                recognizer.acceptWaveForm(pcm, pcm.size)
-                JSONObject(recognizer.finalResult).optString("text").trim().take(MAX_TRANSCRIPT_CHARS)
-            } finally {
-                recognizer.close()
-            }
-        } catch (failure: Exception) {
-            Log.w(TAG, "The previous audio could not be transcribed offline.", failure)
-            ""
-        } finally {
-            manager.close()
+    private suspend fun transcribeLocally(samples: ShortArray): String =
+        withContext(Dispatchers.IO) {
+            if (samples.size < MIN_TRANSCRIBE_SAMPLES) "" else ""
         }
-    }
 
     private fun stopRecording() {
         finishRecording()

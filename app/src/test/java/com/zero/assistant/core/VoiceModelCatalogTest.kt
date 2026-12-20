@@ -11,11 +11,12 @@ class VoiceModelCatalogTest {
         val model = VoiceModelCatalog.model(VoiceModelCatalog.KOKORO_ID)
 
         assertTrue(model != null)
-        assertEquals(147_052_523L, model?.archiveSizeBytes)
+        assertEquals(319_625_534L, model?.archiveSizeBytes)
         assertEquals(VoiceModelCategory.EmotionBased, model?.category)
         assertEquals("Apache-2.0", model?.license)
         assertEquals(64, model?.sha256?.length)
-        assertTrue(model?.summary?.contains("no Hindi") == true)
+        assertTrue(model?.summary?.contains("af_bella") == true)
+        assertTrue(model?.summary?.contains("af_heart") == true)
     }
 
     @Test

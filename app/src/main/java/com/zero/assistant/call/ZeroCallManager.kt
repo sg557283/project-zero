@@ -1,0 +1,90 @@
+package com.zero.assistant.call
+
+import android.Manifest
+import android.app.role.RoleManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.telecom.TelecomManager
+import androidx.core.content.ContextCompat
+import com.zero.assistant.core.CallControlAction
+
+object ZeroCallManager {
+    fun placeCall(context: Context, number: String): Boolean {
+        val clean = number.filter { it.isDigit() || it == '+' }.takeIf(String::isNotBlank)
+            ?: return false
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) !=
+            PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.MANAGE_OWN_CALLS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return false
+        val manager = context.getSystemService(TelecomManager::class.java) ?: return false
+        return runCatching {
+            manager.placeCall(Uri.fromParts("tel", clean, null), null)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun dialerRoleIntent(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val role = context.getSystemService(RoleManager::class.java) ?: return null
+        if (role.isRoleHeld(RoleManager.ROLE_DIALER)) return null
+        return role.createRequestRoleIntent(RoleManager.ROLE_DIALER)
+    }
+
+    fun execute(context: Context, action: CallControlAction): String {
+        val audio = context.getSystemService(AudioManager::class.java)
+            ?: return "Unavailable."
+        return when (action) {
+            CallControlAction.Answer -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    return "Not supported."
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) return "Permission needed."
+                runCatching { ZeroInCallService.answer() }.fold(
+                    { "Call answered." },
+                    { "Unable." },
+                )
+            }
+            CallControlAction.End -> runCatching { ZeroInCallService.disconnect() }.fold(
+                { "Call ended." },
+                { "Unable." },
+            )
+            CallControlAction.Mute, CallControlAction.Unmute -> {
+                val mute = action == CallControlAction.Mute
+                runCatching { audio.isMicrophoneMute = mute }.fold(
+                    { if (mute) "Muted." else "Unmuted." },
+                    { "Unable." },
+                )
+            }
+            CallControlAction.SpeakerOn, CallControlAction.SpeakerOff -> {
+                val enabled = action == CallControlAction.SpeakerOn
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (enabled) {
+                            val speaker = audio.availableCommunicationDevices.firstOrNull {
+                                it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                            } ?: return "Unavailable."
+                            check(audio.setCommunicationDevice(speaker)) {
+                                "Unable."
+                            }
+                        } else {
+                            audio.clearCommunicationDevice()
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        audio.isSpeakerphoneOn = enabled
+                    }
+                }.fold(
+                    { if (enabled) "Speaker on." else "Speaker off." },
+                    { "Unable." },
+                )
+            }
+        }
+    }
+}

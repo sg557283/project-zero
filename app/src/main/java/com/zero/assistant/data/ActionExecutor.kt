@@ -2,6 +2,7 @@ package com.zero.assistant.data
 
 import android.content.Context
 import android.content.Intent
+import com.zero.assistant.wakeword.ZeroWakeWordService
 import android.media.AudioManager
 import android.view.KeyEvent
 import com.zero.assistant.MainActivity
@@ -9,6 +10,7 @@ import com.zero.assistant.BotBubbleAction
 import com.zero.assistant.TransparentBotCameraActivity
 import com.zero.assistant.TransparentVoiceTriggerActivity
 import com.zero.assistant.core.AssistantAction
+import com.zero.assistant.voice.VoiceResponseFormatter
 
 object ActionExecutor {
     const val EXTRA_OPEN_PAGE = "com.zero.assistant.extra.OPEN_PAGE"
@@ -26,48 +28,45 @@ object ActionExecutor {
             }
             AssistantAction.OPEN_UPI_SCANNER -> {
                 openPage(context, "Scanner")
-                "Opening ZERO's scanner. It does not initiate payments."
+                "Opening scanner."
             }
             AssistantAction.OPEN_CAMERA -> {
                 val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (intent.resolveActivity(context.packageManager) == null) "No camera app is available."
+                if (intent.resolveActivity(context.packageManager) == null) "Not supported."
                 else {
                     context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    "Opening the camera."
+                    "Opening camera."
                 }
             }
             AssistantAction.TOGGLE_FLASHLIGHT -> toggleFlashlight(context)
             AssistantAction.AUTO_CLICK_TARGET -> {
                 val response = startCommandListening(context)
                 if (response.startsWith("ZERO is listening")) {
-                    "ZERO is listening. Say “click” followed by the visible control you want tapped."
+                    "Listening."
                 } else response
             }
             AssistantAction.SCREEN_NAVIGATION -> {
                 WakeWordSettings.requestOnScreenAction(context, "go back")
-                "Requested the accessibility Back action. Enable ZERO Accessibility and its Edge Panel if needed."
+                "Back requested."
             }
             AssistantAction.SYSTEM_MEDIA_CONTROL -> dispatchMediaToggle(context)
             AssistantAction.OFFLINE_CALL_SMS -> {
-                val intent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (intent.resolveActivity(context.packageManager) == null) "No phone dialer is available."
-                else {
-                    context.startActivity(intent)
-                    "Opened the dialer. Review the number before placing a call."
-                }
+                openPage(context, "Phone")
+                "Opening phone."
             }
             AssistantAction.EMERGENCY_SOS -> {
                 openPage(context, "Emergency")
-                "Opening Emergency Quick Mode. Review actions before sending; standard SMS is not satellite messaging."
+                "Opening emergency."
             }
             AssistantAction.OFFLINE_VOICE_NOTE -> {
                 openPage(context, "Notes")
-                "Opening your local notes."
+                "Opening notes."
             }
         }
-        speak(result)
-        return result
+        val formatted = VoiceResponseFormatter.formatActionResponse(action, result)
+        speak(formatted)
+        return formatted
     }
 
     fun executeBotBubble(context: Context, bubble: BotBubbleAction): String {
@@ -77,34 +76,34 @@ object ActionExecutor {
                     Intent(context, TransparentVoiceTriggerActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
-                return "Starting an on-device voice command."
+                return "Listening."
             }
             BotBubbleAction.Flashlight -> {
                 context.startActivity(
                     Intent(context, TransparentBotCameraActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
-                return "Checking flashlight access."
+                return "Checking."
             }
             else -> Unit
         }
-        val action = bubble.assistantAction ?: return "This floating bot action is unavailable."
+        val action = bubble.assistantAction ?: return "Unavailable."
         return execute(context, action)
     }
 
     private fun dispatchMediaToggle(context: Context): String {
-        val manager = context.getSystemService(AudioManager::class.java) ?: return "Media controls are unavailable."
+        val manager = context.getSystemService(AudioManager::class.java) ?: return "Unavailable."
         val now = android.os.SystemClock.uptimeMillis()
         manager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
         manager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
-        return "Toggled media playback."
+        return "Done."
     }
 
     private fun toggleFlashlight(context: Context): String {
         val guard = PocketGuardManager.get(context)
         if (guard.isPocketLocked() && TorchController.state(context) != true) {
             android.util.Log.w("ZERO-PocketGuard", "Blocked accidental pocket flashlight trigger")
-            return "Flashlight blocked while the phone is in a pocket."
+            return "Unable."
         }
         return TorchController.toggle(context)
             .fold({ if (it) "Flashlight on." else "Flashlight off." }, { it.message ?: "Flashlight could not be changed." })
@@ -113,10 +112,10 @@ object ActionExecutor {
     private fun startCommandListening(context: Context): String =
         ForegroundServiceGuard.startMicrophone(
             context,
-            Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ACTIVATE),
+            Intent(context, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_ACTIVATE),
         ).fold(
-            onSuccess = { "ZERO is listening for a command." },
-            onFailure = { "ZERO could not start listening: ${it.message ?: "microphone service unavailable"}." },
+            onSuccess = { "Listening." },
+            onFailure = { "Unable." },
         )
 
     private fun openPage(context: Context, page: String) {

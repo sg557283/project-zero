@@ -9,18 +9,21 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
-import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import com.zero.assistant.BotAvatarSpecRepository
 import com.zero.assistant.core.HumanoidVoiceCatalog
 import com.zero.assistant.core.KokoroSpeakerCatalog
 import com.zero.assistant.core.VoiceModelCatalog
+import com.zero.assistant.wakeword.SherpaOnnxWakeWordDetector
+import com.zero.assistant.wakeword.WakeWordAssets
+import com.zero.assistant.wakeword.ZeroWakeWordService
+import com.zero.assistant.stt.ZeroSttManager
+import com.zero.assistant.stt.SttLoadState
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import org.vosk.Model
 import kotlin.coroutines.resume
 
 data class ServiceDiagnostic(
@@ -33,7 +36,7 @@ data class ServiceDiagnostic(
 object ServiceDiagnosticAuditor {
     suspend fun audit(
         context: Context,
-        speechModels: SpeechModelManager,
+        speechModels: ZeroSttManager,
         kokoroModels: ModelDownloadManager,
         humanoidVoices: HumanoidTtsManager,
     ): List<ServiceDiagnostic> = withContext(Dispatchers.IO) {
@@ -45,12 +48,12 @@ object ServiceDiagnosticAuditor {
             add(measure("Floating bot overlay") { overlay(app) })
             add(measure("Accessibility and app-lock vision") { accessibility(app) })
             add(measure("Notification and direct-reply hub") { notifications(app) })
-            add(measure("Secondary Gemini API pool") { gemini(app) })
+            add(measure("Universal API pool") { universalApi(app) })
         }
     }
 
     fun repairWakeAssets(context: Context) {
-        WakeWordFileManager(context.applicationContext).ensureWritableFiles()
+        WakeWordAssets.ensureSherpaFiles(context.applicationContext)
     }
 
     private inline fun measure(title: String, check: () -> Pair<String, String>): ServiceDiagnostic {
@@ -92,8 +95,7 @@ object ServiceDiagnosticAuditor {
         if (!microphoneGranted && WakeWordSettings.enabled(context)) {
             return "PERMISSION NEEDED" to "RECORD_AUDIO is not granted; the microphone service cannot capture audio."
         }
-        val store = WakeWordModelStore(context)
-        val fileManager = WakeWordFileManager(context)
+        val files = WakeWordAssets.ensureSherpaFiles(context)
         val requiredAssets = listOf(
             "voice-models/sherpa-kws/encoder.int8.onnx",
             "voice-models/sherpa-kws/decoder.onnx",
@@ -106,7 +108,7 @@ object ServiceDiagnosticAuditor {
         if (missingAssets.isNotEmpty()) {
             return "MISSING MODEL" to "Bundled Sherpa KWS assets are missing or empty: ${missingAssets.joinToString()}."
         }
-        val missingFiles = listOf(fileManager.keywordsFile, fileManager.tokensFile)
+        val missingFiles = listOf(files.keywords, files.tokens)
             .filterNot(::isNonEmptyFile)
         if (missingFiles.isNotEmpty()) {
             return "MISSING MODEL" to "Wake-word runtime files are missing or empty: ${missingFiles.joinToString { it.absolutePath }}."
@@ -114,12 +116,12 @@ object ServiceDiagnosticAuditor {
         val enabled = WakeWordSettings.enabled(context)
         val active = WakeWordSettings.active(context)
         val error = WakeWordSettings.error(context)
-        val framesPerSecond = WakeWordService.framesPerSecond()
+        val framesPerSecond = ZeroWakeWordService.framesPerSecond()
         val smartSleepPaused = HardwareActivationSettings.smartPocketSleepEnabled(context) &&
             PocketGuardManager.get(context).shouldPauseWakeWord.value
         if (!active) {
             try {
-                WakeVoiceAudioCapture.verifyBundledModel(context)
+                SherpaOnnxWakeWordDetector.verifyBundledModel(context)
             } catch (failure: Exception) {
                 return "STUCK" to "Sherpa KWS native model/stream initialization failed: ${rootCause(failure)}"
             } catch (failure: Throwable) {
@@ -138,49 +140,39 @@ object ServiceDiagnosticAuditor {
             return "STUCK" to "Wake service reports active, but no microphone audio frames were observed. Check AudioRecord ownership and microphone privacy access."
         }
         if (active) {
-            return "RUNNING" to "Foreground wake service is active; AudioRecord is processing approximately $framesPerSecond frames/second. Models are in ${store.sherpaDirectory.absolutePath} and app assets."
+            return "RUNNING" to "Foreground wake service is active; AudioRecord is processing approximately $framesPerSecond frames/second. Models are in ${File(context.filesDir, "wakewords/sherpa").absolutePath} and app assets."
         }
-        return "IDLE" to "Wake listening is disabled. Wake assets and writable keywords/tokens files are present at ${store.sherpaDirectory.absolutePath}."
+        return "IDLE" to "Wake listening is disabled. Wake assets and writable keywords/tokens files are present at ${File(context.filesDir, "wakewords/sherpa").absolutePath}."
     }
 
     private suspend fun speechRecognition(
         context: Context,
-        manager: SpeechModelManager,
+        manager: ZeroSttManager,
     ): Pair<String, String> {
         val modelId = manager.activeModelId.value
         val directory = manager.diagnosticModelDirectory()
         if (modelId != null && directory == null) {
-            val loadFailure = (manager.modelLoadState.value as? ModelLoadState.Failed)?.message
-            return "MISSING MODEL" to (loadFailure ?: "Active Vosk model '$modelId' is missing files under ${File(context.filesDir, "speech-models/$modelId").absolutePath}.")
+            val loadFailure = (manager.modelLoadState.value as? SttLoadState.Failed)?.message
+            return "MISSING MODEL" to (loadFailure ?: "Active speech model '$modelId' is missing files under ${File(context.filesDir, "speech-models/$modelId").absolutePath}.")
         }
-        if (!assetIsReadable(context, "voice-models/vad/silero_vad.onnx")) {
-            return "MISSING MODEL" to "Silero VAD asset is missing or empty at app asset voice-models/vad/silero_vad.onnx."
-        }
-        val androidRecognizerAvailable = Build.VERSION.SDK_INT >= 31 &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         if (modelId == null) {
-            return if (androidRecognizerAvailable) {
-                "READY" to "No Vosk model is installed; Android reports an on-device SpeechRecognizer is available. Silero VAD asset is present."
-            } else {
-                "MISSING MODEL" to "No Vosk model is installed and Android has no on-device speech recognizer. Install an offline model in Voice Library."
-            }
+            return "MISSING MODEL" to "No downloadable Sherpa-ONNX STT model is active."
         }
         if (directory != null) {
-            val loadResult = awaitVoskInitialization(manager)
+            val loadResult = awaitSpeechModelValidation(manager)
             return loadResult.fold(
                 onSuccess = {
-                    val systemNote = if (androidRecognizerAvailable) " Android on-device SpeechRecognizer is also available." else ""
-                    "RUNNING" to "Vosk native model initialized successfully at ${directory.absolutePath}; Silero VAD asset is present. This build uses Vosk/Android SpeechRecognizer; Sherpa STT is not bundled.$systemNote"
+                    "RUNNING" to "The selected Sherpa-ONNX STT model is valid at ${directory.absolutePath}."
                 },
                 onFailure = { failure ->
-                    "STUCK" to "Vosk native model initialization failed for '$modelId' at ${directory.absolutePath}: ${rootCause(failure)}"
+                    "STUCK" to "Speech model validation failed for '$modelId' at ${directory.absolutePath}: ${rootCause(failure)}"
                 },
             )
         }
-        return "MISSING MODEL" to "Vosk model '$modelId' is not available. Install an offline model in Voice Library."
+        return "MISSING MODEL" to "Speech model '$modelId' is not available."
     }
 
-    private suspend fun awaitVoskInitialization(manager: SpeechModelManager): Result<Model> =
+    private suspend fun awaitSpeechModelValidation(manager: ZeroSttManager): Result<Unit> =
         suspendCancellableCoroutine { continuation ->
             manager.loadActiveModel { result ->
                 if (continuation.isActive) continuation.resume(result)
@@ -320,21 +312,21 @@ object ServiceDiagnosticAuditor {
         }
     }
 
-    private fun gemini(context: Context): Pair<String, String> {
-        val router = GeminiRouterRepository(context)
-        val (keyCount, keyError) = router.diagnosticKeyState()
+    private fun universalApi(context: Context): Pair<String, String> {
+        val client = com.zero.assistant.network.UniversalAiClient(context)
+        val (keyCount, keyError) = client.diagnosticKeyState()
         if (keyError != null) return "STUCK" to keyError
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val network = manager?.activeNetwork
         val capabilities = network?.let(manager::getNetworkCapabilities)
         val validated = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        if (!router.isEnabled()) {
-            return "IDLE" to "Gemini API routing is disabled; $keyCount usable encrypted key(s) configured, network validated=$validated."
+        if (!client.isEnabled()) {
+            return "IDLE" to "Universal API routing is disabled; $keyCount usable encrypted key(s) configured, network validated=$validated."
         }
-        if (keyCount == 0) return "IDLE" to "No Gemini API keys are configured; network validated=$validated."
-        if (!validated) return "STUCK" to "$keyCount encrypted Gemini key(s) are configured, but Android reports no validated internet connection."
-        return "READY" to "$keyCount encrypted Gemini key(s) are available in the rotating pool; Android reports validated internet connectivity."
+        if (keyCount == 0) return "IDLE" to "No Universal API keys are configured; network validated=$validated."
+        if (!validated) return "STUCK" to "$keyCount encrypted API key(s) are configured, but Android reports no validated internet connection."
+        return "READY" to "$keyCount encrypted API key(s) are available in the rotating pool; Android reports validated internet connectivity."
     }
 
     private fun assetIsReadable(context: Context, path: String): Boolean = try {

@@ -27,7 +27,8 @@ class NotificationReplyExecutor(context: Context) {
         }
         if (useAiDraft) {
             val draft = runBlocking(Dispatchers.IO) {
-                GeminiRouterRepository(appContext).draftNotificationReply(item.senderName, item.messageText)
+                com.zero.assistant.network.UniversalAiClient(appContext)
+                    .draftNotificationReply(item.senderName, item.messageText)
             }.getOrThrow()
             sendReply(item, draft)
         } else {
@@ -40,7 +41,8 @@ class NotificationReplyExecutor(context: Context) {
             ?: error("The notification is no longer available.")
         val message = if (action.useAiDraft) {
             runBlocking(Dispatchers.IO) {
-                GeminiRouterRepository(appContext).draftNotificationReply(item.senderName, item.messageText)
+                com.zero.assistant.network.UniversalAiClient(appContext)
+                    .draftNotificationReply(item.senderName, item.messageText)
             }.getOrThrow()
         } else {
             action.replyMessage

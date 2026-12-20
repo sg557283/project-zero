@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.zero.assistant.wakeword.ZeroWakeWordService
 
 internal object ZeroStartupManager {
     fun startWakeWordServiceIfEnabled(context: Context): Boolean {
@@ -23,7 +24,7 @@ internal object ZeroStartupManager {
         }
         return ForegroundServiceGuard.startMicrophone(
             appContext,
-            Intent(appContext, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
+            Intent(appContext, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
         ).fold(
             onSuccess = { true },
             onFailure = {

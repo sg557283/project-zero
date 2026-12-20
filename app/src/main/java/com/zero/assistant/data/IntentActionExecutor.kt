@@ -18,6 +18,8 @@ import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
 import com.zero.assistant.FloatingBotOverlayService
 import com.zero.assistant.BotFaceMode
+import com.zero.assistant.call.ZeroCallManager
+import com.zero.assistant.voice.VoiceResponseFormatter
 import com.zero.assistant.core.AssistantIntent
 import com.zero.assistant.core.ConnectivityType
 import com.zero.assistant.core.LocalNote
@@ -42,44 +44,43 @@ sealed interface IntentActionResult {
 class IntentActionExecutor(context: Context) {
     private val appContext = context.applicationContext
 
-    fun execute(intent: AssistantIntent): IntentActionResult = when (intent) {
+    fun execute(intent: AssistantIntent): IntentActionResult {
+        val result = when (intent) {
         is AssistantIntent.ScanToPdf ->
-            openPage("Scanner", "Open camera, choose an image, or use the latest screenshot to create a PDF offline.")
-        is AssistantIntent.SetAppUsageTimer -> localFeatureResult("App usage timer could not be set.") {
+            openPage("Scanner", "Opening scanner.")
+        is AssistantIntent.SetAppUsageTimer -> localFeatureResult("Unable.") {
             val timer = AppFocusGuardManager(appContext).setTimer(intent.targetAppName, intent.durationMinutes)
-            "A ${intent.durationMinutes}-minute usage timer is set for ${timer.appLabel}."
+            "Done."
         }
-        is AssistantIntent.ToggleFocusLock -> localFeatureResult("Study Focus Lock could not be changed.") {
+        is AssistantIntent.ToggleFocusLock -> localFeatureResult("Unable.") {
             AppFocusGuardManager(appContext).setFocusLock(intent.enable, intent.durationMinutes)
             ZeroAccessibilityService.activeInstance()?.refreshForegroundFocusGuard()
             if (intent.enable) {
-                "Study Focus Lock is active for ${intent.durationMinutes} minutes. Phone, Maps, and ZERO remain available."
+                "Focus lock on."
             } else {
-                "Study Focus Lock is off."
+                "Focus lock off."
             }
         }
-        AssistantIntent.ScanSmsBillsForReminders -> localFeatureResult("Bill SMS scanning failed.") {
+        AssistantIntent.ScanSmsBillsForReminders -> localFeatureResult("Unable.") {
             val parser = SmsBillReminderParser(
                 appContext,
                 ReminderRepository(PlannerPreferences(appContext)),
             )
             val count = parser.scanInboxAndSchedule().size
-            if (count == 0) "No upcoming transactional bill due dates were found."
-            else "Checked bill messages. $count matching due-date reminder(s) are saved in Planner."
+            if (count == 0) "Not found." else "Done."
         }
         is AssistantIntent.StartBookmarkedRecording,
         is AssistantIntent.AddRecordingBookmark,
-        AssistantIntent.StopBookmarkedRecording -> localFeatureResult("Recording action could not be completed.") {
+        AssistantIntent.StopBookmarkedRecording -> localFeatureResult("Unable.") {
             BookmarkedAudioRecorder(appContext).execute(intent)
         }
-        is AssistantIntent.ToggleBikeMode -> localFeatureResult("Bike / Driving mode could not be changed.") {
+        is AssistantIntent.ToggleBikeMode -> localFeatureResult("Unable.") {
             BikeModeController.setEnabled(
                 appContext,
                 enabled = intent.enable,
                 busyReply = intent.enable && BikeModeController.busyReplyEnabled(appContext),
             )
-            if (intent.enable) "Bike mode is on. Pocket protection is enabled."
-            else "Bike mode is off."
+            if (intent.enable) "Bike mode on." else "Bike mode off."
         }
         is AssistantIntent.ToggleFlashlight -> toggleFlashlight(intent.turnOn)
         is AssistantIntent.AdjustBrightness -> adjustBrightness(intent)
@@ -87,9 +88,9 @@ class IntentActionExecutor(context: Context) {
         is AssistantIntent.ToggleConnectivity -> openConnectivityPanel(intent.type)
         AssistantIntent.ToggleMediaPlayback -> toggleMediaPlayback()
         is AssistantIntent.SaveMemory -> saveMemory(intent.text)
-        AssistantIntent.EnableBatterySaver -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS, "Opening battery saver settings.")
-        AssistantIntent.OpenUpiScanner -> openPage("Scanner", "Opening ZERO's QR scanner.")
-        AssistantIntent.OpenCamera -> launch(Intent(MediaStore.ACTION_IMAGE_CAPTURE), "Opening the camera.")
+        AssistantIntent.EnableBatterySaver -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS, "Opening battery saver.")
+        AssistantIntent.OpenUpiScanner -> openPage("Scanner", "Opening scanner.")
+        AssistantIntent.OpenCamera -> launch(Intent(MediaStore.ACTION_IMAGE_CAPTURE), "Opening camera.")
         is AssistantIntent.SetReminder -> setReminder(intent)
         is AssistantIntent.CallContact -> callContact(intent.name)
         is AssistantIntent.OpenApp -> openApp(intent.name)
@@ -102,26 +103,39 @@ class IntentActionExecutor(context: Context) {
         is AssistantIntent.TranslateScreen -> askAboutScreen(intent)
         is AssistantIntent.DraftScreenReply -> askAboutScreen(intent)
         is AssistantIntent.ScreenContextQuery -> askAboutScreen(intent)
-        is AssistantIntent.CloudQuery -> IntentActionResult.NeedsUserAction("This request needs an online answer.")
+        is AssistantIntent.CloudQuery -> IntentActionResult.NeedsUserAction("Online needed.")
         is AssistantIntent.RecallPersonalMemory ->
             IntentActionResult.Completed(OfflineDocVaultRepository(appContext).answerBlocking(intent.question))
         is AssistantIntent.ReadNotifications -> readNotifications(intent)
         is AssistantIntent.ReplyToNotification -> replyToNotification(intent)
         is AssistantIntent.AddVipSender -> addVipSender(intent)
         is AssistantIntent.DismissNotification -> dismissNotification(intent)
-        is AssistantIntent.LogExpenseOrUdhaar -> localFeatureResult("Expense ledger write failed.") {
+        is AssistantIntent.LogExpenseOrUdhaar -> localFeatureResult("Unable.") {
             ExpenseLedgerRepository(appContext).recordBlocking(intent)
         }
-        is AssistantIntent.QueryExpenseOrUdhaar -> localFeatureResult("Expense ledger query failed.") {
+        is AssistantIntent.QueryExpenseOrUdhaar -> localFeatureResult("Unable.") {
             ExpenseLedgerRepository(appContext).answerBlocking(intent)
         }
         is AssistantIntent.SearchScreenshotOrClip -> searchScreenshotOrClip(intent.query)
         AssistantIntent.OpenRecentClipboard -> openRecentClipboard()
-        is AssistantIntent.SaveCurrentPlaceZone -> localFeatureResult("Place zone could not be saved.") {
+        is AssistantIntent.SaveCurrentPlaceZone -> localFeatureResult("Unable.") {
             PlaceZoneManager(appContext).saveCurrentZoneBlocking(intent.zoneName, intent.autoSilence, intent.autoWifi)
         }
-        is AssistantIntent.TriggerOfflineSos -> localFeatureResult("SOS could not be sent.") {
+        is AssistantIntent.TriggerOfflineSos -> localFeatureResult("Unable.") {
             SosGuardianExecutor(appContext).sendSos(intent.silentMode)
+        }
+        }
+        val message = when (result) {
+            is IntentActionResult.Completed -> result.message
+            is IntentActionResult.NeedsUserAction -> result.message
+            is IntentActionResult.ScreenRequestStarted -> result.message
+        }
+        val formatted = VoiceResponseFormatter.formatIntentResult(intent, message)
+        return when (result) {
+            is IntentActionResult.Completed -> IntentActionResult.Completed(formatted)
+            is IntentActionResult.NeedsUserAction -> IntentActionResult.NeedsUserAction(formatted)
+            is IntentActionResult.ScreenRequestStarted ->
+                IntentActionResult.ScreenRequestStarted(formatted)
         }
     }
 
@@ -130,25 +144,25 @@ class IntentActionExecutor(context: Context) {
             IntentActionResult.Completed(action())
         } catch (failure: SecurityException) {
             Log.w(TAG, fallback, failure)
-            IntentActionResult.NeedsUserAction(failure.message ?: fallback)
+            IntentActionResult.NeedsUserAction("Permission needed.")
         } catch (failure: Exception) {
             Log.e(TAG, fallback, failure)
-            IntentActionResult.NeedsUserAction(failure.message ?: fallback)
+            IntentActionResult.NeedsUserAction("Unable.")
         }
 
     private fun searchScreenshotOrClip(query: String): IntentActionResult {
-        if (query.isBlank()) return IntentActionResult.NeedsUserAction("Say what text or subject to find in your screenshots and saved clipboard.")
+        if (query.isBlank()) return IntentActionResult.NeedsUserAction("Say what to find.")
         val capture = try {
             ScreenshotOcrIndexer.get(appContext).searchBlocking(query).firstOrNull()
         } catch (failure: Exception) {
             Log.e(TAG, "The local capture index could not be searched.", failure)
-            return IntentActionResult.NeedsUserAction(failure.message ?: "The local capture index could not be searched.")
+            return IntentActionResult.NeedsUserAction("Unable.")
         }
-        if (capture == null) return IntentActionResult.Completed("No indexed screenshot or clipboard entry matched \"$query\".")
-        if (capture.isScreenshot) return openLocalUri(capture.uriOrText, "image/*", "Opening the matching screenshot.")
+        if (capture == null) return IntentActionResult.Completed("Not found.")
+        if (capture.isScreenshot) return openLocalUri(capture.uriOrText, "image/*", "Opening.")
         return openFirstLink(capture.extractedOcrText)
             ?: IntentActionResult.Completed(
-                "Found a matching saved clipboard entry: ${capture.extractedOcrText.take(MAX_CAPTURE_PREVIEW_CHARS)}",
+                "Found.",
             )
     }
 
@@ -157,13 +171,13 @@ class IntentActionExecutor(context: Context) {
             ScreenshotOcrIndexer.get(appContext).recentClipboardBlocking()?.extractedOcrText
         } catch (failure: Exception) {
             Log.e(TAG, "The recent clipboard entry could not be read.", failure)
-            return IntentActionResult.NeedsUserAction(failure.message ?: "The recent clipboard entry could not be read.")
+            return IntentActionResult.NeedsUserAction("Unable.")
         }
         if (text.isNullOrBlank()) {
-            return IntentActionResult.Completed("There is no saved clipboard text yet. Open ZERO in the foreground to index copied text.")
+            return IntentActionResult.Completed("Not found.")
         }
         return openFirstLink(text) ?: IntentActionResult.Completed(
-            "The latest saved clipboard item is text, not a web link: ${text.take(MAX_CAPTURE_PREVIEW_CHARS)}",
+            "Text found.",
         )
     }
 
@@ -174,24 +188,24 @@ class IntentActionExecutor(context: Context) {
 
     private fun openLocalUri(uriText: String, mimeType: String?, message: String): IntentActionResult {
         val uri = runCatching { Uri.parse(uriText) }.getOrNull()
-            ?: return IntentActionResult.NeedsUserAction("The saved screenshot or link has an invalid URI.")
+            ?: return IntentActionResult.NeedsUserAction("Unable.")
         if (mimeType == null && uri.scheme !in setOf("https", "http")) {
-            return IntentActionResult.NeedsUserAction("Only saved HTTP or HTTPS links can be opened.")
+            return IntentActionResult.NeedsUserAction("Not supported.")
         }
         val intent = Intent(Intent.ACTION_VIEW, uri)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (mimeType != null) intent.setDataAndType(uri, mimeType)
         return try {
             if (intent.resolveActivity(appContext.packageManager) == null) {
-                IntentActionResult.NeedsUserAction("No installed app can open this saved item.")
+                IntentActionResult.NeedsUserAction("App not found.")
             } else {
                 appContext.startActivity(intent)
                 IntentActionResult.Completed(message)
             }
         } catch (failure: ActivityNotFoundException) {
-            IntentActionResult.NeedsUserAction(failure.message ?: "No installed app can open this saved item.")
+            IntentActionResult.NeedsUserAction("App not found.")
         } catch (failure: SecurityException) {
-            IntentActionResult.NeedsUserAction("ZERO no longer has permission to open this screenshot.")
+            IntentActionResult.NeedsUserAction("Permission needed.")
         }
     }
 
@@ -201,7 +215,7 @@ class IntentActionExecutor(context: Context) {
                 it.packageName.contains(intent.appFilter, ignoreCase = true)) &&
                 (!intent.vipOnly || it.isVip)
         }
-        if (items.isEmpty()) return IntentActionResult.Completed("No important notifications match.")
+        if (items.isEmpty()) return IntentActionResult.Completed("Not found.")
         val summary = items.take(3).joinToString(" ") {
             "${it.senderName.ifBlank { it.appName }}: ${it.messageText.take(80)}"
         }
@@ -216,7 +230,7 @@ class IntentActionExecutor(context: Context) {
         )
         return result.fold(
             onSuccess = { IntentActionResult.Completed(it) },
-            onFailure = { IntentActionResult.NeedsUserAction(it.message ?: "The notification reply could not be sent.") },
+            onFailure = { IntentActionResult.NeedsUserAction("Unable.") },
         )
     }
 
@@ -224,40 +238,41 @@ class IntentActionExecutor(context: Context) {
         CoroutineScope(Dispatchers.IO).launch {
             VipFilterRepository(appContext).addVipSender(intent.senderNameOrKeyword)
         }
-        return IntentActionResult.Completed("${intent.senderNameOrKeyword} added to the VIP list.")
+        return IntentActionResult.Completed("VIP added.")
     }
 
     private fun dismissNotification(intent: AssistantIntent.DismissNotification): IntentActionResult {
         ImportantNotificationHub.remove(intent.notificationKey)
-        return IntentActionResult.Completed("Important notification dismissed.")
+        return IntentActionResult.Completed("Dismissed.")
     }
 
     private fun callNumberOnScreen(): IntentActionResult {
         if (queueIfLocked(AssistantIntent.CallNumberOnScreen)) {
-            return IntentActionResult.NeedsUserAction("Unlock your phone to call the number shown on screen.")
+            return IntentActionResult.NeedsUserAction("Unlock phone.")
         }
         return withScreenSnapshot { snapshot ->
             val candidate = PHONE_PATTERN.find(snapshot.text())?.value
-                ?: return@withScreenSnapshot IntentActionResult.Completed("I couldn't find a phone number on the active screen.")
+                ?: return@withScreenSnapshot IntentActionResult.Completed("Not found.")
             val digits = candidate.filter { it in '0'..'9' }
             if (digits.length !in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS) {
-                return@withScreenSnapshot IntentActionResult.Completed("I couldn't find a valid phone number on the active screen.")
+                return@withScreenSnapshot IntentActionResult.Completed("Not found.")
             }
             val number = if (candidate.trimStart().startsWith("+")) "+$digits" else digits
-            launch(
-                Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)),
-                "Opening the dialer with the number from the screen. Review it before calling.",
-            )
+            if (ZeroCallManager.placeCall(appContext, number)) {
+                IntentActionResult.Completed("Calling.")
+            } else {
+                IntentActionResult.NeedsUserAction("Unable.")
+            }
         }
     }
 
     private fun payUpiOnScreen(): IntentActionResult {
         if (queueIfLocked(AssistantIntent.PayUpiOnScreen)) {
-            return IntentActionResult.NeedsUserAction("Unlock your phone to open the UPI ID shown on screen.")
+            return IntentActionResult.NeedsUserAction("Unlock phone.")
         }
         return withScreenSnapshot { snapshot ->
             val upiId = UPI_ID_PATTERN.find(snapshot.text())?.value
-                ?: return@withScreenSnapshot IntentActionResult.Completed("I couldn't find a UPI ID on the active screen.")
+                ?: return@withScreenSnapshot IntentActionResult.Completed("Not found.")
             val paymentUri = Uri.Builder()
                 .scheme("upi")
                 .authority("pay")
@@ -265,56 +280,56 @@ class IntentActionExecutor(context: Context) {
                 .build()
             launch(
                 Intent(Intent.ACTION_VIEW, paymentUri),
-                "Opening a payment app for review. Confirm any payment yourself.",
+                "Opening payment.",
             )
         }
     }
 
     private fun saveScreenNote(): IntentActionResult {
         if (LockscreenBotController(appContext).isLocked()) {
-            return IntentActionResult.NeedsUserAction("Unlock your phone before saving screen text to ZERO Notes.")
+            return IntentActionResult.NeedsUserAction("Unlock phone.")
         }
         return withScreenSnapshot { snapshot ->
             val text = snapshot.text()
             if (text.length > NoteRepository.MAX_NOTE_LENGTH) {
                 return@withScreenSnapshot IntentActionResult.NeedsUserAction(
-                    "The visible text is longer than ZERO's ${NoteRepository.MAX_NOTE_LENGTH}-character note limit; shorten it before saving.",
+                    "Text too long.",
                 )
             }
             try {
                 NoteRepository(ProductivityPreferences(appContext)).save(
                     LocalNote(text = text),
                 )
-                IntentActionResult.Completed("Saved the visible screen text to ZERO Notes on this device.")
+                IntentActionResult.Completed("Note saved.")
             } catch (failure: Exception) {
-                IntentActionResult.NeedsUserAction("The screen text could not be saved: ${failure.message ?: "local storage failed"}.")
+                IntentActionResult.NeedsUserAction("Unable.")
             }
         }
     }
 
     private fun saveMemory(text: String): IntentActionResult {
         val cleanText = text.trim()
-        if (cleanText.isBlank()) return IntentActionResult.NeedsUserAction("There is no memory text to save.")
+        if (cleanText.isBlank()) return IntentActionResult.NeedsUserAction("Nothing to save.")
         return runCatching {
             NoteRepository(ProductivityPreferences(appContext)).save(LocalNote(text = cleanText))
-            IntentActionResult.Completed("Saved that memory on this device.")
+            IntentActionResult.Completed("Memory saved.")
         }.getOrElse { failure ->
-            IntentActionResult.NeedsUserAction("The memory could not be saved locally: ${failure.message ?: "storage failed"}.")
+            IntentActionResult.NeedsUserAction("Unable.")
         }
     }
 
     private fun toggleMediaPlayback(): IntentActionResult {
         val audio = appContext.getSystemService(AudioManager::class.java)
-            ?: return IntentActionResult.NeedsUserAction("Media controls are unavailable.")
+            ?: return IntentActionResult.NeedsUserAction("Unavailable.")
         val now = android.os.SystemClock.uptimeMillis()
         audio.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
         audio.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
-        return IntentActionResult.Completed("Toggled music playback.")
+        return IntentActionResult.Completed("Done.")
     }
 
     private fun askAboutScreen(intent: AssistantIntent): IntentActionResult {
         if (LockscreenBotController(appContext).isLocked()) {
-            return IntentActionResult.NeedsUserAction("Unlock your phone before asking ZERO to read the screen.")
+            return IntentActionResult.NeedsUserAction("Unlock phone.")
         }
         return withScreenSnapshot { snapshot ->
             val task = when (intent) {
@@ -352,11 +367,9 @@ class IntentActionExecutor(context: Context) {
             )
             if (!ZeroAccessibilityService.submitScreenAiRequest(request)) {
                 request.close()
-                return@withScreenSnapshot IntentActionResult.NeedsUserAction(
-                    "Screen AI is unavailable or already processing another request. Try again shortly.",
-                )
+                return@withScreenSnapshot IntentActionResult.NeedsUserAction("Unavailable.")
             }
-            IntentActionResult.ScreenRequestStarted("I'm checking the active screen.")
+            IntentActionResult.ScreenRequestStarted("Checking.")
         }
     }
 
@@ -377,10 +390,10 @@ class IntentActionExecutor(context: Context) {
                 runCatching { withScreenSnapshot(action) }
             }
             FloatingBotOverlayService.updateExpression(appContext, BotFaceMode.Thinking.name)
-            NotificationVoiceAnnouncer(appContext).speak("Please unlock the app first so I can read it.")
-            return IntentActionResult.NeedsUserAction("Please unlock the app first so I can read it.")
+            NotificationVoiceAnnouncer(appContext).speak("Unlock phone.")
+            return IntentActionResult.NeedsUserAction("Unlock phone.")
         } catch (failure: IllegalStateException) {
-            return IntentActionResult.NeedsUserAction(failure.message ?: "The active screen could not be read.")
+            return IntentActionResult.NeedsUserAction("Unable.")
         }
         return try {
             action(snapshot)
@@ -392,25 +405,25 @@ class IntentActionExecutor(context: Context) {
     private fun toggleFlashlight(enabled: Boolean): IntentActionResult {
         if (enabled && PocketGuardManager.get(appContext).isPocketLocked()) {
             android.util.Log.w("ZERO-PocketGuard", "Blocked accidental pocket flashlight trigger")
-            return IntentActionResult.Completed("Flashlight blocked while the phone is in a pocket.")
+            return IntentActionResult.Completed("Unable.")
         }
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            return IntentActionResult.NeedsUserAction("Camera permission is needed to control the flashlight. Open ZERO to grant it.")
+            return IntentActionResult.NeedsUserAction("Permission needed.")
         }
         val cameraManager = appContext.getSystemService(CameraManager::class.java)
-            ?: return IntentActionResult.Completed("Flashlight hardware is unavailable.")
+            ?: return IntentActionResult.Completed("Unavailable.")
         val cameraId = runCatching {
             cameraManager.cameraIdList.firstOrNull { id ->
                 cameraManager.getCameraCharacteristics(id)
                     .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             }
-        }.getOrElse { return IntentActionResult.Completed("Flashlight could not be accessed: ${it.message.orEmpty()}") }
-            ?: return IntentActionResult.Completed("This device has no flashlight.")
+        }.getOrElse { return IntentActionResult.Completed("Unable.") }
+            ?: return IntentActionResult.Completed("Not supported.")
         return runCatching {
             cameraManager.setTorchMode(cameraId, enabled)
             IntentActionResult.Completed(if (enabled) "Flashlight on." else "Flashlight off.")
         }.getOrElse {
-            IntentActionResult.Completed("Flashlight could not be changed. Close the camera and try again.")
+            IntentActionResult.Completed("Unable.")
         }
     }
 
@@ -418,7 +431,7 @@ class IntentActionExecutor(context: Context) {
         if (!Settings.System.canWrite(appContext)) {
             val settingsIntent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${appContext.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return launch(settingsIntent, "Allow ZERO to modify system settings, then repeat the brightness command.")
+            return launch(settingsIntent, "Opening settings.")
         }
         val currentRaw = runCatching {
             Settings.System.getInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
@@ -429,31 +442,31 @@ class IntentActionExecutor(context: Context) {
         val level = targetPercent * MAX_BRIGHTNESS / 100
         return runCatching {
             check(Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS, level))
-            IntentActionResult.Completed("Screen brightness set to $targetPercent percent.")
-        }.getOrElse { IntentActionResult.Completed("Brightness could not be changed: ${it.message.orEmpty()}") }
+            IntentActionResult.Completed("Brightness set.")
+        }.getOrElse { IntentActionResult.Completed("Unable.") }
     }
 
     private fun adjustVolume(deltaPercent: Int): IntentActionResult {
         val audio = appContext.getSystemService(android.media.AudioManager::class.java)
-            ?: return IntentActionResult.NeedsUserAction("Audio controls are unavailable on this device.")
+            ?: return IntentActionResult.NeedsUserAction("Unavailable.")
         val maximum = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
-        if (maximum <= 0) return IntentActionResult.NeedsUserAction("Media volume is unavailable on this device.")
+        if (maximum <= 0) return IntentActionResult.NeedsUserAction("Unavailable.")
         val current = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
         val targetPercent = (current * 100 / maximum + deltaPercent).coerceIn(0, 100)
         val target = (targetPercent * maximum / 100).coerceIn(0, maximum)
         return runCatching {
             audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, android.media.AudioManager.FLAG_SHOW_UI)
-            IntentActionResult.Completed("Media volume set to $targetPercent percent.")
+            IntentActionResult.Completed("Volume set.")
         }.getOrElse {
-            IntentActionResult.NeedsUserAction("Android could not change media volume: ${it.message ?: "audio unavailable"}.")
+            IntentActionResult.NeedsUserAction("Unable.")
         }
     }
 
     private fun callContact(name: String): IntentActionResult {
         val requestedName = name.trim()
-        if (requestedName.isBlank()) return IntentActionResult.NeedsUserAction("Say the contact's name before asking ZERO to call.")
+        if (requestedName.isBlank()) return IntentActionResult.NeedsUserAction("Contact not found.")
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            return IntentActionResult.NeedsUserAction("Contacts permission is needed to find $requestedName. Open ZERO's app permissions and allow Contacts.")
+            return IntentActionResult.NeedsUserAction("Permission needed.")
         }
         val filterUri = Uri.withAppendedPath(ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI, Uri.encode(requestedName))
         val matches = runCatching {
@@ -472,12 +485,15 @@ class IntentActionExecutor(context: Context) {
                     }
                 }
             }.orEmpty()
-        }.getOrElse { return IntentActionResult.Completed("Contacts could not be searched: ${it.message.orEmpty()}") }
+        }.getOrElse { return IntentActionResult.Completed("Unable.") }
         val best = matches.maxByOrNull { (displayName, _) -> nameMatchScore(requestedName, displayName) }
             ?.takeIf { (displayName, _) -> nameMatchScore(requestedName, displayName) >= MIN_CONTACT_MATCH_SCORE }
-            ?: return IntentActionResult.Completed("I couldn't find $requestedName in your contacts.")
-        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", best.second, null))
-        return launch(dialIntent, "Found ${best.first}. Review the number in your dialer before calling.")
+            ?: return IntentActionResult.Completed("Contact not found.")
+        return if (ZeroCallManager.placeCall(appContext, best.second)) {
+            IntentActionResult.Completed("Calling.")
+        } else {
+            IntentActionResult.NeedsUserAction("Unable.")
+        }
     }
 
     private fun openApp(requestedName: String): IntentActionResult {
@@ -500,7 +516,7 @@ class IntentActionExecutor(context: Context) {
                     "Maps" -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
                     else -> Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", "", null))
                 }.setPackage(selectedPackage)
-                return launch(intent, "Opening ${category.lowercase()} in your selected app.")
+                return launch(intent, "Opening.")
             }
         }
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -513,8 +529,8 @@ class IntentActionExecutor(context: Context) {
                     Triple(label, launchIntent, nameMatchScore(requestedName, label))
                 }
                 .maxByOrNull { it.third }
-        }.getOrNull() ?: return IntentActionResult.Completed("I couldn't find an installed app named $requestedName.")
-        if (best.third < MIN_APP_MATCH_SCORE) return IntentActionResult.Completed("I couldn't find an installed app named $requestedName.")
+        }.getOrNull() ?: return IntentActionResult.Completed("App not found.")
+        if (best.third < MIN_APP_MATCH_SCORE) return IntentActionResult.Completed("App not found.")
         best.second.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return launch(best.second, "Opening ${best.first}.")
     }
@@ -571,24 +587,24 @@ class IntentActionExecutor(context: Context) {
             ConnectivityType.HOTSPOT -> "hotspot"
             ConnectivityType.BLUETOOTH -> "Bluetooth"
         }
-        return openSettings(panelAction, "Opening $detail settings. Android requires you to confirm this change.")
+        return openSettings(panelAction, "Opening settings.")
     }
 
     private fun sendWhatsApp(intent: AssistantIntent.SendWhatsAppMessage): IntentActionResult {
         val controller = LockscreenBotController(appContext)
         if (controller.isLocked()) {
             controller.safelyExecute(intent) { }
-            return IntentActionResult.NeedsUserAction("Unlock your phone to send the WhatsApp message to ${intent.recipientName}.")
+            return IntentActionResult.NeedsUserAction("Unlock phone.")
         }
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            return IntentActionResult.NeedsUserAction("Contacts permission is needed to find ${intent.recipientName}. Open ZERO's app permissions and allow Contacts.")
+            return IntentActionResult.NeedsUserAction("Permission needed.")
         }
         val handler = WhatsAppActionHandler(appContext)
         val target = try {
             handler.resolveTarget(intent.recipientName)
         } catch (_: SecurityException) {
-            return IntentActionResult.NeedsUserAction("Contacts permission was revoked. Allow Contacts in ZERO's app permissions and try again.")
-        } ?: return IntentActionResult.Completed("I could not find ${intent.recipientName} in your contacts.")
+            return IntentActionResult.NeedsUserAction("Permission needed.")
+        } ?: return IntentActionResult.Completed("Contact not found.")
         return handler.launchChat(target, intent.messageBody).fold(
             onSuccess = { IntentActionResult.Completed(it) },
             onFailure = { IntentActionResult.NeedsUserAction(it.message ?: "WhatsApp could not open.") },
@@ -597,12 +613,12 @@ class IntentActionExecutor(context: Context) {
 
     private fun setReminder(intent: AssistantIntent.SetReminder): IntentActionResult {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            return IntentActionResult.NeedsUserAction("Allow notifications for ZERO to receive reminders. Open ZERO's notification permission settings, then repeat this reminder.")
+            return IntentActionResult.NeedsUserAction("Permission needed.")
         }
         val triggerAt = intent.timeMillis
-            ?: return IntentActionResult.NeedsUserAction("When should I remind you to ${intent.task}?")
+            ?: return IntentActionResult.NeedsUserAction("Time needed.")
         if (triggerAt <= System.currentTimeMillis()) {
-            return IntentActionResult.NeedsUserAction("That reminder time has passed. Please choose a future time.")
+            return IntentActionResult.NeedsUserAction("Future time needed.")
         }
         val localDateTime = Instant.ofEpochMilli(triggerAt).atZone(ZoneId.systemDefault()).toLocalDateTime().toString()
         return runCatching {
@@ -610,8 +626,8 @@ class IntentActionExecutor(context: Context) {
             val reminder = PlannerReminder(title = intent.task, localDateTime = localDateTime)
             repository.save(reminder)
             ReminderScheduler(appContext, repository).schedule(reminder)
-            IntentActionResult.Completed("Reminder set: ${intent.task}.")
-        }.getOrElse { IntentActionResult.Completed("Reminder could not be saved: ${it.message.orEmpty()}") }
+            IntentActionResult.Completed("Reminder set.")
+        }.getOrElse { IntentActionResult.Completed("Unable.") }
     }
 
     private fun openPage(page: String, message: String): IntentActionResult =
@@ -628,12 +644,12 @@ class IntentActionExecutor(context: Context) {
     private fun launch(intent: Intent, message: String): IntentActionResult = runCatching {
         val launchIntent = intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (launchIntent.resolveActivity(appContext.packageManager) == null) {
-            IntentActionResult.Completed("The requested Android screen is unavailable on this device.")
+            IntentActionResult.Completed("Not supported.")
         } else {
             appContext.startActivity(launchIntent)
             IntentActionResult.Completed(message)
         }
-    }.getOrElse { IntentActionResult.Completed("Could not open the requested Android screen: ${it.message.orEmpty()}") }
+    }.getOrElse { IntentActionResult.Completed("Unable.") }
 
     private companion object {
         const val TAG = "ZERO-IntentExecutor"

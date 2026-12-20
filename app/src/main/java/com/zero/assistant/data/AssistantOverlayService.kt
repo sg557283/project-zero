@@ -409,7 +409,7 @@ internal class AssistantOverlayService(private val service: AccessibilityService
                                 com.zero.assistant.RadialBubbleAction.VOICE_LISTEN -> {
                                     com.zero.assistant.data.ForegroundServiceGuard.startMicrophone(
                                         service,
-                                        android.content.Intent(service, com.zero.assistant.data.WakeWordService::class.java)
+                                        android.content.Intent(service, com.zero.assistant.wakeword.ZeroWakeWordService::class.java)
                                             .setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
                                     ).onFailure {
                                         WakeWordSettings.updateAssistantPanel(service, it.message ?: "ZERO could not start voice input.")

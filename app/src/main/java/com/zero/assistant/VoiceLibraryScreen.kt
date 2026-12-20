@@ -51,16 +51,19 @@ import com.zero.assistant.core.KokoroSpeakerCatalog
 import com.zero.assistant.core.VoiceLibraryCategory
 import com.zero.assistant.core.VoiceModelCatalog
 import com.zero.assistant.core.VoiceModelTransferState
+import com.zero.assistant.core.ModelTransferState
 import com.zero.assistant.data.HumanoidTtsManager
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.MobileActionBrainEngine
-import com.zero.assistant.data.GeminiRouterRepository
+import com.zero.assistant.stt.ZeroSttManager
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun VoiceLibraryScreen(
     modifier: Modifier,
+    sttManager: ZeroSttManager,
     voiceModelManager: ModelDownloadManager,
     humanoidTtsManager: HumanoidTtsManager,
     actionBrainEngine: MobileActionBrainEngine,
@@ -75,8 +78,10 @@ internal fun VoiceLibraryScreen(
     onPreviewTtsVoice: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val geminiRouter = remember { GeminiRouterRepository(context.applicationContext) }
-    var cloudHdVoiceEnabled by remember { mutableStateOf(geminiRouter.isHdVoiceEnabled()) }
+    val sttStates by sttManager.states.collectAsState()
+    val activeSttModelId by sttManager.activeModelId.collectAsState()
+    val universalAi = remember { com.zero.assistant.network.UniversalAiClient(context.applicationContext) }
+    var cloudHdVoiceEnabled by remember { mutableStateOf(universalAi.isHdVoiceEnabled()) }
     val voiceModelState by voiceModelManager.state.collectAsState()
     val activeVoiceModelId by voiceModelManager.activeModelId.collectAsState()
     val activeHumanoidVoiceId by humanoidTtsManager.activeVoiceId.collectAsState()
@@ -100,6 +105,49 @@ internal fun VoiceLibraryScreen(
 
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Text("Voice Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Offline speech models", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Download and switch models. Only the selected model is loaded into RAM.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                sttManager.catalog.forEach { model ->
+                    val state = sttStates[model.id]
+                    val installed = state is ModelTransferState.Installed
+                    val active = activeSttModelId == model.id
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(model.name, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${model.language} · ${model.sizeLabel}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (!installed) {
+                            Button(onClick = { sttManager.download(model.id) }) {
+                                Text(if (state is ModelTransferState.Downloading) "Downloading" else "Download")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        sttManager.activate(model.id)
+                                    }
+                                },
+                                enabled = !active,
+                            ) {
+                                Text(if (active) "Active" else "Use")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Text(
             "Neural voices run offline after download. Cloud HD voice is optional and disabled by default.",
             style = MaterialTheme.typography.bodyMedium,
@@ -119,7 +167,7 @@ internal fun VoiceLibraryScreen(
             Switch(
                 checked = cloudHdVoiceEnabled,
                 onCheckedChange = {
-                    geminiRouter.setHdVoiceEnabled(it)
+                    universalAi.setHdVoiceEnabled(it)
                     cloudHdVoiceEnabled = it
                 },
             )
@@ -134,10 +182,20 @@ internal fun VoiceLibraryScreen(
                             VoiceLibraryCategory.HumanoidFemale ->
                                 if (!humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Female)) {
                                     feedback = "Your voice preference could not be saved."
+                                } else {
+                                    com.zero.assistant.tts.ZeroTtsManager.setGender(
+                                        context,
+                                        com.zero.assistant.tts.ZeroVoiceGender.FEMALE,
+                                    )
                                 }
                             VoiceLibraryCategory.HumanoidMale ->
                                 if (!humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Male)) {
                                     feedback = "Your voice preference could not be saved."
+                                } else {
+                                    com.zero.assistant.tts.ZeroTtsManager.setGender(
+                                        context,
+                                        com.zero.assistant.tts.ZeroVoiceGender.MALE,
+                                    )
                                 }
                             else -> Unit
                         }
@@ -284,6 +342,10 @@ internal fun VoiceLibraryScreen(
                     onClick = {
                         if (humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Female)) {
                             selectedCategory = VoiceLibraryCategory.HumanoidFemale
+                            com.zero.assistant.tts.ZeroTtsManager.setGender(
+                                context,
+                                com.zero.assistant.tts.ZeroVoiceGender.FEMALE,
+                            )
                         } else {
                             feedback = "Your voice preference could not be saved."
                         }
@@ -296,6 +358,10 @@ internal fun VoiceLibraryScreen(
                     onClick = {
                         if (humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Male)) {
                             selectedCategory = VoiceLibraryCategory.HumanoidMale
+                            com.zero.assistant.tts.ZeroTtsManager.setGender(
+                                context,
+                                com.zero.assistant.tts.ZeroVoiceGender.MALE,
+                            )
                         } else {
                             feedback = "Your voice preference could not be saved."
                         }

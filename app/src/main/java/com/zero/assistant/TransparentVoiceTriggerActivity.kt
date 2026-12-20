@@ -8,7 +8,7 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import com.zero.assistant.data.WakeWordService
+import com.zero.assistant.wakeword.ZeroWakeWordService
 import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.ForegroundServiceGuard
 
@@ -39,7 +39,7 @@ class TransparentVoiceTriggerActivity : Activity() {
     private fun startVoiceCommand() {
         ForegroundServiceGuard.startMicrophone(
             this,
-            Intent(this, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
+            Intent(this, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
         ).onSuccess {
             finish()
         }.onFailure { failure ->

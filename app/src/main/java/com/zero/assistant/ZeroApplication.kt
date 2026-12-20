@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.runBlocking
 
 class ZeroApplication : Application() {
     override fun onCreate() {
@@ -45,6 +46,9 @@ class ZeroApplication : Application() {
             if (!maintenanceStarted.compareAndSet(false, true)) return
             Thread({
                 LegacyModelCleanup.remove(appContext = context)
+                runBlocking {
+                    com.zero.assistant.data.ZeroContactRepository(context).sync()
+                }
             }, "ZERO-LegacyModelCleanup").apply {
                 isDaemon = true
                 start()
@@ -64,16 +68,6 @@ class ZeroApplication : Application() {
                     Log.w(TAG, "Could not remove legacy model data at ${path.absolutePath}.")
                 }
             }
-            listOf(appContext.filesDir, appContext.cacheDir, appContext.getExternalFilesDir(null))
-                .filterNotNull()
-                .forEach { root ->
-                    root.listFiles()
-                        .orEmpty()
-                        .filter { it.name.startsWith("vosk-", ignoreCase = true) }
-                        .forEach { path ->
-                            if (!path.deleteRecursively()) Log.w(TAG, "Could not remove legacy Vosk data at ${path.absolutePath}.")
-                        }
-                }
         }
 
         private const val TAG = "ZERO-LegacyCleanup"

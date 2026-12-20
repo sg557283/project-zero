@@ -8,9 +8,10 @@ import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
-import com.zero.assistant.AndroidTextToSpeechEngine
 import com.zero.assistant.FloatingBotOverlayService
 import com.zero.assistant.core.SpeechOutputController
+import com.zero.assistant.tts.ZeroTtsManager
+import com.zero.assistant.wakeword.ZeroWakeWordService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -103,7 +104,7 @@ class ZeroNotificationListenerService : NotificationListenerService() {
         scope.launch {
             ForegroundServiceGuard.startMicrophone(
                 this@ZeroNotificationListenerService,
-                Intent(this@ZeroNotificationListenerService, WakeWordService::class.java)
+                Intent(this@ZeroNotificationListenerService, ZeroWakeWordService::class.java)
                     .setAction(WakeWordSettings.ACTION_ONE_SHOT_COMMAND),
             ).onFailure { updateExpression("Idle") }
         }
@@ -189,15 +190,9 @@ class ZeroNotificationListenerService : NotificationListenerService() {
 
 internal class NotificationVoiceAnnouncer(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
-    private val modelManager = ModelDownloadManager(appContext)
     private val humanoidManager = HumanoidTtsManager(appContext)
     private val controller = SpeechOutputController(
-        com.zero.assistant.data.KokoroSpeechOutputEngine(
-            AndroidTextToSpeechEngine(appContext),
-            modelManager,
-            humanoidManager,
-            appContext,
-        ),
+        ZeroTtsManager(appContext, humanoidManager),
         onStatusChanged = {},
     )
 
@@ -209,7 +204,6 @@ internal class NotificationVoiceAnnouncer(context: Context) : AutoCloseable {
 
     override fun close() {
         controller.close()
-        modelManager.close()
         humanoidManager.close()
     }
 }

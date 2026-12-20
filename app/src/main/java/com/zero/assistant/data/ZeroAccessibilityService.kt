@@ -13,13 +13,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import com.zero.assistant.FloatingBotOverlayService
 import com.zero.assistant.core.OnScreenAction
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.BotFaceMode
+import com.zero.assistant.tts.ZeroTtsManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +44,8 @@ open class ZeroAccessibilityService : AccessibilityService() {
     private var pendingSensitiveText: String? = null
     private var pendingSensitivePackage: String? = null
     private var pendingSensitiveFieldId: String? = null
-    private var screenReaderTts: TextToSpeech? = null
+    private var screenReaderTts: ZeroTtsManager? = null
+    private var humanoidTtsManager: HumanoidTtsManager? = null
     private var screenReaderReady = false
     private var screenAiJob: Job? = null
     private var activeScreenAiRequestId: String? = null
@@ -115,29 +115,15 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
     override fun onCreate() {
         super.onCreate()
-        screenReaderTts = TextToSpeech(applicationContext) { status ->
-            val engine = screenReaderTts ?: return@TextToSpeech
-            val voice = engine.voices.orEmpty()
-                .filterNot { it.isNetworkConnectionRequired }
-                .firstOrNull { it.locale.language == Locale.getDefault().language }
-                ?: engine.voices.orEmpty().firstOrNull { !it.isNetworkConnectionRequired }
-            screenReaderReady = status == TextToSpeech.SUCCESS &&
-                voice != null && runCatching { engine.voice = voice }.isSuccess
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
-                override fun onDone(utteranceId: String?) {
-                    if (utteranceId?.startsWith(SCREEN_AI_UTTERANCE_PREFIX) == true) {
-                        mainHandler.post(::screenAiUtteranceCompleted)
-                    }
-                }
-                @Suppress("OVERRIDE_DEPRECATION")
-                override fun onError(utteranceId: String?) {
-                    if (utteranceId?.startsWith(SCREEN_AI_UTTERANCE_PREFIX) == true) {
-                        mainHandler.post(::screenAiUtteranceCompleted)
-                    }
-                }
-            })
+        humanoidTtsManager = HumanoidTtsManager(applicationContext)
+        screenReaderTts = ZeroTtsManager(applicationContext, humanoidTtsManager)
+        screenReaderTts?.setOnSpeechComplete {
+            mainHandler.post(::screenAiUtteranceCompleted)
         }
+        screenReaderTts?.setOnSpeechError {
+            mainHandler.post(::screenAiUtteranceCompleted)
+        }
+        screenReaderTts?.initialize { ready -> screenReaderReady = ready }
         edgePanel = AssistantOverlayService(this)
         ContextCompat.registerReceiver(
             this,
@@ -263,24 +249,24 @@ open class ZeroAccessibilityService : AccessibilityService() {
         if (SensitiveAppPolicy.sensitiveForegroundApp ||
             SensitiveAppPolicy.isSensitivePackage(expectedPackageName)
         ) {
-            return "Text entry is disabled in payment, bank, UPI, and wallet apps."
+            return "Not supported."
         }
         if (!isScreenContextEnabled()) {
-            return "Enable Assistant Edge Panel & Screen Actions before using screen context."
+            return "Unavailable."
         }
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
-            return "Unlock your phone before inserting the reply."
+            return "Unlock phone."
         }
-        val root = rootInActiveWindow ?: return "The active screen is no longer available; the reply was not inserted."
+        val root = rootInActiveWindow ?: return "Unavailable."
         val activePackageName = root.packageName?.toString().orEmpty()
         if (SensitiveAppPolicy.isSensitivePackage(activePackageName)) {
             root.recycle()
             updateSensitiveAppState(activePackageName)
-            return "Text entry is disabled in payment, bank, UPI, and wallet apps."
+            return "Not supported."
         }
         if (activePackageName != expectedPackageName) {
             root.recycle()
-            return "The active app changed; the reply was not inserted."
+            return "Unable."
         }
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (field == null || !field.isEditable || field.isPassword ||
@@ -288,7 +274,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
         ) {
             field?.recycle()
             root.recycle()
-            return "The active text field changed or is protected; the reply was not inserted."
+            return "Unable."
         }
         val succeeded = field.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
@@ -325,11 +311,11 @@ open class ZeroAccessibilityService : AccessibilityService() {
         WakeWordSettings.notifyScreenAiStarted(this)
         screenAiJob = screenAiScope.launch {
             try {
-                val gemini = GeminiRouterRepository(applicationContext)
-                check(gemini.isEnabled() && gemini.apiKeyIds().isNotEmpty()) {
-                    "Enable Gemini and add an API key in ZERO settings to use screen AI."
+                val universalAi = com.zero.assistant.network.UniversalAiClient(applicationContext)
+                check(universalAi.isEnabled() && universalAi.apiKeyIds().isNotEmpty()) {
+                    "Enable Universal API routing and add an API key in ZERO settings to use screen AI."
                 }
-                val response = gemini.streamScreenAnswer(request.prompt()) { sentence ->
+                val response = universalAi.streamScreenAnswer(request.prompt()) { sentence ->
                     withContext(Dispatchers.Main.immediate) {
                         WakeWordSettings.updateAssistantPanel(
                             this@ZeroAccessibilityService,
@@ -390,10 +376,9 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
     private fun queueScreenAiSpeech(requestId: String, text: String) {
         if (!screenReaderReady || text.isBlank() || requestId != activeScreenAiRequestId) return
-        val utteranceId = "$SCREEN_AI_UTTERANCE_PREFIX$requestId-${screenAiPendingUtterances}"
         screenAiPendingUtterances++
-        val result = screenReaderTts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
-        if (result != TextToSpeech.SUCCESS) {
+        val result = screenReaderTts?.speak(text) == true
+        if (!result) {
             screenAiPendingUtterances--
         }
     }
@@ -511,10 +496,10 @@ open class ZeroAccessibilityService : AccessibilityService() {
         } finally {
             snapshot?.close()
         }
-        if (visibleText.isBlank()) return "There is no readable text on the active screen."
+        if (visibleText.isBlank()) return "Not found."
         val spoken = if (summarize) visibleText.substringBeforeLast(". ", visibleText) else visibleText
         if (screenReaderReady) {
-            screenReaderTts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "zero-screen-reader")
+            screenReaderTts?.speak(spoken)
         }
         return if (screenReaderReady) {
             if (summarize) "Screen summary: $spoken" else "Reading screen: $spoken"
@@ -633,7 +618,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
 
     private fun dispatchMediaKey(keyCode: Int, message: String): String {
         val audioManager = getSystemService(AudioManager::class.java)
-            ?: return "Media controls are unavailable."
+            ?: return "Unavailable."
         val now = android.os.SystemClock.uptimeMillis()
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
         val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)
@@ -737,7 +722,7 @@ open class ZeroAccessibilityService : AccessibilityService() {
         } else {
             "Study Focus Lock is active. Return to your study."
         }
-        screenReaderTts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "zero-focus-guard")
+        screenReaderTts?.speak(spoken)
         if (!performGlobalAction(GLOBAL_ACTION_HOME)) {
             android.util.Log.w("ZERO-FocusGuard", "Focus Guard could not return to Home from $packageName.")
         }
@@ -770,13 +755,14 @@ open class ZeroAccessibilityService : AccessibilityService() {
         screenReaderTts?.stop()
         screenReaderTts?.shutdown()
         screenReaderTts = null
+        humanoidTtsManager?.close()
+        humanoidTtsManager = null
         super.onDestroy()
     }
 
     internal companion object {
         @Volatile
         private var activeService: WeakReference<ZeroAccessibilityService>? = null
-        const val SCREEN_AI_UTTERANCE_PREFIX = "zero-screen-ai:"
         private const val FOCUS_GUARD_FEEDBACK_THROTTLE_MS = 1_500L
         const val MAX_SCREEN_READING_CHARS = 600
         const val MAX_CONTEXT_CHARS = 6_000

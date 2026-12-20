@@ -1,0 +1,470 @@
+package com.zero.assistant.stt
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.SystemClock
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineStream
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import com.zero.assistant.audio.PipelineSpeechToText
+import com.zero.assistant.core.ModelTransferState
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+
+data class SttModelSpec(
+    val id: String,
+    val name: String,
+    val language: String,
+    val sizeLabel: String,
+    val downloadUrl: String,
+)
+
+sealed interface SttLoadState {
+    data object Idle : SttLoadState
+    data class Loading(val modelId: String) : SttLoadState
+    data class Ready(val modelId: String) : SttLoadState
+    data class Failed(val modelId: String, val message: String) : SttLoadState
+}
+
+class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
+    private val appContext = context.applicationContext
+    private val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private val modelRoot = File(appContext.filesDir, "stt_models")
+    private val cacheRoot = File(appContext.cacheDir, "stt_models")
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val mutableStates = MutableStateFlow<Map<String, ModelTransferState>>(emptyMap())
+    val states: StateFlow<Map<String, ModelTransferState>> = mutableStates.asStateFlow()
+    private val mutableActiveModelId = MutableStateFlow<String?>(
+        preferences.getString(ACTIVE_MODEL, null)
+            ?.takeIf { modelDirectory(it).isDirectory },
+    )
+    val activeModelId: StateFlow<String?> = mutableActiveModelId.asStateFlow()
+    private val mutableLoadState = MutableStateFlow<SttLoadState>(SttLoadState.Idle)
+    val modelLoadState: StateFlow<SttLoadState> = mutableLoadState.asStateFlow()
+    private var activeRuntime: Runtime? = null
+    private var activeAudioRecord: AudioRecord? = null
+    private var captureThread: Thread? = null
+    private val active = AtomicBoolean(false)
+    @Volatile private var closed = false
+
+    val catalog: List<SttModelSpec> = listOf(
+        SttModelSpec(
+            id = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+            name = "English real-time Zipformer",
+            language = "English",
+            sizeLabel = "20 MB",
+            downloadUrl =
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" +
+                    "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2",
+        ),
+        SttModelSpec(
+            id = "sherpa-onnx-whisper-tiny",
+            name = "Hindi + English Whisper Tiny",
+            language = "Hindi / English",
+            sizeLabel = "75 MB",
+            downloadUrl =
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" +
+                    "sherpa-onnx-whisper-tiny.tar.bz2",
+        ),
+        SttModelSpec(
+            id = "sherpa-onnx-whisper-base",
+            name = "Hindi + English Whisper Base",
+            language = "Hindi / English",
+            sizeLabel = "140 MB",
+            downloadUrl =
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" +
+                    "sherpa-onnx-whisper-base.tar.bz2",
+        ),
+    )
+
+    init {
+        mutableStates.value = catalog.associate { spec ->
+            spec.id to if (modelDirectory(spec.id).isDirectory) {
+                ModelTransferState.Installed
+            } else {
+                ModelTransferState.Idle
+            }
+        }
+    }
+
+    fun download(modelId: String): Boolean {
+        val spec = catalog.firstOrNull { it.id == modelId } ?: return false
+        if (closed || modelDirectory(modelId).isDirectory) return false
+        mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Downloading(0L, 0L))
+        return try {
+            executor.execute { downloadAndInstall(spec) }
+            true
+        } catch (_: Exception) {
+            mutableStates.value = mutableStates.value + (
+                modelId to ModelTransferState.Failed("STT download worker is unavailable.")
+            )
+            false
+        }
+
+    }
+
+    fun redownload(modelId: String): Boolean {
+        val spec = catalog.firstOrNull { it.id == modelId } ?: return false
+        if (closed) return false
+        modelDirectory(modelId).deleteRecursively()
+        mutableStates.value = mutableStates.value + (
+            modelId to ModelTransferState.Downloading(0L, 0L)
+        )
+        return try {
+            executor.execute { downloadAndInstall(spec) }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun activate(modelId: String): Boolean {
+        if (closed || !modelDirectory(modelId).isDirectory) return false
+        mutableLoadState.value = SttLoadState.Loading(modelId)
+        return try {
+            releaseRuntime()
+            activeRuntime = createRuntime(modelDirectory(modelId), modelId)
+            preferences.edit().putString(ACTIVE_MODEL, modelId).commit().also { saved ->
+                if (saved) mutableActiveModelId.value = modelId
+            }
+            mutableLoadState.value = SttLoadState.Ready(modelId)
+            true
+        } catch (failure: Exception) {
+            mutableLoadState.value = SttLoadState.Failed(
+                modelId,
+                failure.message ?: "STT model could not be loaded.",
+            )
+            false
+        }
+    }
+
+    fun currentActiveModelId(): String? = mutableActiveModelId.value
+
+    fun diagnosticModelDirectory(): File? =
+        mutableActiveModelId.value?.let(::modelDirectory)?.takeIf(File::isDirectory)
+
+    fun loadActiveModel(onComplete: (Result<Unit>) -> Unit) {
+        val modelId = mutableActiveModelId.value
+        if (modelId == null) {
+            onComplete(Result.failure(IllegalStateException("Select a downloaded STT model.")))
+            return
+        }
+        executor.execute {
+            val result = runCatching {
+                check(activate(modelId)) { "STT model could not be activated." }
+            }
+            onComplete(result)
+        }
+    }
+
+    fun installedStorageLabel(): String =
+        "%.1f MiB".format(
+            catalog.sumOf { spec ->
+                modelDirectory(spec.id).walkTopDown()
+                    .filter(File::isFile)
+                    .sumOf(File::length)
+            } / MIB.toDouble(),
+        )
+
+    override fun start(onResult: (String) -> Unit, onFailure: (String) -> Unit) {
+        if (active.getAndSet(true)) return
+        try {
+            val runtime = activeRuntime ?: run {
+                val modelId = mutableActiveModelId.value
+                    ?: throw IllegalStateException("Select a downloaded STT model.")
+                check(activate(modelId)) { "STT model could not be activated." }
+                requireNotNull(activeRuntime)
+            }
+            startCapture(runtime, onResult, onFailure)
+        } catch (failure: Exception) {
+            active.set(false)
+            onFailure(failure.message ?: "STT could not start.")
+        }
+    }
+
+    override fun stop() {
+        active.set(false)
+        runCatching { activeAudioRecord?.stop() }
+        runCatching { activeAudioRecord?.release() }
+        activeAudioRecord = null
+        captureThread = null
+    }
+
+    override fun release() {
+        stop()
+        releaseRuntime()
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        release()
+        executor.shutdownNow()
+    }
+
+    private fun downloadAndInstall(spec: SttModelSpec) {
+        val archive = File(cacheRoot, "${spec.id}.tar.bz2.part")
+        var connection: HttpURLConnection? = null
+        try {
+            check(cacheRoot.exists() || cacheRoot.mkdirs()) { "Could not create STT cache." }
+            connection = URL(spec.downloadUrl).openConnection() as HttpURLConnection
+            connection?.connectTimeout = CONNECT_TIMEOUT_MS
+            connection?.readTimeout = READ_TIMEOUT_MS
+            check(connection?.responseCode == HttpURLConnection.HTTP_OK) {
+                "STT model server returned HTTP ${connection?.responseCode}."
+            }
+            BufferedInputStream(requireNotNull(connection).inputStream).use { input ->
+                FileOutputStream(archive).use { output -> input.copyTo(output) }
+            }
+            extractArchive(spec, archive)
+            mutableStates.value = mutableStates.value + (
+                spec.id to ModelTransferState.Installed
+            )
+        } catch (failure: Exception) {
+            mutableStates.value = mutableStates.value + (
+                spec.id to ModelTransferState.Failed(failure.message ?: "STT model download failed.")
+            )
+        } finally {
+            connection?.disconnect()
+            archive.delete()
+        }
+    }
+
+    private fun extractArchive(spec: SttModelSpec, archive: File) {
+        val staging = File(modelRoot, ".${spec.id}.partial")
+        check(staging.exists() || staging.mkdirs()) { "Could not create STT staging directory." }
+        try {
+            TarArchiveInputStream(BZip2CompressorInputStream(archive.inputStream())).use { tar ->
+                while (true) {
+                    val entry = tar.nextTarEntry ?: break
+                    if (entry.isDirectory) continue
+                    val destination = File(staging, entry.name)
+                    val canonical = destination.canonicalPath
+                    check(canonical.startsWith(staging.canonicalPath + File.separator)) {
+                        "STT archive contains an unsafe path."
+                    }
+                    check(destination.parentFile?.exists() == true ||
+                        destination.parentFile?.mkdirs() == true) { "Could not create model directory." }
+                    FileOutputStream(destination).use { output -> tar.copyTo(output) }
+                }
+            }
+            val destination = modelDirectory(spec.id)
+            check(validateModelDirectory(staging, spec.id)) { "STT archive is missing required model files." }
+            if (destination.exists()) destination.deleteRecursively()
+            check(staging.renameTo(destination)) { "Could not activate STT model." }
+        } finally {
+            if (staging.exists()) staging.deleteRecursively()
+        }
+    }
+
+    private fun validateModelDirectory(directory: File, modelId: String): Boolean {
+        val files = directory.walkTopDown().filter(File::isFile).toList()
+        val tokens = files.firstOrNull { it.name == "tokens.txt" }
+        val encoders = files.filter { it.name.contains("encoder", ignoreCase = true) && it.extension == "onnx" }
+        val decoders = files.filter { it.name.contains("decoder", ignoreCase = true) && it.extension == "onnx" }
+        if (tokens == null || encoders.isEmpty() || decoders.isEmpty()) return false
+        if (modelId.contains("streaming")) {
+            return files.any { it.name.contains("joiner", ignoreCase = true) && it.extension == "onnx" }
+        }
+        return true
+    }
+
+    private fun createRuntime(directory: File, modelId: String): Runtime {
+        val files = directory.walkTopDown().filter(File::isFile).toList()
+        val tokens = files.firstOrNull { it.name == "tokens.txt" }
+            ?: error("STT tokens.txt is missing.")
+        val encoder = files.firstOrNull {
+            it.name.contains("encoder", ignoreCase = true) && it.extension == "onnx"
+        } ?: error("STT encoder model is missing.")
+        val decoder = files.firstOrNull {
+            it.name.contains("decoder", ignoreCase = true) && it.extension == "onnx"
+        } ?: error("STT decoder model is missing.")
+        return if (modelId.contains("streaming")) {
+            val joiner = files.firstOrNull {
+                it.name.contains("joiner", ignoreCase = true) && it.extension == "onnx"
+            } ?: error("STT joiner model is missing.")
+            StreamingRuntime(
+                OnlineRecognizer(
+                    null,
+                    OnlineRecognizerConfig(
+                        featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+                        modelConfig = OnlineModelConfig(
+                            transducer = OnlineTransducerModelConfig(
+                                encoder = encoder.absolutePath,
+                                decoder = decoder.absolutePath,
+                                joiner = joiner.absolutePath,
+                            ),
+                            tokens = tokens.absolutePath,
+                            numThreads = 2,
+                            provider = "cpu",
+                        ),
+                        enableEndpoint = true,
+                        decodingMethod = "greedy_search",
+                        maxActivePaths = 4,
+                    ),
+                ),
+            )
+        } else {
+            OfflineRuntime(
+                OfflineRecognizer(
+                    null,
+                    OfflineRecognizerConfig(
+                        featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+                        modelConfig = OfflineModelConfig(
+                            whisper = OfflineWhisperModelConfig(
+                                encoder = encoder.absolutePath,
+                                decoder = decoder.absolutePath,
+                                language = "",
+                                task = "transcribe",
+                                tailPaddings = 1000,
+                            ),
+                            tokens = tokens.absolutePath,
+                            numThreads = 2,
+                            provider = "cpu",
+                        ),
+                        decodingMethod = "greedy_search",
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun startCapture(
+        runtime: Runtime,
+        onResult: (String) -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
+        val minBuffer = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        check(minBuffer > 0) { "Microphone buffer is unavailable." }
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuffer * 4,
+        )
+        check(record.state == AudioRecord.STATE_INITIALIZED) { "Microphone could not be initialized." }
+        activeAudioRecord = record
+        captureThread = Thread({
+            try {
+                record.startRecording()
+                val frame = ShortArray(FRAME_SIZE)
+                when (runtime) {
+                    is StreamingRuntime -> captureStreaming(runtime, record, frame, onResult)
+                    is OfflineRuntime -> captureOffline(runtime, record, frame, onResult)
+                }
+            } catch (failure: Exception) {
+                onFailure(failure.message ?: "STT capture failed.")
+            } finally {
+                active.set(false)
+                runCatching { record.stop() }
+                runCatching { record.release() }
+                activeAudioRecord = null
+            }
+        }, "ZERO-STT").apply { start() }
+    }
+
+    private fun captureStreaming(
+        runtime: StreamingRuntime,
+        record: AudioRecord,
+        frame: ShortArray,
+        onResult: (String) -> Unit,
+    ) {
+        val stream = runtime.recognizer.createStream()
+        try {
+            while (active.get()) {
+                val count = record.read(frame, 0, frame.size)
+                if (count <= 0) continue
+                stream.acceptWaveform(frame.take(count).map { it / 32768f }.toFloatArray(), SAMPLE_RATE)
+                while (runtime.recognizer.isReady(stream)) runtime.recognizer.decode(stream)
+                if (runtime.recognizer.isEndpoint(stream)) {
+                    val text = runtime.recognizer.getResult(stream).text.trim()
+                    runtime.recognizer.reset(stream)
+                    if (text.isNotBlank()) {
+                        onResult(text)
+                        return
+                    }
+                }
+            }
+        } finally {
+            stream.release()
+        }
+    }
+
+    private fun captureOffline(
+        runtime: OfflineRuntime,
+        record: AudioRecord,
+        frame: ShortArray,
+        onResult: (String) -> Unit,
+    ) {
+        val stream = runtime.recognizer.createStream()
+        val samples = ArrayList<Float>()
+        val started = SystemClock.elapsedRealtime()
+        try {
+            while (active.get() && SystemClock.elapsedRealtime() - started < MAX_OFFLINE_CAPTURE_MS) {
+                val count = record.read(frame, 0, frame.size)
+                if (count <= 0) continue
+                repeat(count) { index -> samples += frame[index] / 32768f }
+            }
+            stream.acceptWaveform(samples.toFloatArray(), SAMPLE_RATE)
+            runtime.recognizer.decode(stream)
+            val text = runtime.recognizer.getResult(stream).text.trim()
+            if (text.isNotBlank()) onResult(text)
+        } finally {
+            stream.release()
+        }
+    }
+
+    private fun releaseRuntime() {
+        activeRuntime?.close()
+        activeRuntime = null
+    }
+
+    private fun modelDirectory(modelId: String): File = File(modelRoot, modelId)
+
+    private sealed interface Runtime : AutoCloseable
+
+    private class StreamingRuntime(val recognizer: OnlineRecognizer) : Runtime {
+        override fun close() = recognizer.release()
+    }
+
+    private class OfflineRuntime(val recognizer: OfflineRecognizer) : Runtime {
+        override fun close() = recognizer.release()
+    }
+
+    companion object {
+        const val SAMPLE_RATE = 16_000
+        const val FRAME_SIZE = 512
+        private const val PREFERENCES = "zero_stt"
+        private const val ACTIVE_MODEL = "active_model"
+        private const val CONNECT_TIMEOUT_MS = 15_000
+        private const val READ_TIMEOUT_MS = 30_000
+        private const val MAX_OFFLINE_CAPTURE_MS = 12_000L
+        private const val MIB = 1024L * 1024L
+    }
+}

@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.StatFs
 import android.provider.Settings
-import android.speech.SpeechRecognizer
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraCharacteristics
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +32,7 @@ import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.BackgroundGuardManager
 import com.zero.assistant.data.AssistantDiagnostics
 import com.zero.assistant.data.VaultManager
-import com.zero.assistant.data.SpeechModelManager
+import com.zero.assistant.stt.ZeroSttManager
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.HumanoidTtsManager
 import java.io.File
@@ -43,7 +42,7 @@ internal fun SelfDiagnosticsScreen(
     modifier: Modifier,
     vaultManager: VaultManager,
     activeModelId: String?,
-    speechModels: SpeechModelManager,
+    speechModels: ZeroSttManager,
     kokoroModels: ModelDownloadManager,
     humanoidVoices: HumanoidTtsManager,
 ) {
@@ -158,17 +157,12 @@ private fun diagnostics(context: Context, vaultManager: VaultManager, activeMode
         Diagnostic("Microphone and wake word", if (mic) service else "Microphone permission is missing. $service", if (mic) "Keep ZERO open or enable the wake service; Android power controls can still stop it." else "Grant Microphone permission in app settings, then enable wake listening."),
         Diagnostic(
             "Speech recognition",
-            if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                "Android reports an on-device recognizer is available."
+            if (activeModelId != null) {
+                "Sherpa-ONNX STT model is selected: $activeModelId."
             } else {
-                "Android does not report an on-device recognizer on this device."
+                "No downloadable Sherpa-ONNX STT model is active."
             },
-            "Install offline recognition data in Android voice settings, or use typed commands.",
-        ),
-        Diagnostic(
-            "Vosk speech model",
-            if (activeModelId != null) "Installed recognition model: $activeModelId." else "No recognition model is reported as installed.",
-            "Open Voice Library and install or activate an available offline model.",
+            "Open Voice Library to download and activate an English or Hindi/English STT model.",
         ),
         Diagnostic("Text-to-speech", "Spoken output uses the configured local speech engine.", "Open Voice & Audio settings to check output status."),
         Diagnostic("Vault storage", "$vaultState Available private storage: $availableMb MB.", if (availableMb < 25) "Free at least 25 MB before importing files." else "No action required."),

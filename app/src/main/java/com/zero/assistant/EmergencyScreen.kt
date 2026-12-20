@@ -81,10 +81,12 @@ internal fun EmergencyScreen(modifier: Modifier) {
             if (requested == "call" || requested == "dialer") {
                 val phone = if (requested == "call") EmergencyValidation.normalizePhone(contact) else null
                 if (requested == "call" && phone == null) { confirmation = "Contact is invalid. Update and save it first."; action = null; return@TextButton }
-                val uri = Uri.parse("tel:${phone.orEmpty()}")
-                val intent = Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (intent.resolveActivity(context.packageManager) == null) { confirmation = "No phone dialer app is available on this device."; action = null; return@TextButton }
-                context.startActivity(intent)
+                val number = phone.orEmpty()
+                if (number.isBlank() || !com.zero.assistant.call.ZeroCallManager.placeCall(context, number)) {
+                    confirmation = "ZERO could not place the call."
+                    action = null
+                    return@TextButton
+                }
             } else if (requested == "message") {
                 val phone = EmergencyValidation.normalizePhone(contact)
                 val messageError = EmergencyValidation.validateMessage(message)

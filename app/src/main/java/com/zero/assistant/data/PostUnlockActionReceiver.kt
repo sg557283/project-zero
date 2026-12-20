@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.zero.assistant.call.ZeroCallManager
 
 class PostUnlockActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -27,10 +28,11 @@ class PostUnlockActionReceiver : BroadcastReceiver() {
                         val handler = WhatsAppActionHandler(context)
                         val target = handler.resolveTarget(action.recipientName)
                             ?: error("Could not find ${action.recipientName} in contacts.")
-                        val dial = Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:${target.phoneNumber}"))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(dial)
-                        "Dialer opened for ${target.recipientName}."
+                        if (ZeroCallManager.placeCall(context, target.phoneNumber)) {
+                            "Calling ${target.recipientName} through ZERO."
+                        } else {
+                            "ZERO could not place the call."
+                        }
                     }
                     PendingUnlockAction.UpiScanner -> {
                         val launch = Intent(context, com.zero.assistant.MainActivity::class.java)

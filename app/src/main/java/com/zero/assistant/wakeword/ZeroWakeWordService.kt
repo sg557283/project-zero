@@ -1,0 +1,284 @@
+package com.zero.assistant.wakeword
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.zero.assistant.MainActivity
+import com.zero.assistant.R
+import com.zero.assistant.audio.AudioPipelineManager
+import com.zero.assistant.audio.PipelineWakeWord
+import com.zero.assistant.stt.ZeroSttManager
+import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.tts.ZeroTtsManager
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class ZeroWakeWordService : Service() {
+    private val executor = Executors.newSingleThreadScheduledExecutor()
+    private var pipeline: AudioPipelineManager? = null
+    private var detector: WakeWordDetector? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
+    private var callPaused = false
+    private var telephonyCallback: TelephonyCallback? = null
+    private var modeListener: AudioManager.OnModeChangedListener? = null
+
+    private val modeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.RINGER_MODE_CHANGED_ACTION) updateCallState()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        registerCallMonitor()
+        updateCallState()
+        val wake = object : PipelineWakeWord {
+            override fun start(onDetected: () -> Unit) {
+                if (callPaused) return
+                runCatching {
+                    val next = createDetector()
+                    detector = next
+                    next.start {
+                        wakeScreen()
+                        onDetected()
+                    }
+                }.onFailure {
+                    detector?.close()
+                    detector = null
+                    Toast.makeText(
+                        this@ZeroWakeWordService,
+                        it.message ?: "Wake-word model unavailable.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+            override fun stop() {
+                detector?.stop()
+                detector = null
+            }
+            override fun release() = stop()
+        }
+        pipeline = AudioPipelineManager(
+            this,
+            wake,
+            ZeroSttManager(this),
+            ZeroTtsManager(this),
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == WakeWordSettings.ACTION_ACTIVATE ||
+            intent?.action == WakeWordSettings.ACTION_START
+        ) {
+            WakeWordSettings.setEnabled(this, true)
+        }
+        if (intent?.action == WakeWordSettings.ACTION_STOP) {
+            WakeWordSettings.setEnabled(this, false)
+            stopListening()
+            return START_NOT_STICKY
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            WakeWordSettings.setEnabled(this, false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startForeground(NOTIFICATION_ID, notification())
+        WakeWordSettings.setActive(this, true)
+        pipeline?.start()
+        if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
+            pipeline?.startCommand()
+        }
+        acquireCpuWakeLock()
+        executor.scheduleAtFixedRate(
+            { WakeWordSettings.recordHeartbeat(this) },
+            0,
+            30,
+            TimeUnit.SECONDS,
+        )
+        if (!BatteryOptimizationHelper.isIgnoring(this)) {
+            BatteryOptimizationHelper.request(this)
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        pipeline?.close()
+        detector?.close()
+        unregisterCallMonitor()
+        releaseWakeLocks()
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun createDetector(): WakeWordDetector = when (WakeWordSettings.engine(this)) {
+        WakeWordSettings.Engine.SherpaOnnx -> SherpaOnnxWakeWordDetector(this)
+    }
+
+    private fun stopListening() {
+        pipeline?.pause()
+        detector?.close()
+        releaseWakeLocks()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun registerCallMonitor() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                override fun onCallStateChanged(state: Int) =
+                    applyCallState(state != TelephonyManager.CALL_STATE_IDLE)
+            }
+            telephonyCallback = callback
+            runCatching {
+                getSystemService(TelephonyManager::class.java)
+                    ?.registerTelephonyCallback(mainExecutor, callback)
+            }
+            val listener = AudioManager.OnModeChangedListener { mode ->
+                applyCallState(
+                    mode == AudioManager.MODE_IN_CALL ||
+                        mode == AudioManager.MODE_IN_COMMUNICATION,
+                )
+            }
+            modeListener = listener
+            runCatching {
+                getSystemService(AudioManager::class.java)
+                    ?.addOnModeChangedListener(mainExecutor, listener)
+            }
+        }
+        ContextCompat.registerReceiver(
+            this,
+            modeReceiver,
+            IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    private fun unregisterCallMonitor() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            telephonyCallback?.let { callback ->
+                runCatching {
+                    getSystemService(TelephonyManager::class.java)
+                        ?.unregisterTelephonyCallback(callback)
+                }
+            }
+            modeListener?.let { listener ->
+                runCatching {
+                    getSystemService(AudioManager::class.java)?.removeOnModeChangedListener(listener)
+                }
+            }
+        }
+        telephonyCallback = null
+        modeListener = null
+        runCatching { unregisterReceiver(modeReceiver) }
+    }
+
+    private fun updateCallState() {
+        val mode = getSystemService(AudioManager::class.java)?.mode
+        applyCallState(
+            mode == AudioManager.MODE_IN_CALL ||
+                mode == AudioManager.MODE_IN_COMMUNICATION,
+        )
+    }
+
+    private fun applyCallState(inCall: Boolean) {
+        if (inCall) {
+            callPaused = true
+            pipeline?.pause()
+            detector?.close()
+            releaseWakeLocks()
+        } else if (callPaused) {
+            callPaused = false
+            executor.schedule({
+                if (!callPaused) {
+                    pipeline?.resume()
+                    acquireCpuWakeLock()
+                }
+            }, 1, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun acquireCpuWakeLock() {
+        val power = getSystemService(PowerManager::class.java) ?: return
+        if (cpuWakeLock?.isHeld == true) return
+        cpuWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZERO:WakeWordCpu")
+            .apply { acquire(10 * 60 * 1000L) }
+    }
+
+    private fun wakeScreen() {
+        val power = getSystemService(PowerManager::class.java) ?: return
+        if (screenWakeLock?.isHeld == true) return
+        screenWakeLock = power.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "ZERO:WakeWordScreen",
+        ).apply { acquire(5_000L) }
+        if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .putExtra(EXTRA_WAKE_SCREEN, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+            )
+        }
+    }
+
+    private fun releaseWakeLocks() {
+        listOf(cpuWakeLock, screenWakeLock).forEach { lock ->
+            runCatching {
+                if (lock?.isHeld == true) lock.release()
+            }
+        }
+        cpuWakeLock = null
+        screenWakeLock = null
+    }
+
+    private fun createChannel() {
+        val channel = NotificationChannel(CHANNEL_ID, "ZERO wake word", NotificationManager.IMPORTANCE_LOW)
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+    }
+
+    private fun notification(): Notification {
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_zero)
+            .setContentTitle("ZERO wake word")
+            .setContentText("Listening for your wake word")
+            .setContentIntent(pending)
+            .setOngoing(true)
+            .build()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "zero_wake_word"
+        const val NOTIFICATION_ID = 7102
+        const val EXTRA_WAKE_SCREEN = "com.zero.assistant.extra.WAKE_SCREEN"
+        fun framesPerSecond(): Int = 0
+    }
+}

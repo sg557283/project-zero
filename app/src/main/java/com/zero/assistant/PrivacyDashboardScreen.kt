@@ -25,13 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zero.assistant.data.BatteryStatus
-import com.zero.assistant.data.SpeechModelManager
+import com.zero.assistant.stt.ZeroSttManager
 import com.zero.assistant.core.ModelTransferState
 
 @Composable
 internal fun PrivacyDashboardScreen(
     modifier: Modifier,
-    modelManager: SpeechModelManager,
+    modelManager: ZeroSttManager,
     activeModelId: String?,
     microphoneGranted: Boolean,
     cameraGranted: Boolean,
@@ -51,9 +51,9 @@ internal fun PrivacyDashboardScreen(
     val installedModels by modelManager.states.collectAsState()
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Privacy & system", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        DashboardRow("Speech recognition", "Android on-device recognizer when installed; Sherpa English wake model bundled")
+        DashboardRow("Speech recognition", "Downloadable Sherpa-ONNX STT models; bundled Sherpa English wake model")
         DashboardRow("Speech model", activeModelId ?: "No active model")
-        val installedNames = modelManager.catalog.models.filter { installedModels[it.id] is ModelTransferState.Installed }.joinToString { it.name }
+        val installedNames = modelManager.catalog.filter { installedModels[it.id] is ModelTransferState.Installed }.joinToString { it.name }
         DashboardRow("Installed speech models", installedNames.ifBlank { "None installed" })
         DashboardRow("Installed model storage", modelManager.installedStorageLabel())
         DashboardRow("Microphone", if (listening) "Listening now" else if (microphoneGranted) "Permission granted · idle" else "Permission not granted")

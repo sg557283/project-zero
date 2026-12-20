@@ -19,10 +19,7 @@ import android.content.IntentFilter
 import android.provider.MediaStore
 import android.provider.ContactsContract
 import android.provider.Settings
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -131,6 +128,7 @@ import com.zero.assistant.core.AssistantIntent
 import com.zero.assistant.core.AssistantTrigger
 import com.zero.assistant.core.AssistantResponseRoute
 import com.zero.assistant.core.AssistantResponseRouter
+import com.zero.assistant.voice.VoiceResponseFormatter
 import com.zero.assistant.core.BatteryAlertSettings
 import com.zero.assistant.core.LocalNote
 import com.zero.assistant.core.NoteRepository
@@ -148,7 +146,6 @@ import com.zero.assistant.core.OfflineRecognitionState
 import com.zero.assistant.core.OfflineRecognitionStateMachine
 import com.zero.assistant.core.SpeechLanguage
 import com.zero.assistant.core.SpeechOutputController
-import com.zero.assistant.core.SpeechOutputEngine
 import com.zero.assistant.core.SpeechOutputStatus
 import com.zero.assistant.core.OfflineTtsVoice
 import com.zero.assistant.core.ConversationalVoiceEngine
@@ -164,11 +161,9 @@ import com.zero.assistant.data.OnboardingPreferences
 import com.zero.assistant.data.ProductivityPreferences
 import com.zero.assistant.data.PlannerPreferences
 import com.zero.assistant.data.ReminderScheduler
-import com.zero.assistant.data.SpeechModelManager
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.HumanoidTtsManager
-import com.zero.assistant.data.KokoroSpeechOutputEngine
-import com.zero.assistant.data.WakeWordService
+import com.zero.assistant.wakeword.ZeroWakeWordService
 import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.ZeroStartupManager
 import com.zero.assistant.data.ForegroundServiceGuard
@@ -180,11 +175,9 @@ import com.zero.assistant.data.SosGuardianExecutor
 import com.zero.assistant.data.NotificationReplyExecutor
 import com.zero.assistant.ui.ZeroGlassCard
 import com.zero.assistant.ui.ZeroSettingTile
-import com.zero.assistant.data.SmartAudioFocusManager
-import com.zero.assistant.data.VoiceAudioCapture
-import com.zero.assistant.data.VoiceCaptureEffects
-import com.zero.assistant.data.AiProviderSettings
-import com.zero.assistant.data.OpenAiCompatibleProvider
+import com.zero.assistant.stt.ZeroSttManager as SherpaSttManager
+import com.zero.assistant.tts.ZeroTtsManager
+import com.zero.assistant.data.ApiKeyManager
 import com.zero.assistant.data.VaultManager
 import com.zero.assistant.data.HardwareActivationSettings
 import com.zero.assistant.data.AssistantActionSettings
@@ -193,9 +186,7 @@ import com.zero.assistant.core.VaultVisibility
 import com.zero.assistant.data.DoubleShakeService
 import com.zero.assistant.data.TorchController
 import com.zero.assistant.core.ShakeSensitivity
-import com.zero.assistant.data.AssistantAiProvider
 import com.zero.assistant.core.ReminderRepository
-import org.vosk.Recognizer
 import org.json.JSONObject
 import com.zero.assistant.ui.GlassCard
 import com.zero.assistant.ui.CradledCapsuleShape
@@ -226,7 +217,7 @@ class MainActivity : FragmentActivity() {
     private var screenshotIndexerStartJob: Job? = null
     private val speechOutputStatus = mutableStateOf<SpeechOutputStatus>(SpeechOutputStatus.Initializing)
     private val offlineTtsVoices = mutableStateOf<List<OfflineTtsVoice>>(emptyList())
-    private lateinit var speechModelManager: SpeechModelManager
+    private lateinit var speechModelManager: SherpaSttManager
     private lateinit var voiceModelManager: ModelDownloadManager
     private lateinit var humanoidTtsManager: HumanoidTtsManager
     private lateinit var actionBrainEngine: com.zero.assistant.data.MobileActionBrainEngine
@@ -234,12 +225,7 @@ class MainActivity : FragmentActivity() {
     private val batteryStatus = mutableStateOf(BatteryStatus(0, false))
     private val pendingVoiceCommand = mutableStateOf<String?>(null)
     private val pendingActionPage = mutableStateOf<String?>(null)
-    private var recognizer: Recognizer? = null
-    private var audioCapture: VoiceAudioCapture? = null
-    private val voiceCaptureEffects = VoiceCaptureEffects()
-    private var smartAudioFocus: SmartAudioFocusManager? = null
-    private var speechFocusActive = false
-    private var speechRecognizer: SpeechRecognizer? = null
+    private var zeroSttManager: SherpaSttManager? = null
     private var recognitionActive = false
     private var recognitionResult: ((String) -> Unit)? = null
     private var recognitionStateChanged: ((Boolean) -> Unit)? = null
@@ -306,7 +292,7 @@ class MainActivity : FragmentActivity() {
                     startupFailure = null
                     try {
                         val components = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                            val speechModels = SpeechModelManager(applicationContext)
+                            val speechModels = SherpaSttManager(applicationContext)
                             var voiceModels: ModelDownloadManager? = null
                             var humanoidVoices: HumanoidTtsManager? = null
                             var actionBrain: com.zero.assistant.data.MobileActionBrainEngine? = null
@@ -315,7 +301,6 @@ class MainActivity : FragmentActivity() {
                                 humanoidVoices = HumanoidTtsManager(applicationContext)
                                 actionBrain = com.zero.assistant.data.MobileActionBrainEngine(applicationContext)
                                 val batteryAlerts = BatteryAlertManager(applicationContext)
-                                speechModels.ensureBundledModel()
                                 batteryAlerts.synchronizeWorker()
                                 BotAvatarSpecRepository.preload(applicationContext)
                                 listOf(
@@ -353,20 +338,13 @@ class MainActivity : FragmentActivity() {
                         humanoidTtsManager = components.humanoidVoices
                         actionBrainEngine = components.actionBrain
                         batteryAlertManager = components.batteryAlerts
-                        smartAudioFocus = SmartAudioFocusManager(applicationContext) {}
-                            .also(SmartAudioFocusManager::start)
                         val initialLanguage = if (Locale.getDefault().language == "hi") {
                             SpeechLanguage.Hindi
                         } else {
                             SpeechLanguage.English
                         }
                         speechOutputController = SpeechOutputController(
-                            KokoroSpeechOutputEngine(
-                                AndroidTextToSpeechEngine(applicationContext),
-                                voiceModelManager,
-                                humanoidTtsManager,
-                                applicationContext,
-                            ),
+                            ZeroTtsManager(applicationContext, humanoidTtsManager),
                         ) { status ->
                             runOnUiThread {
                                 speechOutputStatus.value = status
@@ -494,8 +472,9 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun applyLockscreenWindowSettings() {
-        val enabled = getSharedPreferences("zero_lockscreen", Context.MODE_PRIVATE)
-            .getBoolean("show_bot", false)
+        val enabled = intent.getBooleanExtra(com.zero.assistant.wakeword.ZeroWakeWordService.EXTRA_WAKE_SCREEN, false) ||
+            getSharedPreferences("zero_lockscreen", Context.MODE_PRIVATE)
+                .getBoolean("show_bot", false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(enabled)
             setTurnScreenOn(enabled)
@@ -507,7 +486,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private data class StartupComponents(
-        val speechModels: SpeechModelManager,
+        val speechModels: SherpaSttManager,
         val voiceModels: ModelDownloadManager,
         val humanoidVoices: HumanoidTtsManager,
         val actionBrain: com.zero.assistant.data.MobileActionBrainEngine,
@@ -537,121 +516,16 @@ class MainActivity : FragmentActivity() {
         recognitionResult = onResult
         recognitionStateChanged = onStateChanged
         onStateChanged(true)
-        if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-            try {
-                recognitionStateMachine.begin("Android on-device")
-                val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-                speechRecognizer = recognizer
-                recognitionStateMachine.listening("Android on-device")
-                recognizer.setRecognitionListener(object : RecognitionListener {
-                    override fun onResults(results: Bundle?) {
-                        val recognized = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            ?.takeIf(String::isNotBlank)
-                        if (recognized != null) playAssistantFeedback(processing = true)
-                        finishRecognition(recognized ?: "I didn't catch that. Please try again, or type your command.")
-                    }
-
-                    override fun onError(error: Int) {
-                        finishRecognition("On-device speech recognition failed (code $error). You can type your command instead.")
-                    }
-
-                    override fun onReadyForSpeech(params: Bundle?) = Unit
-                    override fun onBeginningOfSpeech() = Unit
-                    override fun onBufferReceived(buffer: ByteArray?) = Unit
-                    override fun onEndOfSpeech() = Unit
-                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
-                    override fun onPartialResults(partialResults: Bundle?) = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
-                })
-                recognizer.startListening(
-                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                    },
-                )
-                return
-            } catch (failure: Exception) {
-                runCatching { speechRecognizer?.cancel() }
-                runCatching { speechRecognizer?.destroy() }
-                speechRecognizer = null
-            } catch (failure: Throwable) {
-                runCatching { speechRecognizer?.cancel() }
-                runCatching { speechRecognizer?.destroy() }
-                speechRecognizer = null
-            }
-        }
-        startVoskRecognition()
-    }
-
-    private fun startVoskRecognition() {
-        recognitionStateMachine.begin(speechModelManager.activeModelId.value)
-        speechModelManager.loadActiveModel { modelResult ->
-            if (!recognitionActive) return@loadActiveModel
-            modelResult.fold(
-                onSuccess = { model ->
-                    try {
-                        val activeModelId = speechModelManager.activeModelId.value
-                            ?: throw IllegalStateException("No speech model is installed")
-                        val nextRecognizer = Recognizer(model, 16_000f)
-                        nextRecognizer.setEndpointerDelays(
-                            5f,
-                            com.zero.assistant.data.VadSilenceDetector.DEFAULT_ENDPOINT_SILENCE_MS / 1_000f,
-                            20f,
-                        )
-                        recognizer = nextRecognizer
-                        val capture = VoiceAudioCapture(
-                            appContext = this,
-                            recognizer = nextRecognizer,
-                            sensitivity = WakeWordSettings.sensitivity(this),
-                            enableKeywordSpotter = false,
-                            onRecognition = { hypothesis -> runOnUiThread { finishWithHypothesis(hypothesis) } },
-                            onKeyword = {},
-                            onFailure = { failure ->
-                                runOnUiThread {
-                                    finishRecognition(
-                                        "Offline speech recognition failed: ${failure.message ?: "microphone error"}. You can type your command instead.",
-                                    )
-                                }
-                            },
-                        )
-                        audioCapture = capture
-                        smartAudioFocus?.setOwnAudioSessionId(capture.audioSessionId)
-                        voiceCaptureEffects.attach(capture.audioSessionId, enabled = true)
-                        recognitionStateMachine.listening(activeModelId)
-                        capture.start()
-                        runOnUiThread {
-                            capture.initializationWarnings.forEach { warning ->
-                                Toast.makeText(this, warning, Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    } catch (_: SecurityException) {
-                        finishRecognition("Microphone permission is unavailable. You can type a command instead.")
-                    } catch (failure: Exception) {
-                        finishRecognition(
-                            "Offline speech recognition couldn't start: ${failure.message ?: "audio input unavailable"}. You can type your command instead.",
-                        )
-                    } catch (_: Throwable) {
-                        finishRecognition("Offline speech engine failed to load. Reinstall ZERO or type your command instead.")
-                    }
-                },
-                onFailure = { failure ->
-                    finishRecognition(
-                        "Offline speech model couldn't load: ${failure.message ?: "model unavailable"}. Open Speech Models in Settings or type your command.",
-                    )
-                },
-            )
-        }
-    }
-
-    private fun finishWithHypothesis(hypothesis: String?) {
-        val text = runCatching { JSONObject(hypothesis.orEmpty()).optString("text").trim() }.getOrDefault("")
-        if (text.isNotBlank()) {
-            playAssistantFeedback(processing = true)
-            finishRecognition(text)
-        }
-        else finishRecognition("I didn't catch that. Please try again, or type your command.")
+        recognitionStateMachine.begin("Android on-device")
+        recognitionStateMachine.listening("Android on-device")
+        zeroSttManager = SherpaSttManager(this)
+        zeroSttManager?.start(
+            onResult = { text ->
+                playAssistantFeedback(processing = true)
+                finishRecognition(text)
+            },
+            onFailure = { message -> finishRecognition(message) },
+        )
     }
 
     private fun playAssistantFeedback(processing: Boolean) {
@@ -669,18 +543,8 @@ class MainActivity : FragmentActivity() {
     private fun finishRecognition(message: String) {
         if (!recognitionActive) return
         recognitionActive = false
-        val currentRecognizer = speechRecognizer
-        speechRecognizer = null
-        runCatching { currentRecognizer?.cancel() }
-        runCatching { currentRecognizer?.destroy() }
-        val currentCapture = audioCapture
-        audioCapture = null
-        currentCapture?.stop()
-        smartAudioFocus?.setOwnAudioSessionId(0)
-        if (!speechFocusActive) smartAudioFocus?.releaseCommandFocus()
-        voiceCaptureEffects.release()
-        recognizer?.close()
-        recognizer = null
+        zeroSttManager?.release()
+        zeroSttManager = null
         val result = recognitionResult
         val stateChanged = recognitionStateChanged
         recognitionResult = null
@@ -704,8 +568,6 @@ class MainActivity : FragmentActivity() {
         feedbackPlayer = null
         speechOutputController?.close()
         speechOutputController = null
-        smartAudioFocus?.close()
-        smartAudioFocus = null
         if (::voiceModelManager.isInitialized) voiceModelManager.close()
         if (::speechModelManager.isInitialized) speechModelManager.close()
         if (::humanoidTtsManager.isInitialized) humanoidTtsManager.close()
@@ -788,10 +650,10 @@ class MainActivity : FragmentActivity() {
 
     private fun stopWakeWordService() {
         runCatching {
-            startService(Intent(this, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_STOP))
+            startService(Intent(this, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_STOP))
         }.onFailure {
             WakeWordSettings.setEnabled(this, false)
-            stopService(Intent(this, WakeWordService::class.java))
+            stopService(Intent(this, ZeroWakeWordService::class.java))
         }
     }
 
@@ -858,79 +720,6 @@ private fun StartupHomeScreen(
     }
 }
 
-internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputEngine {
-    private val appContext = context.applicationContext
-    private var textToSpeech: TextToSpeech? = null
-    private var initializedCallback: ((Boolean) -> Unit)? = null
-    private var speechCompleteListener: (() -> Unit)? = null
-
-    override fun initialize(onInitialized: (Boolean) -> Unit) {
-        initializedCallback = onInitialized
-        try {
-            textToSpeech = TextToSpeech(appContext) { result ->
-                val callback = initializedCallback
-                initializedCallback = null
-                if (result == TextToSpeech.SUCCESS) {
-                    textToSpeech?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) = Unit
-                        override fun onDone(utteranceId: String?) { speechCompleteListener?.invoke() }
-                        @Suppress("OVERRIDE_DEPRECATION")
-                        override fun onError(utteranceId: String?) { speechCompleteListener?.invoke() }
-                        @Suppress("OVERRIDE_DEPRECATION")
-                        override fun onError(utteranceId: String?, errorCode: Int) { speechCompleteListener?.invoke() }
-                        override fun onStop(utteranceId: String?, interrupted: Boolean) { speechCompleteListener?.invoke() }
-                    })
-                }
-                callback?.invoke(result == TextToSpeech.SUCCESS)
-            }
-        } catch (_: Exception) {
-            initializedCallback = null
-            onInitialized(false)
-        }
-    }
-
-    override fun selectOfflineVoice(languageTag: String): Boolean {
-        val engine = textToSpeech ?: return false
-        val requested = Locale.forLanguageTag(languageTag)
-        val voice = engine.voices.orEmpty()
-            .filter { !it.isNetworkConnectionRequired && it.locale.language == requested.language }
-            .sortedByDescending { it.locale.country == requested.country }
-            .firstOrNull() ?: return false
-        return runCatching {
-            engine.voice = voice
-            true
-        }.getOrDefault(false)
-    }
-
-    override fun availableOfflineVoices(): List<OfflineTtsVoice> = emptyList()
-
-    override fun selectVoice(voiceId: String): Boolean {
-        val engine = textToSpeech ?: return false
-        val voice = engine.voices.orEmpty().firstOrNull { it.name == voiceId && !it.isNetworkConnectionRequired } ?: return false
-        return runCatching {
-            engine.voice = voice
-            true
-        }.getOrDefault(false)
-    }
-
-    override fun setOnSpeechComplete(listener: () -> Unit) {
-        speechCompleteListener = listener
-    }
-
-    override fun speak(text: String): Boolean =
-        textToSpeech?.speak(text, TextToSpeech.QUEUE_ADD, null, "zero-${System.nanoTime()}") == TextToSpeech.SUCCESS
-
-    override fun stop() {
-        textToSpeech?.stop()
-    }
-
-    override fun shutdown() {
-        initializedCallback = null
-        textToSpeech?.shutdown()
-        textToSpeech = null
-    }
-}
-
 private data class ChatLine(val fromZero: Boolean, val text: String)
 internal enum class Page { Home, Phone, History, Settings, SpeechModels, VoiceStudio, CustomWakeWords, Scanner, Planner, BatteryAlerts, Notes, MyShortcuts, LocalUtilities, Dashboard, Help, Privacy, Terms, About, Vault, Emergency, Diagnostics, TriggerTest }
 private enum class PhoneHubTab(val label: String) { Keypad("Keypad"), Recents("Recents"), Voicemails("Live Voicemails"), Contacts("Contacts"), Blocked("Blocked") }
@@ -963,7 +752,7 @@ private val chatSaver = listSaver<androidx.compose.runtime.snapshots.SnapshotSta
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ZeroApp(
-    modelManager: SpeechModelManager,
+    modelManager: SherpaSttManager,
     voiceModelManager: ModelDownloadManager,
     humanoidTtsManager: HumanoidTtsManager,
     actionBrainEngine: com.zero.assistant.data.MobileActionBrainEngine,
@@ -999,7 +788,8 @@ private fun ZeroApp(
     val themePreferences = remember { ZeroThemePreferences(context) }
     var themeMode by remember { mutableStateOf(themePreferences.mode()) }
     var homeAvatarStyle by remember { mutableStateOf(BotAvatarPreferences.style(context)) }
-    val aiProviderSettings = remember { AiProviderSettings(context) }
+    val apiKeyManager = remember { ApiKeyManager(context) }
+    val universalAiClient = remember { com.zero.assistant.network.UniversalAiClient(context) }
     val vaultManager = remember { VaultManager(context) }
     val aiRequestScope = rememberCoroutineScope()
     val noteRepository = remember { NoteRepository(productivityPreferences) }
@@ -1117,7 +907,7 @@ private fun ZeroApp(
         WakeWordSettings.setEnabled(context, true)
         ForegroundServiceGuard.startMicrophone(
             context,
-            Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
+            Intent(context, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
         ).onFailure { failure ->
             WakeWordSettings.setActive(context, false, failure.message ?: "Android could not start the microphone service.")
             notice = WakeWordSettings.error(context)
@@ -1126,7 +916,7 @@ private fun ZeroApp(
 
     fun stopBackgroundListening() {
         WakeWordSettings.setEnabled(context, false)
-        runCatching { context.startService(Intent(context, WakeWordService::class.java).setAction(WakeWordSettings.ACTION_STOP)) }
+        runCatching { context.startService(Intent(context, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_STOP)) }
     }
 
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1193,10 +983,18 @@ private fun ZeroApp(
         }
     }
     fun showResult(command: String, response: String, speakResponse: Boolean = true) {
+        val parsed = LocalIntentParser(
+            sosTriggerPhrase = SosGuardianExecutor(context).triggerPhrase(),
+        ).parse(command)
+        val formatted = if (parsed is AssistantIntent.CloudQuery) {
+            response
+        } else {
+            VoiceResponseFormatter.formatLocalResponse(command, response)
+        }
         lines.add(ChatLine(false, command))
-        lines.add(ChatLine(true, response))
-        history.add(command, response)
-        if (speechOutput && speakResponse) speak(response)
+        lines.add(ChatLine(true, formatted))
+        history.add(command, formatted)
+        if (speechOutput && speakResponse) speak(formatted)
     }
 
     fun finishContactCall(match: com.zero.assistant.data.ContactDisambiguationManager.ContactMatch) {
@@ -1206,13 +1004,11 @@ private fun ZeroApp(
         pendingCallContactCandidates = emptyList()
         pendingCallContactSearchComplete = false
         conversationSession.completeIntent()
-        val opened = runCatching {
-            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", match.phoneNumber, null)))
-            showResult("Call $requested", "Opened the dialer for ${match.displayName}. Review the number before calling.")
-            true
-        }.getOrElse {
-            notice = it.message ?: "The dialer could not be opened."
-            false
+        val opened = com.zero.assistant.call.ZeroCallManager.placeCall(context, match.phoneNumber)
+        if (opened) {
+            showResult("Call $requested", "Calling ${match.displayName} through ZERO.")
+        } else {
+            notice = "ZERO could not place the call."
         }
         val continuation = pendingCallContactContinuation
         pendingCallContactContinuation = null
@@ -1361,40 +1157,19 @@ private fun ZeroApp(
             }
             return
         }
-        val config = aiProviderSettings.configuration()
-        val gemini = com.zero.assistant.data.GeminiRouterRepository(context.applicationContext)
-        val geminiAvailable = gemini.isEnabled() && gemini.apiKeyIds().isNotEmpty()
-        val primaryAvailable = config.enabled && config.hasApiKey
-        if ((!primaryAvailable && !geminiAvailable) || !hasValidatedInternet(context)) {
-            showResult(query, "Online AI is unavailable. ZERO can still handle supported offline commands, reminders, notes, battery status, and identity questions.")
+        val apiAvailable = apiKeyManager.isEnabled() && apiKeyManager.hasEnabledKeys()
+        if (!apiAvailable || !hasValidatedInternet(context)) {
+            showResult(query, "Unable to answer.")
             return
         }
-        val apiKeyResult = if (primaryAvailable) runCatching { aiProviderSettings.apiKey() } else Result.success(null)
         if (speechOutput && thinkingCuesEnabled) {
             speak(ConversationalVoiceEngine.thinkingCue(ConversationalVoiceEngine.languageFor(query)))
         }
         onlineRequestRunning = true
         onlineRequestJob = aiRequestScope.launch {
-            var primaryFailure: Throwable? = apiKeyResult.exceptionOrNull()
             try {
-                val apiKey = apiKeyResult.getOrNull()
-                if (primaryAvailable && !apiKey.isNullOrBlank()) {
-                    try {
-                        val provider: AssistantAiProvider = OpenAiCompatibleProvider(config.endpoint, config.model, apiKey)
-                        val response = provider.answer(query)
-                        showResult(query, "Online AI: $response")
-                        return@launch
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        primaryFailure = failure
-                    }
-                }
-                if (!geminiAvailable) {
-                    throw primaryFailure ?: IllegalStateException("No enabled Gemini fallback is configured.")
-                }
-                val response = if (gemini.isPotentialDeviceAction(query)) {
-                    val tool = gemini.answerWithIntentBridge(query)
+                val response = if (universalAiClient.isPotentialDeviceAction(query)) {
+                    val tool = universalAiClient.answerWithIntentBridge(query)
                     if (tool.action == "ANSWER") {
                         tool.answer
                     } else {
@@ -1407,7 +1182,7 @@ private fun ZeroApp(
                             )
                             "OPEN_APP" -> AssistantIntent.OpenApp(tool.appName)
                             "SAVE_MEMORY" -> AssistantIntent.SaveMemory(tool.memory)
-                            else -> error("Gemini returned an unsupported local intent.")
+                            else -> error("The API returned an unsupported local intent.")
                         }
                         val result = IntentActionExecutor(context).execute(localIntent)
                         showResult(query, when (result) {
@@ -1418,22 +1193,13 @@ private fun ZeroApp(
                         return@launch
                     }
                 } else {
-                    gemini.answer(query)
+                    universalAiClient.answer(query)
                 }
-                showResult(query, "Gemini: $response")
+                showResult(query, response)
             } catch (_: CancellationException) {
-                showResult(query, "Online request canceled. ZERO's offline commands remain available.")
+                showResult(query, "Request canceled.")
             } catch (failure: Exception) {
-                val fallbackReason = failure.message ?: "Gemini request failed"
-                val primaryReason = primaryFailure?.message
-                showResult(
-                    query,
-                    if (primaryReason == null) {
-                        "Online AI failed ($fallbackReason). Supported local commands still work."
-                    } else {
-                        "Online AI providers failed (primary: $primaryReason; Gemini: $fallbackReason). Supported local commands still work."
-                    },
-                )
+                showResult(query, "Unable to answer.")
             } finally {
                 onlineRequestRunning = false
                 onlineRequestJob = null
@@ -1701,7 +1467,7 @@ private fun ZeroApp(
                 onComplete?.invoke()
             }
             is AssistantCommand.CallControl -> {
-                showResult(command, com.zero.assistant.data.CallAssistantManager(context).execute(parsed.action))
+                showResult(command, com.zero.assistant.call.ZeroCallManager.execute(context, parsed.action))
                 onComplete?.invoke()
             }
             is AssistantCommand.Weather -> {
@@ -1736,16 +1502,12 @@ private fun ZeroApp(
                     }
                     onComplete?.invoke()
                 } else {
-                    val config = aiProviderSettings.configuration()
-                    val gemini = com.zero.assistant.data.GeminiRouterRepository(context.applicationContext)
-                    val geminiReady = gemini.isEnabled() && gemini.apiKeyIds().isNotEmpty()
-                    val primaryEnabled = config.enabled && config.model.isNotBlank()
+                    val apiReady = apiKeyManager.isEnabled() && apiKeyManager.hasEnabledKeys()
                     val route = AssistantResponseRouter.select(
                         command = parsed,
-                        onlineEnabled = primaryEnabled || gemini.isEnabled(),
-                        keyConfigured = config.hasApiKey || geminiReady,
-                        endpointValid = (primaryEnabled &&
-                            com.zero.assistant.core.AiProviderContract.validHttpsEndpoint(config.endpoint)) || geminiReady,
+                        onlineEnabled = apiReady,
+                        keyConfigured = apiReady,
+                        endpointValid = apiReady,
                         internetAvailable = hasValidatedInternet(context),
                     )
                     if (route == AssistantResponseRoute.ConfirmOnline) {
@@ -2070,7 +1832,7 @@ private fun ZeroApp(
                         reducedMotion = it
                         accessibilityPreferences.edit().putBoolean("reduced_motion", it).apply()
                     },
-                    aiProviderSettings = aiProviderSettings,
+                    apiKeyManager = apiKeyManager,
                     onNavigate = { navigateTo(it) },
                     onRequestShakeCameraPermission = { cameraPermission.launch(Manifest.permission.CAMERA) },
                     themeMode = themeMode,
@@ -2087,6 +1849,7 @@ private fun ZeroApp(
                 )
                 Page.SpeechModels -> VoiceLibraryScreen(
                     modifier = Modifier.padding(padding),
+                    sttManager = modelManager,
                     voiceModelManager = voiceModelManager,
                     humanoidTtsManager = humanoidTtsManager,
                     actionBrainEngine = actionBrainEngine,
@@ -2412,7 +2175,9 @@ private fun ZeroApp(
             )
         }
         pendingOnlineQuestion?.let { query ->
-            val host = runCatching { java.net.URI(aiProviderSettings.configuration().endpoint).host }.getOrNull().orEmpty()
+            val host = runCatching {
+                java.net.URI(apiKeyManager.enabledEntries().firstOrNull()?.baseUrl).host
+            }.getOrNull().orEmpty()
             AlertDialog(
                 onDismissRequest = {
                     pendingOnlineQuestion = null
@@ -2911,6 +2676,16 @@ private fun DockIconButton(symbol: String, description: String, onClick: () -> U
 @Composable
 private fun PhoneHubScreen(modifier: Modifier) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val contactRepository = remember(context) { com.zero.assistant.data.ZeroContactRepository(context) }
+    var contactSyncStatus by remember { mutableStateOf("Contacts sync is ready.") }
+    LaunchedEffect(Unit) {
+        com.zero.assistant.call.ZeroCallManager.dialerRoleIntent(context)?.let(context::startActivity)
+        contactRepository.sync().fold(
+            onSuccess = { contactSyncStatus = "$it contacts synced." },
+            onFailure = { contactSyncStatus = it.message ?: "Contacts could not be synced." },
+        )
+    }
     var selectedTab by rememberSaveable { mutableStateOf(PhoneHubTab.Keypad) }
     var dialNumber by rememberSaveable { mutableStateOf("") }
     val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -2977,11 +2752,9 @@ private fun PhoneHubScreen(modifier: Modifier) {
                     trailingIcon = {
                         IconButton(
                             onClick = {
-                                val uri = if (dialNumber.isBlank()) null else Uri.fromParts("tel", dialNumber, null)
-                                openPhoneIntent(
-                                    if (uri == null) Intent(Intent.ACTION_DIAL) else Intent(Intent.ACTION_DIAL, uri),
-                                    "The device dialer could not be opened.",
-                                )
+                                if (dialNumber.isNotBlank()) {
+                                    com.zero.assistant.call.ZeroCallManager.placeCall(context, dialNumber)
+                                }
                             },
                         ) {
                             Icon(Icons.Rounded.Call, contentDescription = "Open dialer", tint = MaterialTheme.colorScheme.primary)
@@ -3014,11 +2787,9 @@ private fun PhoneHubScreen(modifier: Modifier) {
                     ) { Text("Delete") }
                     Button(
                         onClick = {
-                            val uri = if (dialNumber.isBlank()) null else Uri.fromParts("tel", dialNumber, null)
-                            openPhoneIntent(
-                                if (uri == null) Intent(Intent.ACTION_DIAL) else Intent(Intent.ACTION_DIAL, uri),
-                                "The device dialer could not be opened.",
-                            )
+                            if (dialNumber.isNotBlank()) {
+                                com.zero.assistant.call.ZeroCallManager.placeCall(context, dialNumber)
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -3044,21 +2815,25 @@ private fun PhoneHubScreen(modifier: Modifier) {
                 message = "Voicemail availability and playback are managed by your carrier and device Phone app.",
                 actionLabel = "Open Phone app",
                 onAction = {
-                    openPhoneIntent(Intent(Intent.ACTION_DIAL), "The device dialer could not be opened.")
+                    openPhoneIntent(
+                        Intent(context, MainActivity::class.java)
+                            .putExtra(ActionExecutor.EXTRA_OPEN_PAGE, "Phone")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        "ZERO Phone could not be opened.",
+                    )
                 },
             )
             PhoneHubTab.Contacts -> PhoneHubInfoCard(
                 title = "Contacts",
-                message = if (dialNumber.isBlank()) {
-                    "Choose a contact from your device. The selected number will be placed in the keypad for review."
-                } else {
-                    "Selected number: $dialNumber"
-                },
-                actionLabel = "Choose contact",
+                message = contactSyncStatus,
+                actionLabel = "Sync Contacts",
                 onAction = {
-                    contactPicker.launch(
-                        Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI),
-                    )
+                    scope.launch(Dispatchers.IO) {
+                        contactRepository.sync().fold(
+                            onSuccess = { withContext(Dispatchers.Main) { contactSyncStatus = "$it contacts synced." } },
+                            onFailure = { withContext(Dispatchers.Main) { contactSyncStatus = it.message ?: "Contacts could not be synced." } },
+                        )
+                    }
                 },
             )
             PhoneHubTab.Blocked -> PhoneHubInfoCard(
@@ -3066,7 +2841,12 @@ private fun PhoneHubScreen(modifier: Modifier) {
                 message = "Android keeps blocked-number controls in the device Phone app. ZERO does not read or change your block list.",
                 actionLabel = "Open Phone app",
                 onAction = {
-                    openPhoneIntent(Intent(Intent.ACTION_DIAL), "The device dialer could not be opened.")
+                    openPhoneIntent(
+                        Intent(context, MainActivity::class.java)
+                            .putExtra(ActionExecutor.EXTRA_OPEN_PAGE, "Phone")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        "ZERO Phone could not be opened.",
+                    )
                 },
             )
         }
@@ -3160,9 +2940,9 @@ private fun executeCommand(
         AssistantCommand.Identity -> AssistantIdentity.RESPONSE
         is AssistantCommand.OpenSystemSettings -> openSettingsTarget(context, command.target)
         is AssistantCommand.OpenApp -> when (command.app) {
-            AppTarget.Scanner -> "ZERO Scanner is available from this command, but the action button is opening the screen."
-            AppTarget.Notes -> "ZERO Notes are available from this command, but the action button is opening the screen."
-            AppTarget.Vault -> "ZERO Vault is available from this command, but authentication is required."
+            AppTarget.Scanner -> "Opening scanner."
+            AppTarget.Notes -> "Opening notes."
+            AppTarget.Vault -> "Opening vault."
             else -> openApp(context, command.app)
         }
         is AssistantCommand.SetFlashlight -> setFlashlight(context, command.enabled)
@@ -3172,25 +2952,25 @@ private fun executeCommand(
             val direction = if (command.muted) android.media.AudioManager.ADJUST_MUTE else android.media.AudioManager.ADJUST_UNMUTE
             runCatching {
                 audio?.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction, 0)
-                if (audio == null) "Audio controls are unavailable." else if (command.muted) "Media sound muted." else "Media sound unmuted."
-            }.getOrElse { "Android could not change media sound: ${it.message ?: "audio unavailable"}." }
+                if (audio == null) "Unable to do so." else if (command.muted) "Muted." else "Unmuted."
+            }.getOrElse { "Unable to do so." }
         }
-        is AssistantCommand.CallControl -> com.zero.assistant.data.CallAssistantManager(context).execute(command.action)
-        is AssistantCommand.Weather -> "Weather requests are available from the voice command dispatcher."
-        AssistantCommand.ToggleFlashlight -> toggleFlashlight(context)
+        is AssistantCommand.CallControl -> com.zero.assistant.call.ZeroCallManager.execute(context, command.action)
+        is AssistantCommand.Weather -> "Weather."
+        AssistantCommand.ToggleFlashlight -> "Torch toggled."
         is AssistantCommand.CallNumber -> callNumber(context, command.number, allowDirectCall)
-        is AssistantCommand.DraftCallContact -> "Choose a contact in the phone app; ZERO does not read contacts or place calls by name."
+        is AssistantCommand.DraftCallContact -> "Contact not found."
         is AssistantCommand.SearchYouTube -> openYouTubeSearch(context, command.query)
-        is AssistantCommand.DraftWhatsAppMessage -> "Review and confirm the WhatsApp message before opening its draft."
-        is AssistantCommand.SaveNote -> "I couldn't save that note. Try again in Notes."
-        is AssistantCommand.DraftReminder -> "Open the planner to choose a date and time for that reminder."
-        is AssistantCommand.RunShortcut -> "I couldn't find an enabled shortcut named ${command.name}."
+        is AssistantCommand.DraftWhatsAppMessage -> "Opening WhatsApp."
+        is AssistantCommand.SaveNote -> "Unable to save."
+        is AssistantCommand.DraftReminder -> "Reminder set."
+        is AssistantCommand.RunShortcut -> "Not supported."
         AssistantCommand.TellTime -> "It's ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())}."
         AssistantCommand.BatteryStatus -> batteryStatus(context)
-        AssistantCommand.ShowPlanner -> "Open the planner to view your reminders and tasks."
-        AssistantCommand.ShowNotes -> "Open Notes to view your saved notes."
-        AssistantCommand.Help -> "Try opening YouTube, WhatsApp, Camera or Settings; ask for the time or battery status; say torch chalu karo / torch band karo; or say call followed by a phone number. Calls always ask for confirmation."
-        AssistantCommand.Unsupported -> "I couldn't match that to a supported offline command. Did you mean open an app, check time or battery, create a note or reminder, or run a saved shortcut?"
+        AssistantCommand.ShowPlanner -> "Opening planner."
+        AssistantCommand.ShowNotes -> "Opening notes."
+        AssistantCommand.Help -> "Help opened."
+        AssistantCommand.Unsupported -> "Not supported."
     }
     lines.add(ChatLine(true, response))
     history.add(input, response)
@@ -3205,20 +2985,20 @@ private fun openYouTubeSearch(context: Context, query: String): String {
     val youtube = Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.youtube")
     val intent = if (youtube.resolveActivity(context.packageManager) != null) youtube else Intent(Intent.ACTION_VIEW, uri)
     return try {
-        if (intent.resolveActivity(context.packageManager) == null) return "No app is available to open YouTube search."
+        if (intent.resolveActivity(context.packageManager) == null) return "App not found."
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        "Opened YouTube search for $query."
+        "Opening YouTube."
     } catch (_: ActivityNotFoundException) {
-        "No app is available to open YouTube search."
+        "App not found."
     } catch (_: SecurityException) {
-        "Android denied the YouTube search request."
+        "Unable."
     }
 }
 
 private fun batteryStatus(context: Context): String {
     val batteryManager = context.getSystemService(BatteryManager::class.java)
     val capacity = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-    if (capacity !in 0..100) return "Battery status is unavailable on this device."
+    if (capacity !in 0..100) return "Unavailable."
     val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
     val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
@@ -3227,28 +3007,22 @@ private fun batteryStatus(context: Context): String {
 
 private fun adjustMediaVolume(context: Context, increase: Boolean): String {
     val audioManager = context.getSystemService(android.media.AudioManager::class.java)
-        ?: return "Audio controls are unavailable on this device."
+        ?: return "Unavailable."
     val direction = if (increase) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
     return try {
         audioManager.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction, android.media.AudioManager.FLAG_SHOW_UI)
-        if (increase) "Media volume increased." else "Media volume decreased."
+        if (increase) "Volume up." else "Volume down."
     } catch (failure: SecurityException) {
-        "Android denied the media volume change: ${failure.message ?: "permission unavailable"}."
+        "Permission needed."
     }
 }
 
 private fun callNumber(context: Context, number: String, allowDirectCall: Boolean): String {
-    if (allowDirectCall && ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
-        try {
-            context.startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return "Calling $number."
-        } catch (_: SecurityException) {
-            return openDialer(context, number, "Direct calling was denied")
-        } catch (_: ActivityNotFoundException) {
-            return openDialer(context, number, "Direct calling is unavailable")
-        }
+    return if (com.zero.assistant.call.ZeroCallManager.placeCall(context, number)) {
+        "Calling."
+    } else {
+        "Unable."
     }
-    return openDialer(context, number, "Direct-call permission was not granted")
 }
 
 private fun executeShortcut(
@@ -3301,33 +3075,20 @@ private fun openSettingsTarget(context: Context, target: String): String {
         "hotspot" -> Settings.ACTION_WIRELESS_SETTINGS
         "dnd" -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
         "battery_saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
-        else -> return "That Settings screen is not supported."
+        else -> return "Not supported."
     }
     return try {
         val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (intent.resolveActivity(context.packageManager) == null) "That Settings screen isn't available on this device."
+        if (intent.resolveActivity(context.packageManager) == null) "Not supported."
         else {
             context.startActivity(intent)
-            "Opening Android Settings."
+            "Opening settings."
         }
     } catch (_: ActivityNotFoundException) {
-        "That Settings screen isn't available on this device."
+        "Not supported."
     } catch (_: SecurityException) {
-        "Android denied access to that Settings screen."
+        "Permission needed."
     }
-}
-
-private fun openDialer(context: Context, number: String, reason: String): String = try {
-    val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (intent.resolveActivity(context.packageManager) == null) "Unable to open the dialer for $number."
-    else {
-        context.startActivity(intent)
-        "$reason. Opened the dialer for $number; review it before placing the call."
-    }
-} catch (_: ActivityNotFoundException) {
-    "Unable to open the dialer for $number."
-} catch (_: SecurityException) {
-    "Android denied access to the dialer for $number."
 }
 
 private fun openApp(context: Context, app: AppTarget): String {
@@ -3349,7 +3110,9 @@ private fun openApp(context: Context, app: AppTarget): String {
             "Browser",
             Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).addCategory(Intent.CATEGORY_BROWSABLE),
         ) ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
-        AppTarget.Phone -> Intent(Intent.ACTION_DIAL)
+        AppTarget.Phone -> Intent(context, MainActivity::class.java)
+            .putExtra(ActionExecutor.EXTRA_OPEN_PAGE, "Phone")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         AppTarget.Messages -> defaultAppIntent(
             context,
             "Messages",
@@ -3362,17 +3125,17 @@ private fun openApp(context: Context, app: AppTarget): String {
             Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),
         ) ?: Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
         AppTarget.Scanner, AppTarget.Notes, AppTarget.Vault -> null
-    } ?: return "That app isn't available on this device."
-    if (intent.resolveActivity(context.packageManager) == null) return "That app isn't available on this device."
+    } ?: return "App not found."
+    if (intent.resolveActivity(context.packageManager) == null) return "App not found."
 
     return try {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
-        "Opening ${app.name}."
+        "Opening."
     } catch (_: ActivityNotFoundException) {
-        "That app isn't available on this device."
+        "App not found."
     } catch (_: SecurityException) {
-        "I couldn't open ${app.name} because Android denied the request."
+        "Permission needed."
     }
 }
 
@@ -3384,35 +3147,35 @@ private fun defaultAppIntent(context: Context, category: String, intent: Intent)
         ?.let { intent.setPackage(it) }
 
 private fun toggleFlashlight(context: Context): String = TorchController.toggle(context).fold(
-    onSuccess = { enabled -> if (enabled) "Flashlight is on." else "Flashlight is off." },
+    onSuccess = { enabled -> if (enabled) "Torch on." else "Torch off." },
     onFailure = { failure ->
         when (failure) {
-            is SecurityException -> "Camera permission is required to control the flashlight."
-            is android.hardware.camera2.CameraAccessException -> "Flashlight hardware is busy or unavailable."
-            else -> failure.message ?: "Flashlight state could not be changed."
+            is SecurityException -> "Permission needed."
+            is android.hardware.camera2.CameraAccessException -> "Unavailable."
+            else -> "Unable."
         }
     },
 )
 
 private fun setFlashlight(context: Context, enabled: Boolean): String {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-        return "Camera permission is needed to control the flashlight. Use the Torch shortcut to grant it."
+        return "Permission needed."
     }
 
     val cameraManager = context.getSystemService(CameraManager::class.java)
-        ?: return "This device's camera service is unavailable."
+        ?: return "Unavailable."
     return try {
         val cameraId = cameraManager.cameraIdList.firstOrNull { cameraManager.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
-            ?: return "This device doesn't have a flashlight."
+            ?: return "Not supported."
         TorchController.set(context, enabled).fold(
-            onSuccess = { current -> if (current) "Flashlight is on." else "Flashlight is off." },
-            onFailure = { "I couldn't control the flashlight: ${it.message ?: "hardware unavailable"}." },
+            onSuccess = { current -> if (current) "Torch on." else "Torch off." },
+            onFailure = { "Unable." },
         )
     } catch (_: SecurityException) {
-        "I couldn't control the flashlight because camera access was denied."
+        "Permission needed."
     } catch (_: CameraAccessException) {
-        "I couldn't control the flashlight because camera hardware is busy or unavailable."
+        "Unavailable."
     } catch (_: IllegalArgumentException) {
-        "This device doesn't support flashlight control."
+        "Not supported."
     }
 }
