@@ -3,6 +3,7 @@ package com.zero.assistant.wakeword
 import android.content.Context
 import java.io.File
 import java.io.FileOutputStream
+import com.zero.assistant.data.WakeWordSettings
 
 data class SherpaWakeWordFiles(
     val encoder: File,
@@ -29,8 +30,12 @@ object WakeWordAssets {
         copyAssetIfMissing(context, "voice-models/sherpa-kws/decoder.onnx", files.decoder)
         copyAssetIfMissing(context, "voice-models/sherpa-kws/joiner.int8.onnx", files.joiner)
         copyAssetIfMissing(context, "voice-models/sherpa-kws/tokens.txt", files.tokens)
-        copyAssetIfMissing(context, "voice-models/sherpa-kws/keywords.txt", files.keywords)
         copyAssetIfMissing(context, "voice-models/sherpa-kws/bpe.model", files.bpe)
+        WakeWordModelManager.writeValidatedKeywords(
+            files.tokens,
+            files.keywords,
+            WakeWordSettings.phrases(context.applicationContext),
+        )
         verifyFiles(files)
         return files
     }

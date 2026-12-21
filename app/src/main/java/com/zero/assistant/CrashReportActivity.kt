@@ -15,6 +15,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.zero.assistant.wakeword.WakeWordDiagnostics
 
 class CrashReportActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,11 +29,21 @@ class CrashReportActivity : Activity() {
             ?: preferences.getString(CrashReporter.KEY_EXCEPTION, "Unknown exception").orEmpty()
         val message = intent?.getStringExtra(CrashReporter.EXTRA_MESSAGE)
             ?: preferences.getString(CrashReporter.KEY_MESSAGE, "").orEmpty()
-        val fullLog = if (trace.isBlank()) {
-            "No crash log has been recorded in this process."
+        val crashLog = if (trace.isBlank()) {
+            "No Java crash log has been recorded in this process."
         } else {
             "FATAL EXCEPTION: $threadName\n$exception${message.takeIf(String::isNotBlank)?.let { ": $it" }.orEmpty()}\n$trace"
         }
+        val wakeWordLog = buildString {
+            WakeWordDiagnostics.latest(this@CrashReportActivity)?.let {
+                append("Last wake-word native initialization checkpoint: $it\n")
+            }
+            WakeWordDiagnostics.log(this@CrashReportActivity).takeIf(String::isNotBlank)?.let {
+                append("\nWake-word diagnostic history:\n")
+                append(it)
+            }
+        }
+        val fullLog = listOf(crashLog, wakeWordLog).filter(String::isNotBlank).joinToString("\n\n")
 
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK

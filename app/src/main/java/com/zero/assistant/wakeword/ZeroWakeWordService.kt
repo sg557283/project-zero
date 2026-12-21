@@ -115,6 +115,14 @@ class ZeroWakeWordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null && WakeWordDiagnostics.hasIncompleteInitialization(this)) {
+            val checkpoint = WakeWordDiagnostics.latest(this) ?: "Unknown native initialization step"
+            val reason = "Wake-word stopped after an incomplete native initialization at $checkpoint. Tap Start to retry."
+            WakeWordSettings.setEnabled(this, false)
+            WakeWordSettings.setActive(this, false, reason)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent?.action == WakeWordSettings.ACTION_ACTIVATE ||
             intent?.action == WakeWordSettings.ACTION_START
         ) {

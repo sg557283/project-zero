@@ -81,6 +81,7 @@ import com.zero.assistant.data.HardwareActivationSettings
 import com.zero.assistant.data.BackgroundGuardManager
 import com.zero.assistant.data.AssistantActionSettings
 import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.wakeword.WakeWordDiagnostics
 import com.zero.assistant.data.VipFilterConfig
 import com.zero.assistant.data.VipFilterRepository
 import java.text.DateFormat
@@ -1166,6 +1167,18 @@ internal fun LiveWakeTelemetryPanel(
     microphonePermissionGranted: Boolean,
     onWakeWordEnabled: (Boolean) -> Unit,
 ) {
+    val context = LocalContext.current
+    val diagnosticPreferences = remember(context) {
+        context.getSharedPreferences("zero_wake_diagnostics", Context.MODE_PRIVATE)
+    }
+    var wakeDiagnostic by remember(context) { mutableStateOf(WakeWordDiagnostics.latest(context)) }
+    DisposableEffect(diagnosticPreferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            wakeDiagnostic = WakeWordDiagnostics.latest(context)
+        }
+        diagnosticPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { diagnosticPreferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     SettingsPanel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1188,6 +1201,13 @@ internal fun LiveWakeTelemetryPanel(
         }
         wakeWordError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        wakeDiagnostic?.let {
+            Text(
+                "Native wake checkpoint: $it",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

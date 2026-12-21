@@ -28,6 +28,7 @@ abstract class AudioRecordWakeWordDetector(
     private val engineName: String,
     private val onFrameProcessed: () -> Unit = {},
 ) : WakeWordDetector {
+    protected val appContext = context.applicationContext
     private val running = AtomicBoolean(false)
     private var record: AudioRecord? = null
 
@@ -36,10 +37,19 @@ abstract class AudioRecordWakeWordDetector(
 
     override fun start(onDetected: () -> Unit, onFailure: (Throwable) -> Unit) {
         if (running.get()) return
+        var runtime: DetectorRuntime? = null
         try {
-            val runtime = runBlocking(Dispatchers.IO) { initialize() }
+            runtime = runBlocking(Dispatchers.IO) { initialize() }
+            val activeRuntime = requireNotNull(runtime)
+            WakeWordDiagnostics.checkpoint(
+                appContext,
+                step = 4,
+                label = "AudioRecord started (AudioRecord initialization in progress)",
+                inProgress = true,
+            )
             val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minBuffer > 0) { "Android returned an invalid microphone buffer size." }
+            check(minBuffer <= Int.MAX_VALUE / 4) { "Android returned an unsafe microphone buffer size." }
             val audioRecord = AudioRecord(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 SAMPLE_RATE,
@@ -47,18 +57,32 @@ abstract class AudioRecordWakeWordDetector(
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBuffer * 4,
             )
-            check(audioRecord.state == AudioRecord.STATE_INITIALIZED) { "Microphone could not be initialized." }
             record = audioRecord
+            check(audioRecord.state == AudioRecord.STATE_INITIALIZED) { "Microphone could not be initialized." }
             running.set(true)
             Thread({
                 try {
+                    WakeWordDiagnostics.checkpoint(
+                        appContext,
+                        step = 4,
+                        label = "AudioRecord started (startRecording in progress)",
+                        inProgress = true,
+                    )
                     audioRecord.startRecording()
+                    WakeWordDiagnostics.checkpoint(
+                        appContext,
+                        step = 4,
+                        label = "AudioRecord started",
+                        inProgress = false,
+                    )
                     val frame = ShortArray(FRAME_SIZE)
                     while (running.get()) {
                         val count = audioRecord.read(frame, 0, frame.size)
-                        if (count <= 0) continue
+                        check(count >= 0) { "AudioRecord could not read microphone audio (code $count)." }
+                        if (count == 0) continue
                         onFrameProcessed()
-                        if (runtime.process(frame)) {
+                        val samples = if (count == frame.size) frame else frame.copyOf(count)
+                        if (activeRuntime.process(samples)) {
                             running.set(false)
                             onDetected()
                             break
@@ -66,16 +90,25 @@ abstract class AudioRecordWakeWordDetector(
                     }
                 } catch (failure: Throwable) {
                     Log.e(TAG, "$engineName wake-word capture failed.", failure)
+                    WakeWordDiagnostics.failure(appContext, failure)
                     onFailure(failure)
                 } finally {
                     running.set(false)
-                    runtime.close()
+                    activeRuntime.close()
                     releaseRecord()
                 }
             }, "ZERO-$engineName").start()
         } catch (failure: Throwable) {
             running.set(false)
             releaseRecord()
+            runtime?.let { activeRuntime ->
+                try {
+                    activeRuntime.close()
+                } catch (closeFailure: Throwable) {
+                    failure.addSuppressed(closeFailure)
+                }
+            }
+            WakeWordDiagnostics.failure(appContext, failure)
             onFailure(failure)
             throw WakeWordUnavailableException("$engineName model is unavailable.", failure)
         }
@@ -107,10 +140,31 @@ class SherpaOnnxWakeWordDetector(
     context: Context,
     onFrameProcessed: () -> Unit = {},
 ) : AudioRecordWakeWordDetector(context, "Sherpa-ONNX", onFrameProcessed) {
-    private val appContext = context.applicationContext
-
     override fun initialize(): DetectorRuntime {
+        WakeWordDiagnostics.checkpoint(
+            appContext,
+            step = 1,
+            label = "JNI loaded (native library load in progress)",
+            inProgress = true,
+        )
+        System.loadLibrary("sherpa-onnx-jni")
+        WakeWordDiagnostics.checkpoint(appContext, step = 1, label = "JNI loaded", inProgress = true)
+
         val files = WakeWordAssets.ensureSherpaFiles(appContext)
+        WakeWordAssets.verifyFiles(files)
+        WakeWordModelManager.validateKeywordFile(files.tokens, files.keywords)
+        WakeWordDiagnostics.checkpoint(
+            appContext,
+            step = 2,
+            label = "BPE keywords validated",
+            inProgress = true,
+        )
+        WakeWordDiagnostics.checkpoint(
+            appContext,
+            step = 3,
+            label = "KeywordSpotter created (native initialization in progress)",
+            inProgress = true,
+        )
         val spotter = KeywordSpotter(
             null,
             KeywordSpotterConfig(
@@ -122,20 +176,27 @@ class SherpaOnnxWakeWordDetector(
                         joiner = files.joiner.absolutePath,
                     ),
                     tokens = files.tokens.absolutePath,
-                    numThreads = 1,
+                    numThreads = 2,
                     provider = "cpu",
                     modelingUnit = "bpe",
                     bpeVocab = files.bpe.absolutePath,
                 ),
                 maxActivePaths = 4,
                 keywordsFile = files.keywords.absolutePath,
-                keywordsScore = 1.0f,
-                keywordsThreshold = 0.35f,
+                keywordsScore = 1.5f,
+                keywordsThreshold = 0.25f,
                 numTrailingBlanks = 1,
             ),
         )
         return try {
-            SherpaRuntime(spotter, spotter.createStream())
+            val stream = spotter.createStream()
+            WakeWordDiagnostics.checkpoint(
+                appContext,
+                step = 3,
+                label = "KeywordSpotter created",
+                inProgress = true,
+            )
+            SherpaRuntime(spotter, stream)
         } catch (failure: Throwable) {
             spotter.release()
             throw failure
@@ -164,8 +225,8 @@ class SherpaOnnxWakeWordDetector(
 
     companion object {
         fun verifyBundledModel(context: Context) {
+            val appContext = context.applicationContext
             try {
-                val appContext = context.applicationContext
                 val files = WakeWordAssets.ensureSherpaFiles(appContext)
                 WakeWordAssets.verifyFiles(files)
                 val nativeLibrary = File(
@@ -178,9 +239,15 @@ class SherpaOnnxWakeWordDetector(
                 check(nativeLibrary.isFile && nativeLibrary.length() > 0L) {
                     "Sherpa-ONNX native library is missing for ${Build.SUPPORTED_ABIS.joinToString()}: ${nativeLibrary.absolutePath}"
                 }
-                System.loadLibrary("sherpa-onnx-jni")
                 SherpaOnnxWakeWordDetector(appContext).initialize().close()
+                WakeWordDiagnostics.checkpoint(
+                    appContext,
+                    step = 3,
+                    label = "KeywordSpotter created (model preflight complete)",
+                    inProgress = false,
+                )
             } catch (failure: Throwable) {
+                WakeWordDiagnostics.failure(appContext, failure)
                 throw IllegalStateException(describeFailure(failure), failure)
             }
         }
