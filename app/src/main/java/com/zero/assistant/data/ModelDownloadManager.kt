@@ -8,6 +8,7 @@ import com.zero.assistant.core.VoiceModelCatalog
 import com.zero.assistant.core.VoiceModelSpec
 import com.zero.assistant.core.VoiceModelTransferState
 import com.zero.assistant.core.KokoroSpeakerCatalog
+import com.zero.assistant.core.VoiceModelDownloadQueue
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
@@ -66,7 +67,8 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     fun redownload(): Boolean = queueDownload(allowInstalled = true)
 
     private fun queueDownload(allowInstalled: Boolean): Boolean {
-        if (closed || (!allowInstalled && isInstalled()) || state.value is VoiceModelTransferState.Downloading ||
+        if (closed || (!allowInstalled && isInstalled()) || state.value == VoiceModelTransferState.Queued ||
+            state.value is VoiceModelTransferState.Downloading || state.value is VoiceModelTransferState.Extracting ||
             state.value == VoiceModelTransferState.Paused || state.value == VoiceModelTransferState.Installing ||
             state.value == VoiceModelTransferState.Removing ||
             (!allowInstalled && state.value is VoiceModelTransferState.RemoveFailed)
@@ -74,9 +76,24 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         if (executor.isShutdown) return false
         cancelled.set(false)
         paused = false
-        cacheFile.delete()
-        mutableState.value = VoiceModelTransferState.Downloading(0, VoiceModelCatalog.models.first().archiveSizeBytes)
-        executor.execute { downloadAndInstall(VoiceModelCatalog.models.first()) }
+        mutableState.value = VoiceModelTransferState.Queued
+        try {
+            VoiceModelDownloadQueue.execute {
+                if (closed || cancelled.get()) {
+                    mutableState.value = VoiceModelTransferState.Cancelled
+                } else {
+                    cacheFile.delete()
+                    mutableState.value = VoiceModelTransferState.Downloading(
+                        0,
+                        VoiceModelCatalog.models.first().archiveSizeBytes,
+                    )
+                    downloadAndInstall(VoiceModelCatalog.models.first())
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            mutableState.value = VoiceModelTransferState.Failed("Voice model download queue is unavailable.")
+            return false
+        }
         return true
     }
 
@@ -109,7 +126,11 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     }
 
     fun uninstall(onComplete: (Boolean) -> Unit): Boolean {
-        if (closed || !modelRoot.exists() || state.value is VoiceModelTransferState.Installing ||
+        if (closed || !modelRoot.exists() || state.value == VoiceModelTransferState.Queued ||
+            state.value is VoiceModelTransferState.Downloading ||
+            state.value is VoiceModelTransferState.Extracting ||
+            state.value == VoiceModelTransferState.Paused ||
+            state.value is VoiceModelTransferState.Installing ||
             state.value == VoiceModelTransferState.Removing || executor.isShutdown
         ) return false
         if (preferences.getString(ACTIVE_ID, null) == VoiceModelCatalog.KOKORO_ID) {
@@ -201,9 +222,12 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                     if (announcedLength >= 0) {
                         check(received + announcedLength <= spec.archiveSizeBytes) { "Download exceeded the catalog size." }
                     }
-                    FileOutputStream(cacheFile, received > 0).use { output ->
-                        BufferedInputStream(body.byteStream()).use { input ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    BufferedOutputStream(
+                        FileOutputStream(cacheFile, received > 0),
+                        IO_BUFFER_SIZE,
+                    ).use { output ->
+                        BufferedInputStream(body.byteStream(), IO_BUFFER_SIZE).use { input ->
+                            val buffer = ByteArray(IO_BUFFER_SIZE)
                             while (true) {
                                 checkCancelled()
                                 if (paused) break
@@ -215,7 +239,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                                 output.flush()
                                 mutableState.value = VoiceModelTransferState.Downloading(received, spec.archiveSizeBytes)
                             }
-                            output.fd.sync()
+                            output.flush()
                         }
                     }
                 }
@@ -259,12 +283,15 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     private fun extractTarBz2(archive: File, staging: File, expectedRoot: File) {
         var extractedBytes = 0L
         var entries = 0
-        BZip2CompressorInputStream(BufferedInputStream(FileInputStream(archive))).use { bzip ->
+        BZip2CompressorInputStream(
+            BufferedInputStream(FileInputStream(archive), IO_BUFFER_SIZE),
+        ).use { bzip ->
             TarArchiveInputStream(bzip).use { tar ->
                 while (true) {
                     checkCancelled()
                     val entry = tar.nextEntry ?: break
                     entries++
+                    mutableState.value = VoiceModelTransferState.Extracting(entries, extractedBytes)
                     check(entries <= MAX_ARCHIVE_ENTRIES) { "Voice model archive contains too many files." }
                     check(!entry.isSymbolicLink && !entry.isLink && !entry.isSparse) {
                         "Voice model archive contains an unsupported link."
@@ -284,8 +311,8 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                         check(canonical.parentFile?.let { it.mkdirs() || it.isDirectory } == true) {
                             "Unable to create a model file directory."
                         }
-                        BufferedOutputStream(FileOutputStream(canonical)).use { output ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        BufferedOutputStream(FileOutputStream(canonical), IO_BUFFER_SIZE).use { output ->
+                            val buffer = ByteArray(IO_BUFFER_SIZE)
                             while (true) {
                                 checkCancelled()
                                 val count = tar.read(buffer)
@@ -293,6 +320,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                                 extractedBytes += count
                                 check(extractedBytes <= MAX_EXTRACTED_BYTES) { "Voice model archive exceeds the extraction limit." }
                                 output.write(buffer, 0, count)
+                                mutableState.value = VoiceModelTransferState.Extracting(entries, extractedBytes)
                             }
                         }
                     }
@@ -393,6 +421,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         private const val MIN_FREE_SPACE_BYTES = 64L * MIB
         private const val MAX_EXTRACTED_BYTES = 700L * MIB
         private const val MAX_ARCHIVE_ENTRIES = 20_000
+        private const val IO_BUFFER_SIZE = 65_536
         private val httpClient = OkHttpClient.Builder()
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)

@@ -27,7 +27,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Tab
@@ -47,6 +46,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import com.zero.assistant.core.MobileActionBrainState
 import com.zero.assistant.core.HumanoidVoiceCatalog
 import com.zero.assistant.core.HumanoidVoiceGender
@@ -56,6 +56,7 @@ import com.zero.assistant.core.VoiceLibraryCategory
 import com.zero.assistant.core.VoiceModelCatalog
 import com.zero.assistant.core.VoiceModelTransferState
 import com.zero.assistant.core.ModelTransferState
+import com.zero.assistant.core.SpeechOutputStatus
 import com.zero.assistant.data.HumanoidTtsManager
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.MobileActionBrainEngine
@@ -78,14 +79,13 @@ internal fun VoiceLibraryScreen(
     onHumanoidVoiceRemoved: (String) -> Unit,
     onHumanoidVoiceInstalled: () -> Unit,
     selectedTtsVoiceId: String?,
+    speechOutputStatus: SpeechOutputStatus,
     onSelectTtsVoice: (String) -> Boolean,
     onPreviewTtsVoice: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val sttStates by sttManager.states.collectAsState()
     val activeSttModelId by sttManager.activeModelId.collectAsState()
-    val universalAi = remember { com.zero.assistant.network.UniversalAiClient(context.applicationContext) }
-    var cloudHdVoiceEnabled by remember { mutableStateOf(universalAi.isHdVoiceEnabled()) }
     val voiceModelState by voiceModelManager.state.collectAsState()
     val activeVoiceModelId by voiceModelManager.activeModelId.collectAsState()
     val activeHumanoidVoiceId by humanoidTtsManager.activeVoiceId.collectAsState()
@@ -106,6 +106,21 @@ internal fun VoiceLibraryScreen(
     var confirmBrainUninstall by remember { mutableStateOf(false) }
     var pendingHumanoidRemoval by remember { mutableStateOf<HumanoidVoiceSpec?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var previewPending by remember { mutableStateOf(false) }
+
+    LaunchedEffect(speechOutputStatus) {
+        when (speechOutputStatus) {
+            SpeechOutputStatus.SpeakFailed -> if (previewPending) {
+                Toast.makeText(context, "Voice preview playback failed.", Toast.LENGTH_SHORT).show()
+                feedback = "Voice preview playback failed."
+                previewPending = false
+            }
+            SpeechOutputStatus.Speaking -> Unit
+            else -> if (previewPending && speechOutputStatus is SpeechOutputStatus.ReadyWithVoice) {
+                previewPending = false
+            }
+        }
+    }
 
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Text("Voice Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -136,9 +151,18 @@ internal fun VoiceLibraryScreen(
                             if (!installed) {
                                 Button(
                                     onClick = { sttManager.download(model.id) },
-                                    enabled = state !is ModelTransferState.Downloading,
+                                    enabled = state != ModelTransferState.Queued &&
+                                        state !is ModelTransferState.Downloading &&
+                                        state !is ModelTransferState.Extracting,
                                 ) {
-                                    Text(if (state is ModelTransferState.Downloading) "Downloading" else "Download")
+                                    Text(
+                                        when (state) {
+                                            ModelTransferState.Queued -> "Queued"
+                                            is ModelTransferState.Downloading -> "Downloading"
+                                            is ModelTransferState.Extracting -> "Extracting"
+                                            else -> "Download"
+                                        },
+                                    )
                                 }
                             } else {
                                 Button(
@@ -155,16 +179,35 @@ internal fun VoiceLibraryScreen(
                         }
                         if (state is ModelTransferState.Downloading) {
                             val progress = if (state.totalBytes > 0L) {
-                                (state.receivedBytes.toFloat() / state.totalBytes).coerceIn(0f, 1f)
+                                (state.receivedBytes.toFloat() / state.totalBytes * 0.85f).coerceIn(0f, 0.85f)
                             } else 0f
                             LinearProgressIndicator(
                                 progress = { progress },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                "${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
+                                "Downloading... ${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                        } else if (state is ModelTransferState.Extracting) {
+                            val progress = (0.85f + state.extractedBytes / (700f * 1024f * 1024f) * 0.14f)
+                                .coerceIn(0.85f, 0.99f)
+                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                            Text(
+                                "Extracting... ${(progress * 100).toInt()}% · entry ${state.entriesProcessed}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else if (state == ModelTransferState.Queued) {
+                            Text("Queued · will start after the current model transfer.")
+                        }
+                        if (state is ModelTransferState.Failed) {
+                            Text(
+                                "Download failed: ${state.message}",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else if (state == ModelTransferState.Cancelled) {
+                            Text("Download cancelled.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -177,23 +220,6 @@ internal fun VoiceLibraryScreen(
             maxLines = 1,
             softWrap = false,
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Optional Gemini HD voice", fontWeight = FontWeight.SemiBold)
-                Text(
-                    "When enabled and online, speech text may be sent to Gemini. Local voice is used if cloud voice is unavailable. Configure a Gemini key in Online System.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                )
-            }
-            Switch(
-                checked = cloudHdVoiceEnabled,
-                onCheckedChange = {
-                    universalAi.setHdVoiceEnabled(it)
-                    cloudHdVoiceEnabled = it
-                },
-            )
-        }
         ScrollableTabRow(selectedTabIndex = VoiceLibraryCategory.entries.indexOf(selectedCategory)) {
             VoiceLibraryCategory.entries.forEach { category ->
                 Tab(
@@ -238,13 +264,32 @@ internal fun VoiceLibraryScreen(
                 "edge:hi-IN-MadhurNeural" to "Hindi male · MadhurNeural",
                 "edge:en-GB-RyanNeural" to "J.A.R.V.I.S. · RyanNeural · -8% pitch",
             ).forEach { (voiceId, label) ->
-                FilterChip(
-                    selected = selectedTtsVoiceId == voiceId,
-                    onClick = {
-                        feedback = if (onSelectTtsVoice(voiceId)) "Selected $label." else "$label is unavailable."
-                    },
-                    label = { Text(label, maxLines = 1) },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        modifier = Modifier.weight(1f),
+                        selected = selectedTtsVoiceId == voiceId,
+                        onClick = {
+                            if (onSelectTtsVoice(voiceId)) {
+                                previewPending = true
+                                feedback = "Selected $label."
+                                onPreviewTtsVoice(voiceId)
+                            } else {
+                                feedback = "$label is unavailable."
+                            }
+                        },
+                        label = { Text(label, maxLines = 1) },
+                    )
+                    OutlinedButton(onClick = {
+                        previewPending = true
+                        onPreviewTtsVoice(voiceId)
+                    }) {
+                        Text("Preview")
+                    }
+                }
             }
         }
         feedback?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
@@ -262,16 +307,23 @@ internal fun VoiceLibraryScreen(
                             selected = selectedTtsVoiceId == voice.voiceId,
                             onDownload = {
                                 feedback = if (humanoidTtsManager.download(voice.voiceId)) null
-                                else "This voice could not start downloading. Finish or cancel the current transfer first."
+                                else "This voice could not be queued for download."
                             },
                             onCancel = { humanoidTtsManager.cancel(voice.voiceId) },
                             onInstalled = onHumanoidVoiceInstalled,
-                            onPreview = { onPreviewTtsVoice(voice.voiceId) },
+                            onPreview = {
+                                previewPending = true
+                                onPreviewTtsVoice(voice.voiceId)
+                            },
                             onSelect = {
-                                feedback = if (onSelectTtsVoice(voice.voiceId)) {
+                                if (onSelectTtsVoice(voice.voiceId)) {
                                     refreshTtsVoices()
-                                    "Selected ${voice.name}."
-                                } else "Download ${voice.name} before selecting it."
+                                    feedback = "Selected ${voice.name}."
+                                    previewPending = true
+                                    onPreviewTtsVoice(voice.voiceId)
+                                } else {
+                                    feedback = "Download ${voice.name} before selecting it."
+                                }
                             },
                             onRemove = { pendingHumanoidRemoval = voice },
                         )
@@ -294,9 +346,16 @@ internal fun VoiceLibraryScreen(
                                 if (!voiceModelManager.resume()) feedback = "Kokoro download could not resume."
                             },
                             onSelectVoice = { voiceId ->
-                                feedback = if (onSelectTtsVoice(voiceId)) "Selected $voiceId." else "This Kokoro voice is not ready."
+                                feedback = if (onSelectTtsVoice(voiceId)) {
+                                    previewPending = true
+                                    onPreviewTtsVoice(voiceId)
+                                    "Selected $voiceId."
+                                } else "This Kokoro voice is not ready."
                             },
-                            onPreviewVoice = onPreviewTtsVoice,
+                            onPreviewVoice = { voiceId ->
+                                previewPending = true
+                                onPreviewTtsVoice(voiceId)
+                            },
                             onUninstall = { confirmVoiceUninstall = true },
                         )
                     }
@@ -312,16 +371,23 @@ internal fun VoiceLibraryScreen(
                             selected = selectedTtsVoiceId == voice.voiceId,
                             onDownload = {
                                 feedback = if (humanoidTtsManager.download(voice.voiceId)) null
-                                else "This voice could not start downloading. Finish or cancel the current transfer first."
+                                else "This voice could not be queued for download."
                             },
                             onCancel = { humanoidTtsManager.cancel(voice.voiceId) },
                             onInstalled = onHumanoidVoiceInstalled,
-                            onPreview = { onPreviewTtsVoice(voice.voiceId) },
+                            onPreview = {
+                                previewPending = true
+                                onPreviewTtsVoice(voice.voiceId)
+                            },
                             onSelect = {
-                                feedback = if (onSelectTtsVoice(voice.voiceId)) {
+                                if (onSelectTtsVoice(voice.voiceId)) {
                                     refreshTtsVoices()
-                                    "Selected ${voice.name}."
-                                } else "Download ${voice.name} before selecting it."
+                                    feedback = "Selected ${voice.name}."
+                                    previewPending = true
+                                    onPreviewTtsVoice(voice.voiceId)
+                                } else {
+                                    feedback = "Download ${voice.name} before selecting it."
+                                }
                             },
                             onRemove = { pendingHumanoidRemoval = voice },
                         )
@@ -591,14 +657,23 @@ private fun HumanoidVoiceCard(
             )
             when (state) {
                 VoiceModelTransferState.Idle -> Text("Not downloaded")
+                VoiceModelTransferState.Queued -> Text("Queued · waiting for the current model transfer")
                 is VoiceModelTransferState.Downloading -> {
-                    val progress = if (state.totalBytes > 0) state.receivedBytes.toFloat() / state.totalBytes else 0f
+                    val progress = if (state.totalBytes > 0) {
+                        state.receivedBytes.toFloat() / state.totalBytes * 0.85f
+                    } else 0f
                     LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     Text(
-                        "${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
+                        "Downloading... ${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
                         maxLines = 1,
                         softWrap = false,
                     )
+                }
+                is VoiceModelTransferState.Extracting -> {
+                    val progress = (0.85f + state.extractedBytes / (256f * 1024f * 1024f) * 0.14f)
+                        .coerceIn(0.85f, 0.99f)
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    Text("Extracting... ${(progress * 100).toInt()}% · entry ${state.entriesProcessed}")
                 }
                 VoiceModelTransferState.Paused -> Text("Download paused")
                 VoiceModelTransferState.Installing -> Text("Verifying and installing")
@@ -620,8 +695,11 @@ private fun HumanoidVoiceCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (state) {
-                    is VoiceModelTransferState.Downloading -> OutlinedButton(onClick = onCancel) { Text("Cancel") }
-                    VoiceModelTransferState.Installing, VoiceModelTransferState.Removing -> Unit
+                    VoiceModelTransferState.Queued, is VoiceModelTransferState.Downloading ->
+                        OutlinedButton(onClick = onCancel) { Text("Cancel") }
+                    is VoiceModelTransferState.Extracting,
+                    VoiceModelTransferState.Installing,
+                    VoiceModelTransferState.Removing -> Unit
                     VoiceModelTransferState.Installed -> {
                         OutlinedButton(onClick = onPreview) { Text("Preview") }
                         if (!selected) Button(onClick = onSelect) { Text("Use voice") }
@@ -671,14 +749,23 @@ private fun KokoroModelCard(
             )
             when (state) {
                 VoiceModelTransferState.Idle -> Text("Not installed")
+                VoiceModelTransferState.Queued -> Text("Queued · waiting for the current model transfer")
                 is VoiceModelTransferState.Downloading -> {
-                    val progress = if (state.totalBytes > 0) state.receivedBytes.toFloat() / state.totalBytes else 0f
+                    val progress = if (state.totalBytes > 0) {
+                        state.receivedBytes.toFloat() / state.totalBytes * 0.85f
+                    } else 0f
                     LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     Text(
-                        "${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
+                        "Downloading... ${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
                         maxLines = 1,
                         softWrap = false,
                     )
+                }
+                is VoiceModelTransferState.Extracting -> {
+                    val progress = (0.85f + state.extractedBytes / (700f * 1024f * 1024f) * 0.14f)
+                        .coerceIn(0.85f, 0.99f)
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    Text("Extracting... ${(progress * 100).toInt()}% · entry ${state.entriesProcessed}")
                 }
                 VoiceModelTransferState.Paused -> Text("Download paused")
                 VoiceModelTransferState.Installing -> Text("Verifying and installing")
@@ -690,6 +777,7 @@ private fun KokoroModelCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (state) {
+                    VoiceModelTransferState.Queued -> Unit
                     is VoiceModelTransferState.Downloading -> {
                         OutlinedButton(onClick = manager::pause) { Text("Pause", maxLines = 1, softWrap = false) }
                         OutlinedButton(onClick = manager::cancel) { Text("Cancel", maxLines = 1, softWrap = false) }
@@ -698,7 +786,9 @@ private fun KokoroModelCard(
                         Button(onClick = onResume) { Text("Resume", maxLines = 1, softWrap = false) }
                         OutlinedButton(onClick = manager::cancel) { Text("Cancel", maxLines = 1, softWrap = false) }
                     }
-                    VoiceModelTransferState.Installing, VoiceModelTransferState.Removing -> Unit
+                    is VoiceModelTransferState.Extracting,
+                    VoiceModelTransferState.Installing,
+                    VoiceModelTransferState.Removing -> Unit
                     VoiceModelTransferState.Installed -> {
                         if (!active) Button(onClick = onActivate) { Text("Activate", maxLines = 1, softWrap = false) }
                         if (active) {

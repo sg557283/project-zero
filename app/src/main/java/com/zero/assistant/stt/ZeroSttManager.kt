@@ -18,9 +18,12 @@ import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.zero.assistant.audio.PipelineSpeechToText
 import com.zero.assistant.core.ModelTransferState
+import com.zero.assistant.core.VoiceModelDownloadQueue
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FileInputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -77,7 +80,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
             id = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
             name = "English real-time Zipformer",
             language = "English",
-            sizeLabel = "20 MB",
+            sizeLabel = "128 MB",
             downloadUrl =
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" +
                     "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2",
@@ -114,33 +117,59 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
 
     fun download(modelId: String): Boolean {
         val spec = catalog.firstOrNull { it.id == modelId } ?: return false
-        if (closed || validateModelDirectory(modelDirectory(modelId), modelId)) return false
-        mutableStates.value = mutableStates.value + (
-            modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
-        )
+        val state = mutableStates.value[modelId]
+        if (closed || validateModelDirectory(modelDirectory(modelId), modelId) ||
+            state == ModelTransferState.Queued || state is ModelTransferState.Downloading ||
+            state is ModelTransferState.Extracting
+        ) return false
+        mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Queued)
         return try {
-            executor.execute { downloadAndInstall(spec) }
+            VoiceModelDownloadQueue.execute {
+                if (!closed) {
+                    mutableStates.value = mutableStates.value + (
+                        modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
+                    )
+                    downloadAndInstall(spec)
+                } else mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Cancelled)
+            }
             true
-        } catch (_: Exception) {
+        } catch (failure: java.util.concurrent.RejectedExecutionException) {
             mutableStates.value = mutableStates.value + (
-                modelId to ModelTransferState.Failed("STT download worker is unavailable.")
+                modelId to ModelTransferState.Failed(failure.message ?: "STT download queue is unavailable.")
             )
             false
         }
-
     }
 
     fun redownload(modelId: String): Boolean {
         val spec = catalog.firstOrNull { it.id == modelId } ?: return false
-        if (closed) return false
-        modelDirectory(modelId).deleteRecursively()
-        mutableStates.value = mutableStates.value + (
-        modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
-        )
+        val state = mutableStates.value[modelId]
+        if (closed || state == ModelTransferState.Queued || state is ModelTransferState.Downloading ||
+            state is ModelTransferState.Extracting
+        ) return false
+        mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Queued)
         return try {
-            executor.execute { downloadAndInstall(spec) }
+            VoiceModelDownloadQueue.execute {
+                if (!closed) {
+                    if (!modelDirectory(modelId).deleteRecursively()) {
+                        mutableStates.value = mutableStates.value + (
+                            modelId to ModelTransferState.Failed("Could not remove the previous STT model.")
+                        )
+                    } else {
+                        mutableStates.value = mutableStates.value + (
+                            modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
+                        )
+                        downloadAndInstall(spec)
+                    }
+                } else mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Cancelled)
+            }
             true
-        } catch (_: Exception) {
+        } catch (failure: java.util.concurrent.RejectedExecutionException) {
+            mutableStates.value = mutableStates.value + (
+                modelId to ModelTransferState.Failed(
+                    failure.message ?: "STT model download queue is unavailable.",
+                )
+            )
             false
         }
     }
@@ -261,9 +290,9 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                 val totalBytes = body.contentLength().takeIf { it > 0L }
                     ?: expectedArchiveBytes(spec)
                 var receivedBytes = 0L
-                BufferedInputStream(body.byteStream()).use { input ->
-                    FileOutputStream(archive).use { output ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                BufferedInputStream(body.byteStream(), IO_BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(FileOutputStream(archive), IO_BUFFER_SIZE).use { output ->
+                            val buffer = ByteArray(IO_BUFFER_SIZE)
                         while (true) {
                             check(!closed) { "STT model manager is closed." }
                             val count = input.read(buffer)
@@ -278,6 +307,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                 }
             }
             extractArchive(spec, archive)
+            archive.delete()
             mutableStates.value = mutableStates.value + (
                 spec.id to ModelTransferState.Installed
             )
@@ -296,9 +326,17 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
         val staging = File(modelRoot, ".${spec.id}.partial")
         check(staging.exists() || staging.mkdirs()) { "Could not create STT staging directory." }
         try {
-            TarArchiveInputStream(BZip2CompressorInputStream(archive.inputStream())).use { tar ->
+            var entriesProcessed = 0
+            var extractedBytes = 0L
+            val bufferedArchive = BufferedInputStream(FileInputStream(archive), IO_BUFFER_SIZE)
+            val bzip = BZip2CompressorInputStream(bufferedArchive)
+            TarArchiveInputStream(bzip).use { tar ->
                 while (true) {
                     val entry = tar.nextTarEntry ?: break
+                    entriesProcessed++
+                    mutableStates.value = mutableStates.value + (
+                        spec.id to ModelTransferState.Extracting(entriesProcessed, 0L)
+                    )
                     if (entry.isDirectory) continue
                     val destination = File(staging, entry.name)
                     val canonical = destination.canonicalPath
@@ -307,7 +345,19 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                     }
                     check(destination.parentFile?.exists() == true ||
                         destination.parentFile?.mkdirs() == true) { "Could not create model directory." }
-                    FileOutputStream(destination).use { output -> tar.copyTo(output) }
+                    BufferedOutputStream(FileOutputStream(destination), IO_BUFFER_SIZE).use { output ->
+                        val buffer = ByteArray(IO_BUFFER_SIZE)
+                        while (true) {
+                            check(!closed) { "STT model manager is closed." }
+                            val count = tar.read(buffer)
+                            if (count < 0) break
+                            extractedBytes += count
+                            output.write(buffer, 0, count)
+                            mutableStates.value = mutableStates.value + (
+                                spec.id to ModelTransferState.Extracting(entriesProcessed, extractedBytes)
+                            )
+                        }
+                    }
                 }
             }
             val destination = modelDirectory(spec.id)
@@ -523,5 +573,6 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
             .build()
         private const val MAX_OFFLINE_CAPTURE_MS = 12_000L
         private const val MIB = 1024L * 1024L
+        private const val IO_BUFFER_SIZE = 65_536
     }
 }

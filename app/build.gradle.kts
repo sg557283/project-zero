@@ -57,6 +57,12 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            pickFirsts += "**/*.so"
+        }
+    }
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->

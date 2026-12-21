@@ -2053,6 +2053,7 @@ private fun ZeroApp(
                     },
                     onHumanoidVoiceInstalled = refreshTtsVoices,
                     selectedTtsVoiceId = selectedTtsVoiceId,
+                    speechOutputStatus = speechOutputStatus,
                     onSelectTtsVoice = { voiceId ->
                         if (selectTtsVoice(voiceId)) {
                             selectedTtsVoiceId = voiceId
@@ -2063,14 +2064,17 @@ private fun ZeroApp(
                     onPreviewTtsVoice = { voiceId ->
                         val voice = offlineTtsVoices.firstOrNull { it.id == voiceId }
                         if ((voice == null && !voiceId.startsWith("kokoro:")) || !selectTtsVoice(voiceId)) {
-                            notice = "This offline voice could not be selected for preview."
+                            notice = "This voice could not be selected for preview."
                         } else {
                             selectedTtsVoiceId = voiceId
                             ttsPreferences.edit().putString("voice_id", voiceId).apply()
-                            val sample = if (voice?.languageTag?.startsWith("hi", ignoreCase = true) == true) {
-                                "नमस्ते। यह ${voice.displayName} की ऑफलाइन आवाज़ का नमूना है।"
+                            val label = voice?.displayName ?: voiceId.removePrefix("edge:")
+                            val hindi = voice?.languageTag?.startsWith("hi", ignoreCase = true) == true ||
+                                voiceId.contains("hi-IN", ignoreCase = true)
+                            val sample = if (hindi) {
+                                "नमस्ते। यह $label की आवाज़ का नमूना है।"
                             } else {
-                                "Hello. This is ${voice?.displayName ?: "ZERO's offline voice"}, running on your device."
+                                "Hello. This is $label, speaking for ZERO."
                             }
                             speak(sample)
                         }

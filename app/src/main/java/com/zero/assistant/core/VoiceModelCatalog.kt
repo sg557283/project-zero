@@ -193,7 +193,9 @@ data class MobileActionBrainSpec(
 
 sealed interface VoiceModelTransferState {
     data object Idle : VoiceModelTransferState
+    data object Queued : VoiceModelTransferState
     data class Downloading(val receivedBytes: Long, val totalBytes: Long) : VoiceModelTransferState
+    data class Extracting(val entriesProcessed: Int, val extractedBytes: Long) : VoiceModelTransferState
     data object Paused : VoiceModelTransferState
     data object Installing : VoiceModelTransferState
     data object Removing : VoiceModelTransferState

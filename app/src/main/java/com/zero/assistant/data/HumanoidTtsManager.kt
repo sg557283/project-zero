@@ -7,6 +7,7 @@ import android.os.StatFs
 import com.zero.assistant.core.HumanoidVoiceCatalog
 import com.zero.assistant.core.HumanoidVoiceGender
 import com.zero.assistant.core.HumanoidVoiceSpec
+import com.zero.assistant.core.VoiceModelDownloadQueue
 import com.zero.assistant.core.VoiceModelTransferState
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -19,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +39,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val operationLock = Any()
     private val transferStates = ConcurrentHashMap<String, MutableStateFlow<VoiceModelTransferState>>()
-    private val cancelled = AtomicBoolean(false)
+    private val cancelledOperations = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var activeConnection: Call? = null
     @Volatile private var activeOperationId: String? = null
     @Volatile private var closed = false
@@ -104,16 +104,29 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     private fun queueDownload(spec: HumanoidVoiceSpec, allowInstalled: Boolean): Boolean {
         synchronized(operationLock) {
-            if (closed || activeOperationId != null || (!allowInstalled && isInstalled(spec)) || executor.isShutdown) return false
-            cancelled.set(false)
-            activeOperationId = spec.voiceId
-            stateFlow(spec).value = VoiceModelTransferState.Downloading(0L, spec.archiveSizeBytes)
+            val state = stateFlow(spec).value
+            if (closed || (!allowInstalled && isInstalled(spec)) ||
+                state == VoiceModelTransferState.Queued || state is VoiceModelTransferState.Downloading ||
+                state is VoiceModelTransferState.Extracting || activeOperationId == spec.voiceId ||
+                executor.isShutdown
+            ) return false
+            cancelledOperations.remove(spec.voiceId)
+            stateFlow(spec).value = VoiceModelTransferState.Queued
             return try {
-                executor.execute { downloadAndInstall(spec) }
+                VoiceModelDownloadQueue.execute {
+                    if (closed || spec.voiceId in cancelledOperations) {
+                        stateFlow(spec).value = VoiceModelTransferState.Cancelled
+                    } else {
+                        synchronized(operationLock) { activeOperationId = spec.voiceId }
+                        stateFlow(spec).value = VoiceModelTransferState.Downloading(0L, spec.archiveSizeBytes)
+                        downloadAndInstall(spec)
+                    }
+                }
                 true
-            } catch (_: RejectedExecutionException) {
-                activeOperationId = null
-                stateFlow(spec).value = VoiceModelTransferState.Failed("Voice download could not be queued.")
+            } catch (failure: RejectedExecutionException) {
+                stateFlow(spec).value = VoiceModelTransferState.Failed(
+                    failure.message ?: "Voice download could not be queued.",
+                )
                 false
             }
         }
@@ -121,16 +134,21 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     fun cancel(voiceId: String): Boolean {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
-        if (activeOperationId != spec.voiceId) return false
-        cancelled.set(true)
-        activeConnection?.cancel()
+        val state = stateFlow(spec).value
+        if (activeOperationId != spec.voiceId && state != VoiceModelTransferState.Queued) return false
+        cancelledOperations.add(spec.voiceId)
+        if (activeOperationId == spec.voiceId) activeConnection?.cancel()
         return true
     }
 
     fun remove(voiceId: String, onComplete: (Boolean) -> Unit): Boolean {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
         synchronized(operationLock) {
-            if (closed || activeOperationId != null || !modelDirectory(spec).exists() || executor.isShutdown) return false
+            val state = stateFlow(spec).value
+            if (closed || activeOperationId != null || state == VoiceModelTransferState.Queued ||
+                state is VoiceModelTransferState.Downloading || state is VoiceModelTransferState.Extracting ||
+                !modelDirectory(spec).exists() || executor.isShutdown
+            ) return false
             activeOperationId = spec.voiceId
             stateFlow(spec).value = VoiceModelTransferState.Removing
             if (mutableActiveVoiceId.value == spec.voiceId) {
@@ -163,7 +181,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     override fun close() {
         closed = true
-        cancelled.set(true)
+        activeOperationId?.let(cancelledOperations::add)
         activeConnection?.cancel()
         executor.shutdownNow()
     }
@@ -182,7 +200,6 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
             checkCancelled()
             check(cacheFile.length() == spec.archiveSizeBytes) { "Downloaded archive size did not match the catalog." }
             check(sha256(cacheFile) == spec.sha256) { "Downloaded archive checksum did not match the catalog." }
-            stateFlow(spec).value = VoiceModelTransferState.Installing
             installArchive(spec, cacheFile)
             stateFlow(spec).value = VoiceModelTransferState.Installed
         } catch (_: VoiceDownloadCancelledException) {
@@ -190,7 +207,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
             stateFlow(spec).value = VoiceModelTransferState.Cancelled
         } catch (failure: Exception) {
             cacheFile.delete()
-            stateFlow(spec).value = if (cancelled.get() || closed) {
+            stateFlow(spec).value = if (spec.voiceId in cancelledOperations || closed) {
                 VoiceModelTransferState.Cancelled
             } else {
                 VoiceModelTransferState.Failed(failure.message ?: "Voice download or installation failed.")
@@ -217,9 +234,9 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                     check(announcedLength == spec.archiveSizeBytes) { "Voice model size did not match the catalog." }
                 }
                 var received = 0L
-                FileOutputStream(cacheFile).use { output ->
-                    BufferedInputStream(body.byteStream()).use { input ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                BufferedOutputStream(FileOutputStream(cacheFile), IO_BUFFER_SIZE).use { output ->
+                    BufferedInputStream(body.byteStream(), IO_BUFFER_SIZE).use { input ->
+                        val buffer = ByteArray(IO_BUFFER_SIZE)
                         while (true) {
                             checkCancelled()
                             val count = input.read(buffer)
@@ -229,7 +246,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                             output.write(buffer, 0, count)
                             stateFlow(spec).value = VoiceModelTransferState.Downloading(received, spec.archiveSizeBytes)
                         }
-                        output.fd.sync()
+                        output.flush()
                     }
                 }
             }
@@ -244,7 +261,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         val extractedRoot = File(staging, spec.archiveRoot)
         check(staging.mkdir()) { "Unable to create a temporary voice model directory." }
         try {
-            extractTarBz2(archive, staging, extractedRoot)
+            extractTarBz2(archive, staging, extractedRoot, spec)
             val modelFolder = staging.walkTopDown()
                 .filter(File::isDirectory)
                 .firstOrNull(::isValidModelDirectory)
@@ -266,15 +283,23 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         }
     }
 
-    private fun extractTarBz2(archive: File, staging: File, expectedRoot: File) {
+    private fun extractTarBz2(
+        archive: File,
+        staging: File,
+        expectedRoot: File,
+        spec: HumanoidVoiceSpec,
+    ) {
         var extractedBytes = 0L
         var entries = 0
-        BZip2CompressorInputStream(BufferedInputStream(FileInputStream(archive))).use { bzip ->
+        BZip2CompressorInputStream(
+            BufferedInputStream(FileInputStream(archive), IO_BUFFER_SIZE),
+        ).use { bzip ->
             TarArchiveInputStream(bzip).use { tar ->
                 while (true) {
                     checkCancelled()
                     val entry = tar.nextEntry ?: break
                     entries++
+                    stateFlow(spec).value = VoiceModelTransferState.Extracting(entries, extractedBytes)
                     check(entries <= MAX_ARCHIVE_ENTRIES) { "Voice archive contains too many files." }
                     check(!entry.isSymbolicLink && !entry.isLink && !entry.isSparse) {
                         "Voice archive contains an unsupported link."
@@ -294,8 +319,8 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                         check(canonical.parentFile?.let { it.mkdirs() || it.isDirectory } == true) {
                             "Unable to create a voice model file directory."
                         }
-                        BufferedOutputStream(FileOutputStream(canonical)).use { output ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        BufferedOutputStream(FileOutputStream(canonical), IO_BUFFER_SIZE).use { output ->
+                            val buffer = ByteArray(IO_BUFFER_SIZE)
                             while (true) {
                                 checkCancelled()
                                 val count = tar.read(buffer)
@@ -305,6 +330,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                                     "Voice archive exceeds the extraction limit."
                                 }
                                 output.write(buffer, 0, count)
+                                stateFlow(spec).value = VoiceModelTransferState.Extracting(entries, extractedBytes)
                             }
                         }
                     }
@@ -371,7 +397,9 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
     }
 
     private fun checkCancelled() {
-        if (cancelled.get() || closed) throw VoiceDownloadCancelledException()
+        if (activeOperationId?.let(cancelledOperations::contains) == true || closed) {
+            throw VoiceDownloadCancelledException()
+        }
     }
 
     private fun deleteTree(file: File): Boolean {
@@ -393,6 +421,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         private const val MIN_FREE_SPACE_BYTES = 64L * MIB
         private const val MAX_EXTRACTED_BYTES = 256L * MIB
         private const val MAX_ARCHIVE_ENTRIES = 20_000
+        private const val IO_BUFFER_SIZE = 65_536
         private val httpClient = OkHttpClient.Builder()
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
