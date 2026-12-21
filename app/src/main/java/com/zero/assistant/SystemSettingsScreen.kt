@@ -526,28 +526,14 @@ internal fun CapsuleSettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    SettingsPanel {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Live Wake Telemetry", fontWeight = FontWeight.Bold)
-                                Text(
-                                    "Mic: ${if (microphonePermissionGranted) "Granted" else "Not Granted"} • Service: ${if (wakeWordActive) "Running" else "Stopped"}",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    "Last: ${if (wakeWordLastDetection > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(wakeWordLastDetection)) else "Never"}",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            CapsuleAction(
-                                if (wakeWordEnabled) "Stop" else if (microphonePermissionGranted) "Start" else "Grant",
-                                selected = wakeWordEnabled,
-                                onClick = { onWakeWordEnabled(!wakeWordEnabled) },
-                            )
-                        }
-                        wakeWordError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    }
+                    LiveWakeTelemetryPanel(
+                        wakeWordEnabled = wakeWordEnabled,
+                        wakeWordActive = wakeWordActive,
+                        wakeWordError = wakeWordError,
+                        wakeWordLastDetection = wakeWordLastDetection,
+                        microphonePermissionGranted = microphonePermissionGranted,
+                        onWakeWordEnabled = onWakeWordEnabled,
+                    )
                     SettingsToggle(
                         "Background Wake Listening",
                         "Uses bundled Sherpa offline keyword spotting for the built-in English phrases.",
@@ -1169,6 +1155,41 @@ private fun appLabel(packageName: String): String = when (packageName) {
     "com.android.mms" -> "SMS"
     "com.samsung.android.messaging" -> "Samsung Messages"
     else -> packageName.substringAfterLast('.')
+}
+
+@Composable
+internal fun LiveWakeTelemetryPanel(
+    wakeWordEnabled: Boolean,
+    wakeWordActive: Boolean,
+    wakeWordError: String?,
+    wakeWordLastDetection: Long,
+    microphonePermissionGranted: Boolean,
+    onWakeWordEnabled: (Boolean) -> Unit,
+) {
+    SettingsPanel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Live Wake Telemetry", fontWeight = FontWeight.Bold)
+                Text(
+                    "Mic: ${if (microphonePermissionGranted) "Granted" else "Not Granted"} • Service: ${if (wakeWordActive) "Running" else "Stopped"}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "Last: ${if (wakeWordLastDetection > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(wakeWordLastDetection)) else "Never"}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            CapsuleAction(
+                if (wakeWordEnabled) "Stop" else if (microphonePermissionGranted) "Start" else "Grant",
+                selected = wakeWordEnabled,
+                onClick = { onWakeWordEnabled(!wakeWordEnabled) },
+            )
+        }
+        wakeWordError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 @Composable

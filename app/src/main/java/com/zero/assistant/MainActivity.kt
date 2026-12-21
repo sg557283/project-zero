@@ -2054,6 +2054,22 @@ private fun ZeroApp(
                     onHumanoidVoiceInstalled = refreshTtsVoices,
                     selectedTtsVoiceId = selectedTtsVoiceId,
                     speechOutputStatus = speechOutputStatus,
+                    wakeWordEnabled = wakeWordEnabled,
+                    wakeWordActive = wakeWordActive,
+                    wakeWordError = wakeWordError,
+                    wakeWordLastDetection = wakeWordLastDetection,
+                    microphonePermissionGranted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED,
+                    onWakeWordEnabled = { enabled ->
+                        if (enabled) requestWakeWordStart() else {
+                            pendingWakeStart = false
+                            batteryPermissionDialog = false
+                            stopBackgroundListening()
+                            if (isListening) stopListening()
+                        }
+                    },
                     onSelectTtsVoice = { voiceId ->
                         if (selectTtsVoice(voiceId)) {
                             selectedTtsVoiceId = voiceId
