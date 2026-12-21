@@ -223,17 +223,30 @@ internal fun VoiceLibraryScreen(
     var pendingHumanoidRemoval by remember { mutableStateOf<HumanoidVoiceSpec?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var previewPending by remember { mutableStateOf(false) }
+    var previewStarted by remember { mutableStateOf(false) }
+
+    fun requestVoicePreview(voiceId: String) {
+        previewPending = true
+        previewStarted = false
+        onPreviewTtsVoice(voiceId)
+    }
 
     LaunchedEffect(speechOutputStatus) {
         when (speechOutputStatus) {
-            SpeechOutputStatus.SpeakFailed -> if (previewPending) {
-                Toast.makeText(context, "Voice preview playback failed.", Toast.LENGTH_SHORT).show()
-                feedback = "Voice preview playback failed."
+            is SpeechOutputStatus.SpeakFailed -> if (previewPending) {
+                val message = "Voice preview playback failed: ${speechOutputStatus.message}"
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                feedback = message
                 previewPending = false
+                previewStarted = false
             }
-            SpeechOutputStatus.Speaking -> Unit
-            else -> if (previewPending && speechOutputStatus is SpeechOutputStatus.ReadyWithVoice) {
+            SpeechOutputStatus.Speaking -> if (previewPending) previewStarted = true
+            else -> if (previewStarted &&
+                (speechOutputStatus is SpeechOutputStatus.ReadyWithVoice ||
+                    speechOutputStatus is SpeechOutputStatus.Ready)
+            ) {
                 previewPending = false
+                previewStarted = false
             }
         }
     }
@@ -436,15 +449,13 @@ internal fun VoiceLibraryScreen(
                             onCancel = { humanoidTtsManager.cancel(voice.voiceId) },
                             onInstalled = onHumanoidVoiceInstalled,
                             onPreview = {
-                                previewPending = true
-                                onPreviewTtsVoice(voice.voiceId)
+                                requestVoicePreview(voice.voiceId)
                             },
                             onSelect = {
                                 if (onSelectTtsVoice(voice.voiceId)) {
                                     refreshTtsVoices()
                                     feedback = "Selected ${voice.name}."
-                                    previewPending = true
-                                    onPreviewTtsVoice(voice.voiceId)
+                                    requestVoicePreview(voice.voiceId)
                                 } else {
                                     feedback = "Download ${voice.name} before selecting it."
                                 }
@@ -471,14 +482,12 @@ internal fun VoiceLibraryScreen(
                             },
                             onSelectVoice = { voiceId ->
                                 feedback = if (onSelectTtsVoice(voiceId)) {
-                                    previewPending = true
-                                    onPreviewTtsVoice(voiceId)
+                                    requestVoicePreview(voiceId)
                                     "Selected $voiceId."
                                 } else "This Kokoro voice is not ready."
                             },
                             onPreviewVoice = { voiceId ->
-                                previewPending = true
-                                onPreviewTtsVoice(voiceId)
+                                requestVoicePreview(voiceId)
                             },
                             onUninstall = { confirmVoiceUninstall = true },
                         )
@@ -500,15 +509,13 @@ internal fun VoiceLibraryScreen(
                             onCancel = { humanoidTtsManager.cancel(voice.voiceId) },
                             onInstalled = onHumanoidVoiceInstalled,
                             onPreview = {
-                                previewPending = true
-                                onPreviewTtsVoice(voice.voiceId)
+                                requestVoicePreview(voice.voiceId)
                             },
                             onSelect = {
                                 if (onSelectTtsVoice(voice.voiceId)) {
                                     refreshTtsVoices()
                                     feedback = "Selected ${voice.name}."
-                                    previewPending = true
-                                    onPreviewTtsVoice(voice.voiceId)
+                                    requestVoicePreview(voice.voiceId)
                                 } else {
                                     feedback = "Download ${voice.name} before selecting it."
                                 }
@@ -535,14 +542,12 @@ internal fun VoiceLibraryScreen(
                             },
                             onSelectVoice = { voiceId ->
                                 feedback = if (onSelectTtsVoice(voiceId)) {
-                                    previewPending = true
-                                    onPreviewTtsVoice(voiceId)
+                                    requestVoicePreview(voiceId)
                                     "Selected $voiceId."
                                 } else "This Kokoro voice is not ready."
                             },
                             onPreviewVoice = { voiceId ->
-                                previewPending = true
-                                onPreviewTtsVoice(voiceId)
+                                requestVoicePreview(voiceId)
                             },
                             onUninstall = { confirmVoiceUninstall = true },
                         )
@@ -579,9 +584,8 @@ internal fun VoiceLibraryScreen(
                                         selected = selectedTtsVoiceId == voiceId,
                                         onClick = {
                                             if (onSelectTtsVoice(voiceId)) {
-                                                previewPending = true
                                                 feedback = "Selected $label."
-                                                onPreviewTtsVoice(voiceId)
+                                                requestVoicePreview(voiceId)
                                             } else {
                                                 feedback = "$label is unavailable."
                                             }
@@ -589,8 +593,7 @@ internal fun VoiceLibraryScreen(
                                         label = { Text(label, maxLines = 2) },
                                     )
                                     OutlinedButton(onClick = {
-                                        previewPending = true
-                                        onPreviewTtsVoice(voiceId)
+                                        requestVoicePreview(voiceId)
                                     }) {
                                         Text("Preview")
                                     }

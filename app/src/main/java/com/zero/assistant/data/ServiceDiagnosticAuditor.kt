@@ -192,13 +192,12 @@ object ServiceDiagnosticAuditor {
         if (piperSpec != null) {
             val directory = humanoidVoices.modelDirectory(piperSpec.voiceId)
                 ?: return "MISSING MODEL" to "Selected Piper voice '${piperSpec.voiceId}' has missing or invalid model files under ${File(context.filesDir, "tts_models/${piperSpec.modelId}").absolutePath}."
-            val modelFile = directory.listFiles().orEmpty().firstOrNull {
-                it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L
-            } ?: return "MISSING MODEL" to "Piper ONNX model is missing from ${directory.absolutePath}."
-            if (!isNonEmptyFile(File(directory, "tokens.txt")) || !File(directory, "espeak-ng-data").isDirectory) {
-                return "MISSING MODEL" to "Piper voice is missing tokens.txt or espeak-ng-data under ${directory.absolutePath}."
+            val modelFiles = runCatching {
+                SherpaTtsModelFilesResolver.resolve(context, directory)
+            }.getOrElse { failure ->
+                return "MISSING MODEL" to "Piper model files are incomplete: ${rootCause(failure)}"
             }
-            return silentPiperTest(directory, modelFile)
+            return silentPiperTest(context, directory, modelFiles.model)
         }
 
         val kokoroSelected = selected?.startsWith("kokoro:") == true ||
@@ -206,26 +205,25 @@ object ServiceDiagnosticAuditor {
         if (kokoroSelected) {
             val directory = kokoroModels.modelDirectory()
                 ?: return "MISSING MODEL" to "Selected Kokoro model files are missing or invalid under ${File(context.filesDir, "tts_models/kokoro").absolutePath}."
-            val modelFile = listOf("model.onnx", "model.int8.onnx")
-                .map { File(directory, it) }
-                .firstOrNull(::isNonEmptyFile)
-                ?: return "MISSING MODEL" to "Kokoro ONNX model is missing or empty under ${directory.absolutePath}."
-            if (!isNonEmptyFile(File(directory, "tokens.txt")) ||
-                !isNonEmptyFile(File(directory, "voices.bin")) ||
-                !File(directory, "espeak-ng-data").isDirectory
-            ) {
-                return "MISSING MODEL" to "Kokoro is missing tokens.txt, voices.bin, or espeak-ng-data under ${directory.absolutePath}."
+            val modelFiles = runCatching {
+                SherpaTtsModelFilesResolver.resolve(context, directory, requireVoices = true)
+            }.getOrElse { failure ->
+                return "MISSING MODEL" to "Kokoro model files are incomplete: ${rootCause(failure)}"
             }
-            val speaker = selected?.removePrefix("kokoro:")?.toIntOrNull()
+            val speaker = selected?.removePrefix("kokoro:")?.let(KokoroSpeakerCatalog::speaker)?.speakerId
                 ?: KokoroSpeakerCatalog.english.firstOrNull()?.speakerId
                 ?: return "STUCK" to "No Kokoro test speaker is available."
-            return silentKokoroTest(directory, speaker, modelFile)
+            return silentKokoroTest(context, directory, speaker, modelFiles.model)
         }
         return "MISSING MODEL" to "No offline Sherpa TTS voice is selected. Install and select a Piper or Kokoro voice in Voice Library."
     }
 
-    private fun silentPiperTest(directory: File, modelFile: File): Pair<String, String> = try {
-        PiperTtsSession(directory).use { session ->
+    private fun silentPiperTest(
+        context: Context,
+        directory: File,
+        modelFile: File,
+    ): Pair<String, String> = try {
+        PiperTtsSession(context, directory).use { session ->
             val audio = session.generate("ZERO")
             check(audio.samples.isNotEmpty()) { "Piper returned no audio samples." }
             "RUNNING" to "Silent Piper synthesis produced ${audio.samples.size} samples at ${audio.sampleRate} Hz using ${modelFile.absolutePath}."
@@ -237,11 +235,12 @@ object ServiceDiagnosticAuditor {
     }
 
     private fun silentKokoroTest(
+        context: Context,
         directory: File,
         speaker: Int,
         modelFile: File,
     ): Pair<String, String> = try {
-        KokoroTtsSession(directory, "en-us").use { session ->
+        KokoroTtsSession(context, directory, "en-us").use { session ->
             val audio = session.generate("ZERO", speaker)
             check(audio.samples.isNotEmpty()) { "Kokoro returned no audio samples." }
             "RUNNING" to "Silent Kokoro synthesis produced ${audio.samples.size} samples at ${audio.sampleRate} Hz using ${modelFile.absolutePath}."

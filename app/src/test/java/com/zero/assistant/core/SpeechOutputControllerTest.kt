@@ -139,7 +139,7 @@ class SpeechOutputControllerTest {
 
         controller.speak("This will fail.")
 
-        assertEquals(SpeechOutputStatus.SpeakFailed, controller.status)
+        assertEquals(true, controller.status is SpeechOutputStatus.SpeakFailed)
     }
 
     @Test
@@ -192,6 +192,21 @@ class SpeechOutputControllerTest {
     }
 
     @Test
+    fun previewUsesTheSelectedVoiceEvenWhenPreviewTextIsInAnotherLanguage() {
+        val voice = OfflineTtsVoice("edge:hi-IN-SwaraNeural", "Swara", "hi-IN", "Hindi", 400)
+        val engine = FakeEngine(availableVoices = listOf(voice))
+        val controller = SpeechOutputController(engine) {}
+        controller.initialize()
+        engine.finishInitialization()
+
+        assertTrue(controller.speakPreview("Hello, I am ZERO. Voice preview active.", voice.id))
+
+        assertEquals(voice.id, engine.selectedVoiceId)
+        assertEquals(listOf("Hello, I am ZERO. Voice preview active."), engine.spoken)
+        assertEquals(SpeechOutputStatus.ReadyWithVoice(voice), controller.status)
+    }
+
+    @Test
     fun routesEachUtteranceToItsDetectedOfflineLanguage() {
         val engine = FakeEngine()
         val controller = SpeechOutputController(engine) {}
@@ -215,7 +230,7 @@ class SpeechOutputControllerTest {
         controller.speak("First")
         controller.speak("Must be dropped")
         engine.speechErrorListener?.invoke("Kokoro failed")
-        assertEquals(SpeechOutputStatus.SpeakFailed, controller.status)
+        assertEquals(SpeechOutputStatus.SpeakFailed("Kokoro failed"), controller.status)
         controller.speak("Recovered")
 
         assertEquals(listOf("First", "Recovered"), engine.spoken)

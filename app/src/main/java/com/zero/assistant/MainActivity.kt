@@ -452,6 +452,12 @@ class MainActivity : FragmentActivity() {
                         } ?: onReady()
                     },
                     speak = { message -> speechOutputController?.speak(message) },
+                    previewTtsVoice = { voiceId ->
+                        speechOutputController?.speakPreview(
+                            "Hello, I am ZERO. Voice preview active.",
+                            voiceId,
+                        ) == true
+                    },
                     setSpeechLanguage = { language -> speechOutputController?.setLanguage(language) },
                     testSpeech = { language -> speechOutputController?.testSpeech(language) },
                     stopSpeech = { speechOutputController?.stop() },
@@ -802,6 +808,7 @@ private fun ZeroApp(
     prepareForVoiceModelRemoval: (() -> Unit) -> Unit,
     prepareForHumanoidVoiceRemoval: (String, () -> Unit) -> Unit,
     speak: (String) -> Unit,
+    previewTtsVoice: (String) -> Boolean,
     setSpeechLanguage: (SpeechLanguage) -> Unit,
     testSpeech: (SpeechLanguage) -> Unit,
     stopSpeech: () -> Unit,
@@ -1800,7 +1807,7 @@ private fun ZeroApp(
                         aiRequestScope.launch {
                             val began = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
                                 snapshotFlow { speechOutputStatus }
-                                    .first { it == SpeechOutputStatus.Speaking || it == SpeechOutputStatus.SpeakFailed }
+                                    .first { it == SpeechOutputStatus.Speaking || it is SpeechOutputStatus.SpeakFailed }
                             }
                             if (began == SpeechOutputStatus.Speaking) {
                                 kotlinx.coroutines.withTimeoutOrNull(60_000L) {
@@ -2084,15 +2091,9 @@ private fun ZeroApp(
                         } else {
                             selectedTtsVoiceId = voiceId
                             ttsPreferences.edit().putString("voice_id", voiceId).apply()
-                            val label = voice?.displayName ?: voiceId.removePrefix("edge:")
-                            val hindi = voice?.languageTag?.startsWith("hi", ignoreCase = true) == true ||
-                                voiceId.contains("hi-IN", ignoreCase = true)
-                            val sample = if (hindi) {
-                                "नमस्ते। यह $label की आवाज़ का नमूना है।"
-                            } else {
-                                "Hello. This is $label, speaking for ZERO."
+                            if (!previewTtsVoice(voiceId)) {
+                                notice = "This voice could not start preview playback."
                             }
-                            speak(sample)
                         }
                     },
                 )
@@ -3243,7 +3244,7 @@ internal fun speechOutputStatusMessage(status: SpeechOutputStatus): String = whe
     is SpeechOutputStatus.LanguageUnavailable ->
         "No offline ${status.language.label} Sherpa voice is installed. Open Voice Library to download one."
     SpeechOutputStatus.InitializationFailed -> "Sherpa/Edge text-to-speech could not initialize. Check the selected voice in Voice Library."
-    SpeechOutputStatus.SpeakFailed -> "Sherpa/Edge speech output failed. Check the selected voice and network connection."
+    is SpeechOutputStatus.SpeakFailed -> "Sherpa/Edge speech output failed: ${status.message}"
     SpeechOutputStatus.Speaking -> "ZERO is speaking with the installed local voice."
     SpeechOutputStatus.Closed -> "Speech output is stopped."
 }

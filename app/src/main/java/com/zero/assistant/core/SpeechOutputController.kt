@@ -28,7 +28,7 @@ sealed interface SpeechOutputStatus {
     data class ReadyWithVoice(val voice: OfflineTtsVoice) : SpeechOutputStatus
     data class LanguageUnavailable(val language: SpeechLanguage) : SpeechOutputStatus
     data object InitializationFailed : SpeechOutputStatus
-    data object SpeakFailed : SpeechOutputStatus
+    data class SpeakFailed(val message: String) : SpeechOutputStatus
     data object Speaking : SpeechOutputStatus
     data object Closed : SpeechOutputStatus
 }
@@ -57,6 +57,7 @@ class SpeechOutputController(
     private var closed = false
     private var language = SpeechLanguage.English
     private var selectedVoice: OfflineTtsVoice? = null
+    private var forcedPreviewVoiceId: String? = null
     private var readyStatus: SpeechOutputStatus = SpeechOutputStatus.Ready(language)
 
     var status: SpeechOutputStatus = SpeechOutputStatus.Initializing
@@ -70,10 +71,10 @@ class SpeechOutputController(
                     speakNextPending()
                 }
             }
-            engine.setOnSpeechError {
+            engine.setOnSpeechError { message ->
                 if (!closed) {
                     pending.clear()
-                    updateStatus(SpeechOutputStatus.SpeakFailed)
+                    updateStatus(SpeechOutputStatus.SpeakFailed(message))
                 }
             }
             engine.initialize(::onInitialized)
@@ -104,8 +105,15 @@ class SpeechOutputController(
             pending.addLast(text)
             return
         }
-        if (status == SpeechOutputStatus.SpeakFailed) updateStatus(readyStatus)
+        if (status is SpeechOutputStatus.SpeakFailed) updateStatus(readyStatus)
         speakWhenReady(text)
+    }
+
+    fun speakPreview(text: String, voiceId: String): Boolean {
+        if (closed || text.isBlank() || !selectVoice(voiceId)) return false
+        forcedPreviewVoiceId = voiceId
+        speak(text)
+        return true
     }
 
     fun testSpeech() {
@@ -214,8 +222,11 @@ class SpeechOutputController(
         if (status !is SpeechOutputStatus.Ready && status !is SpeechOutputStatus.ReadyWithVoice) return
         val targetLanguage = ConversationalVoiceEngine.languageFor(text)
         val selected = selectedVoice
+        val forcePreviewVoice = selected != null && forcedPreviewVoiceId == selected.id
+        forcedPreviewVoiceId = null
         val restoredSelection = selected != null &&
-            selected.languageTag.startsWith(targetLanguage.tag.substringBefore('-'), ignoreCase = true) &&
+            (forcePreviewVoice ||
+                selected.languageTag.startsWith(targetLanguage.tag.substringBefore('-'), ignoreCase = true)) &&
             engine.selectVoice(selected.id)
         if (restoredSelection) {
             readyStatus = SpeechOutputStatus.ReadyWithVoice(requireNotNull(selected))
@@ -225,7 +236,7 @@ class SpeechOutputController(
         updateStatus(SpeechOutputStatus.Speaking)
         if (!engine.speak(text)) {
             pending.clear()
-            updateStatus(SpeechOutputStatus.SpeakFailed)
+            updateStatus(SpeechOutputStatus.SpeakFailed("Speech engine rejected the utterance."))
         }
     }
 

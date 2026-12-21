@@ -4,9 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
+import android.media.MediaPlayer
 import com.zero.assistant.audio.PipelineTextToSpeech
 import com.zero.assistant.core.OfflineTtsVoice
 import com.zero.assistant.core.SpeechOutputEngine
@@ -17,7 +15,12 @@ import com.zero.assistant.data.KokoroTtsSession
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.MatchaTtsSession
 import com.zero.assistant.data.PiperTtsSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 enum class ZeroVoiceGender { MALE, FEMALE }
@@ -60,16 +63,18 @@ class ZeroTtsManager(
                 releaseMatchaSession()
                 if (kokoroSessionDirectory != directory.absolutePath) {
                     releaseKokoroSession()
-                    kokoroSession = KokoroTtsSession(directory, "en-us")
+                    kokoroSession = KokoroTtsSession(appContext, directory, "en-us")
                     kokoroSessionDirectory = directory.absolutePath
                 }
                 requireNotNull(kokoroSession)
             }
-            val audio = session.generate(text, speaker.speakerId)
+            val audio = runBlocking {
+                withContext(Dispatchers.IO) { session.generate(text, speaker.speakerId) }
+            }
             playOfflineSamples(audio.samples, audio.sampleRate)
             true
         } catch (failure: Throwable) {
-            onFailure(failure.message ?: "Kokoro synthesis failed.")
+            onFailure(rootFailureMessage(failure))
             false
         }
     }
@@ -87,16 +92,16 @@ class ZeroTtsManager(
                 releaseKokoroSession()
                 if (matchaSessionDirectory != directory.absolutePath) {
                     releaseMatchaSession()
-                    matchaSession = MatchaTtsSession(directory)
+                    matchaSession = MatchaTtsSession(appContext, directory)
                     matchaSessionDirectory = directory.absolutePath
                 }
                 requireNotNull(matchaSession)
             }
-            val audio = session.generate(text)
+            val audio = runBlocking { withContext(Dispatchers.IO) { session.generate(text) } }
             playOfflineSamples(audio.samples, audio.sampleRate)
             true
         } catch (failure: Throwable) {
-            onFailure(failure.message ?: "Matcha synthesis failed.")
+            onFailure(rootFailureMessage(failure))
             false
         }
     }
@@ -124,15 +129,21 @@ class ZeroTtsManager(
                 try {
                     val voiceId = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                         .getString("voice_id", null)
-                    if (voiceId?.startsWith("piper:") == true && speakOffline(sentence, {}, { failureMessage = it })) {
+                    if (voiceId?.startsWith("piper:") == true) {
+                        if (!speakOffline(sentence, {}, { failureMessage = it }) && failureMessage == null) {
+                            failureMessage = "The selected Piper voice is not installed."
+                        }
                         continue
                     }
-                    if (voiceId?.startsWith("kokoro:") == true && speakKokoro(sentence, voiceId, { failureMessage = it })) {
+                    if (voiceId?.startsWith("kokoro:") == true) {
+                        if (!speakKokoro(sentence, voiceId) { failureMessage = it } && failureMessage == null) {
+                            failureMessage = "The selected Kokoro voice is not installed."
+                        }
                         continue
                     }
                     if (voiceId?.startsWith("matcha:") == true) {
                         if (!speakMatcha(sentence) { failureMessage = it } && failureMessage == null) {
-                            failureMessage = "The selected Matcha voice is not installed."
+                            failureMessage = "The selected Matcha voice is not installed or could not be played."
                         }
                         continue
                     }
@@ -148,15 +159,13 @@ class ZeroTtsManager(
                         )
                     } catch (failure: Throwable) {
                         if (selectedEdge != null) {
-                            failureMessage = failure.message ?: "Selected Edge-TTS voice playback failed."
+                            failureMessage = rootFailureMessage(failure)
                         } else if (!speakOffline(sentence, {}, { failureMessage = it })) {
-                            failureMessage = failure.message ?: "Edge-TTS failed and no offline voice is available."
+                            failureMessage = rootFailureMessage(failure)
                         }
                     }
                 } catch (failure: Throwable) {
-                    if (!speakOffline(sentence, {}, { failureMessage = it })) {
-                        failureMessage = failure.message ?: "TTS failed."
-                    }
+                    failureMessage = rootFailureMessage(failure)
                 }
             }
             synchronized(this) {
@@ -286,12 +295,14 @@ class ZeroTtsManager(
                 releaseKokoroSession()
                 if (localSessionDirectory != directory.absolutePath) {
                     releaseLocalSession()
-                    localSession = PiperTtsSession(directory)
+                    localSession = PiperTtsSession(appContext, directory)
                     localSessionDirectory = directory.absolutePath
                 }
                 requireNotNull(localSession)
             }
-            val audio = session.generate(text)
+            val audio = runBlocking {
+                withContext(Dispatchers.IO) { session.generate(text) }
+            }
             val samples = if (voiceId.contains("en_GB-alan") ||
                 voiceId.contains("northern_english_male")
             ) {
@@ -303,7 +314,7 @@ class ZeroTtsManager(
             onComplete()
             true
         } catch (failure: Throwable) {
-            onFailure(failure.message ?: "Offline TTS failed.")
+            onFailure(rootFailureMessage(failure))
             false
         }
     }
@@ -328,160 +339,102 @@ class ZeroTtsManager(
     }
 
     private fun playOfflineSamples(samples: FloatArray, sampleRate: Int) {
-        val pcm = ShortArray(samples.size) { index ->
-            (samples[index].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
-        }
-        val track = buildTrack(sampleRate, pcm.size * 2)
+        require(samples.isNotEmpty()) { "Sherpa-ONNX returned empty preview audio." }
+        require(sampleRate > 0) { "Sherpa-ONNX returned an invalid sample rate: $sampleRate." }
+        val encoding = AudioFormat.ENCODING_PCM_FLOAT
+        val channelMask = AudioFormat.CHANNEL_OUT_MONO
+        val bufferBytes = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
+        check(bufferBytes > 0) { "The generated TTS sample rate is not supported by AudioTrack." }
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(encoding)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelMask)
+                    .build(),
+            )
+            .setBufferSizeInBytes(bufferBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
         activeTrack.set(track)
-        track.write(pcm, 0, pcm.size)
-        track.play()
-        while (track.playbackHeadPosition < pcm.size) Thread.sleep(10L)
-        track.stop()
-        track.release()
-        activeTrack.compareAndSet(track, null)
+        try {
+            check(track.state == AudioTrack.STATE_INITIALIZED) {
+                "AudioTrack could not initialize for TTS playback."
+            }
+            track.play()
+            var offset = 0
+            while (offset < samples.size) {
+                val written = track.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
+                check(written > 0) { "AudioTrack failed to write generated TTS samples (code $written)." }
+                offset += written
+            }
+            val expectedFrames = samples.size.toLong()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+            while (track.playbackHeadPosition.toLong() < expectedFrames && System.nanoTime() < deadline) {
+                Thread.sleep(10L)
+            }
+            check(track.playbackHeadPosition.toLong() >= expectedFrames) {
+                "TTS audio playback timed out."
+            }
+        } finally {
+            try {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.stop()
+            } finally {
+                track.release()
+                activeTrack.compareAndSet(track, null)
+            }
+        }
     }
 
     private fun playEdgeMp3(bytes: ByteArray) {
         val file = java.io.File(appContext.cacheDir, "zero-edge-${System.nanoTime()}.mp3")
-        val extractor = MediaExtractor()
-        var codec: MediaCodec? = null
-        var track: AudioTrack? = null
+        val player = MediaPlayer()
+        val playbackFinished = CountDownLatch(1)
+        val playbackFailure = AtomicReference<Throwable?>()
         try {
-            file.writeBytes(bytes)
-            extractor.setDataSource(file.absolutePath)
-            val audioTrackIndex = (0 until extractor.trackCount).firstOrNull { index ->
-                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: error("Edge-TTS audio stream contains no audio track.")
-            val inputFormat = extractor.getTrackFormat(audioTrackIndex)
-            val mime = requireNotNull(inputFormat.getString(MediaFormat.KEY_MIME))
-            extractor.selectTrack(audioTrackIndex)
-            codec = MediaCodec.createDecoderByType(mime)
-            val decoder = requireNotNull(codec)
-            decoder.configure(inputFormat, null, null, 0)
-            decoder.start()
-            var inputEnded = false
-            var outputEnded = false
-            var channels = 1
-            var bytesPerSample = 2
-            var writtenBytes = 0L
-            while (!outputEnded) {
-                if (!inputEnded) {
-                    val inputIndex = decoder.dequeueInputBuffer(CODEC_TIMEOUT_US)
-                    if (inputIndex >= 0) {
-                        val inputBuffer = requireNotNull(decoder.getInputBuffer(inputIndex))
-                        inputBuffer.clear()
-                        val sampleSize = extractor.readSampleData(inputBuffer, 0)
-                        if (sampleSize < 0) {
-                            decoder.queueInputBuffer(
-                                inputIndex,
-                                0,
-                                0,
-                                0L,
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                            )
-                            inputEnded = true
-                        } else {
-                            decoder.queueInputBuffer(
-                                inputIndex,
-                                0,
-                                sampleSize,
-                                extractor.sampleTime,
-                                0,
-                            )
-                            extractor.advance()
-                        }
-                    }
-                }
-                val info = MediaCodec.BufferInfo()
-                when (val outputIndex = decoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US)) {
-                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val format = decoder.outputFormat
-                        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                            format.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                        } else AudioFormat.ENCODING_PCM_16BIT
-                        bytesPerSample = when (encoding) {
-                            AudioFormat.ENCODING_PCM_FLOAT -> 4
-                            else -> 2
-                        }
-                        track?.let { old ->
-                            old.stop()
-                            old.release()
-                        }
-                        val channelMask = if (channels >= 2) {
-                            AudioFormat.CHANNEL_OUT_STEREO
-                        } else {
-                            AudioFormat.CHANNEL_OUT_MONO
-                        }
-                        val minimumBuffer = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
-                        check(minimumBuffer > 0) { "Decoded Edge-TTS audio format is unsupported." }
-                        track = AudioTrack.Builder()
-                            .setAudioAttributes(
-                                AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                    .build(),
-                            )
-                            .setAudioFormat(
-                                AudioFormat.Builder()
-                                    .setEncoding(encoding)
-                                    .setSampleRate(sampleRate)
-                                    .setChannelMask(channelMask)
-                                    .build(),
-                            )
-                            .setBufferSizeInBytes(minimumBuffer)
-                            .setTransferMode(AudioTrack.MODE_STREAM)
-                            .build()
-                        activeTrack.set(track)
-                        track?.play()
-                    }
-                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
-                    else -> if (outputIndex >= 0) {
-                        val outputBuffer = requireNotNull(decoder.getOutputBuffer(outputIndex))
-                        if (info.size > 0) {
-                            val currentTrack = requireNotNull(track) {
-                                "Edge-TTS decoder did not provide an output format."
-                            }
-                            outputBuffer.position(info.offset)
-                            outputBuffer.limit(info.offset + info.size)
-                            val result = currentTrack.write(
-                                outputBuffer,
-                                info.size,
-                                AudioTrack.WRITE_BLOCKING,
-                            )
-                            check(result >= 0) { "Edge-TTS audio could not be played." }
-                            writtenBytes += result
-                        }
-                        outputEnded = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        decoder.releaseOutputBuffer(outputIndex, false)
-                    }
-                }
+            check(bytes.isNotEmpty()) { "Edge-TTS returned an empty MP3 file." }
+            file.outputStream().use { output ->
+                output.write(bytes)
+                output.fd.sync()
             }
-            val currentTrack = requireNotNull(track)
-            val targetFrames = writtenBytes / (channels * bytesPerSample)
-            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(45)
-            while (currentTrack.playbackHeadPosition.toLong() < targetFrames &&
-                System.nanoTime() < deadline
-            ) {
-                Thread.sleep(10L)
+            check(file.isFile && file.length() > 0L) { "Edge-TTS audio could not be saved for playback." }
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            player.setOnCompletionListener { playbackFinished.countDown() }
+            player.setOnErrorListener { _, what, extra ->
+                playbackFailure.set(IllegalStateException("MediaPlayer failed for Edge-TTS audio (what=$what, extra=$extra)."))
+                playbackFinished.countDown()
+                true
             }
-            check(currentTrack.playbackHeadPosition.toLong() >= targetFrames) {
-                "Edge-TTS playback timed out."
+            player.setDataSource(file.absolutePath)
+            player.prepare()
+            check(player.duration > 0) { "Edge-TTS MP3 has no playable audio duration." }
+            player.start()
+            val timeoutSeconds = (player.duration / 1_000L + 15L).coerceIn(15L, 90L)
+            check(playbackFinished.await(timeoutSeconds, TimeUnit.SECONDS)) {
+                "Edge-TTS audio playback timed out."
             }
+            playbackFailure.get()?.let { throw it }
         } finally {
-            track?.let { current ->
-                runCatching { current.stop() }
-                current.release()
-                activeTrack.compareAndSet(current, null)
-            }
-            codec?.let { current ->
-                runCatching { current.stop() }
-                current.release()
-            }
-            extractor.release()
+            player.release()
             file.delete()
         }
+    }
+
+    private fun rootFailureMessage(failure: Throwable): String {
+        var root = failure
+        while (root.cause != null && root.cause !== root) root = root.cause!!
+        return root.message?.takeIf(String::isNotBlank) ?: root.javaClass.simpleName
     }
 
     private fun edgeVoice(text: String, gender: ZeroVoiceGender): EdgeVoice {
@@ -538,27 +491,7 @@ class ZeroTtsManager(
 
     private data class EdgeVoice(val voice: String, val pitch: String, val rate: String)
 
-    private fun buildTrack(sampleRate: Int, bufferBytes: Int): AudioTrack =
-        AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setBufferSizeInBytes(bufferBytes)
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .build()
-
     companion object {
-        private const val CODEC_TIMEOUT_US = 10_000L
         private const val PREFERENCES = "zero_tts"
         private const val PREFERRED_GENDER = "preferred_gender"
         private val edgeVoices = listOf(

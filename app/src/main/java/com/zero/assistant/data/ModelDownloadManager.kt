@@ -347,15 +347,20 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
 
     private fun validModelDirectory(directory: File): Boolean =
         directory.isDirectory &&
-            listOf("model.onnx", "model.int8.onnx").any {
-                File(directory, it).let { model -> model.isFile && model.length() > 0L }
+            directory.walkTopDown().any {
+                it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L
             } &&
-            File(directory, "voices.bin").let { it.isFile && it.length() > 0L } &&
-            File(directory, "tokens.txt").let { it.isFile && it.length() > 0L } &&
-            File(directory, "espeak-ng-data").let { it.isDirectory && it.listFiles()?.isNotEmpty() == true } &&
-            File(directory, "lexicon-us-en.txt").isFile &&
-            File(directory, "lexicon-gb-en.txt").isFile &&
-            File(directory, "lexicon-zh.txt").isFile
+            directory.walkTopDown().any {
+                it.isFile && it.name.equals("voices.bin", ignoreCase = true) && it.length() > 0L
+            } &&
+            directory.walkTopDown().any {
+                it.isFile && it.name.equals("tokens.txt", ignoreCase = true) && it.length() > 0L
+            } &&
+            SherpaTtsModelFilesResolver.hasEspeakData(appContext, directory) &&
+            listOf("lexicon-us-en.txt", "lexicon-gb-en.txt", "lexicon-zh.txt").all { name ->
+                directory.walkTopDown().any { it.isFile && it.name.equals(name, ignoreCase = true) && it.length() > 0L }
+            } &&
+            directory.walkTopDown().any { it.isDirectory && it.name.equals("dict", ignoreCase = true) }
 
     private fun initialState(): VoiceModelTransferState = when {
         isInstalled() -> VoiceModelTransferState.Installed
@@ -435,24 +440,20 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     }
 }
 
-class KokoroTtsSession(directory: File, languageTag: String) : AutoCloseable {
+class KokoroTtsSession(context: Context, directory: File, languageTag: String) : AutoCloseable {
+    private val files = SherpaTtsModelFilesResolver.resolve(context, directory, requireVoices = true)
     private val engine = OfflineTts(
         null,
         OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(
-                    model = listOf("model.onnx", "model.int8.onnx")
-                        .map { File(directory, it) }
-                        .firstOrNull(File::isFile)
-                        ?.absolutePath
-                        ?: error("Kokoro ONNX model file is missing."),
-                    voices = File(directory, "voices.bin").absolutePath,
-                    tokens = File(directory, "tokens.txt").absolutePath,
-                    dataDir = File(directory, "espeak-ng-data").absolutePath,
-                    lexicon = listOf("lexicon-us-en.txt", "lexicon-gb-en.txt", "lexicon-zh.txt")
-                        .joinToString(",") { File(directory, it).absolutePath },
+                    model = files.model.absolutePath,
+                    voices = requireNotNull(files.voices).absolutePath,
+                    tokens = files.tokens.absolutePath,
+                    dataDir = files.espeakData.absolutePath,
+                    lexicon = files.lexicons.joinToString(",") { it.absolutePath },
                     lang = languageTag.lowercase(),
-                    dictDir = File(directory, "dict").absolutePath,
+                    dictDir = requireNotNull(files.dictDirectory).absolutePath,
                 ),
                 numThreads = 2,
                 debug = false,

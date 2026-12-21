@@ -423,21 +423,23 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         spec: HumanoidVoiceSpec,
         requireCompanionAsset: Boolean = true,
     ): Boolean {
-        val onnxFiles = directory.listFiles().orEmpty()
-            .filter { it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L }
+        val files = directory.walkTopDown().filter(File::isFile).toList()
+        val onnxFiles = files.filter { it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L }
         val modelPresent = when (spec.engine) {
             com.zero.assistant.core.HumanoidVoiceEngine.Piper -> onnxFiles.isNotEmpty()
             com.zero.assistant.core.HumanoidVoiceEngine.Matcha ->
-                File(directory, "model-steps-3.onnx").let { it.isFile && it.length() > 0L } &&
+                files.any { it.name.equals("model-steps-3.onnx", ignoreCase = true) && it.length() > 0L } &&
                     (!requireCompanionAsset ||
                         spec.companionAsset?.let {
-                            File(directory, it.fileName).let { asset -> asset.isFile && asset.length() > 0L }
+                            files.any { asset ->
+                                asset.name.equals(it.fileName, ignoreCase = true) && asset.length() > 0L
+                            }
                         } == true)
         }
         return directory.isDirectory &&
             modelPresent &&
-            File(directory, "tokens.txt").let { it.isFile && it.length() > 0L } &&
-            File(directory, "espeak-ng-data").let { it.isDirectory && it.listFiles()?.isNotEmpty() == true }
+            files.any { it.name.equals("tokens.txt", ignoreCase = true) && it.length() > 0L } &&
+            SherpaTtsModelFilesResolver.hasEspeakData(appContext, directory)
     }
 
     private fun modelDirectory(spec: HumanoidVoiceSpec): File = File(modelRoot, spec.modelId)
