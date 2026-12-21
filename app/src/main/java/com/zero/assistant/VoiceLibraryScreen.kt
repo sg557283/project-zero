@@ -122,180 +122,195 @@ internal fun VoiceLibraryScreen(
         }
     }
 
-    Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Text("Voice Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Offline speech models", style = MaterialTheme.typography.titleMedium)
+    LazyColumn(
+        modifier = modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text("Voice Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Offline speech models", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Download and switch models. Only the selected model is loaded into RAM.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    sttManager.catalog.forEach { model ->
+                        val state = sttStates[model.id]
+                        val installed = state is ModelTransferState.Installed
+                        val active = activeSttModelId == model.id
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(model.name, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "${model.language} · ${model.sizeLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (!installed) {
+                                    Button(
+                                        onClick = { sttManager.download(model.id) },
+                                        enabled = state != ModelTransferState.Queued &&
+                                            state !is ModelTransferState.Downloading &&
+                                            state !is ModelTransferState.Extracting,
+                                    ) {
+                                        Text(
+                                            when (state) {
+                                                ModelTransferState.Queued -> "Queued"
+                                                is ModelTransferState.Downloading -> "Downloading"
+                                                is ModelTransferState.Extracting -> "Extracting"
+                                                else -> "Download"
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            coroutineScope.launch(Dispatchers.IO) {
+                                                sttManager.activate(model.id)
+                                            }
+                                        },
+                                        enabled = !active,
+                                    ) {
+                                        Text(if (active) "Active" else "Use")
+                                    }
+                                }
+                            }
+                            if (state is ModelTransferState.Downloading) {
+                                val progress = if (state.totalBytes > 0L) {
+                                    (state.receivedBytes.toFloat() / state.totalBytes * 0.85f).coerceIn(0f, 0.85f)
+                                } else 0f
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    "Downloading... ${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else if (state is ModelTransferState.Extracting) {
+                                val progress = (0.85f + state.extractedBytes / (700f * 1024f * 1024f) * 0.14f)
+                                    .coerceIn(0.85f, 0.99f)
+                                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    "Extracting... ${(progress * 100).toInt()}% · entry ${state.entriesProcessed}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else if (state == ModelTransferState.Queued) {
+                                Text("Queued · will start after the current model transfer.")
+                            }
+                            if (state is ModelTransferState.Failed) {
+                                Text(
+                                    "Download failed: ${state.message}",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else if (state == ModelTransferState.Cancelled) {
+                                Text("Download cancelled.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Text(
+                "Neural voices run offline after download. Cloud HD voice is optional and disabled by default.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        item {
+            ScrollableTabRow(selectedTabIndex = VoiceLibraryCategory.entries.indexOf(selectedCategory)) {
+                VoiceLibraryCategory.entries.forEach { category ->
+                    Tab(
+                        selected = selectedCategory == category,
+                        onClick = {
+                            selectedCategory = category
+                            when (category) {
+                                VoiceLibraryCategory.HumanoidFemale ->
+                                    if (!humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Female)) {
+                                        feedback = "Your voice preference could not be saved."
+                                    } else {
+                                        com.zero.assistant.tts.ZeroTtsManager.setGender(
+                                            context,
+                                            com.zero.assistant.tts.ZeroVoiceGender.FEMALE,
+                                        )
+                                    }
+                                VoiceLibraryCategory.HumanoidMale ->
+                                    if (!humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Male)) {
+                                        feedback = "Your voice preference could not be saved."
+                                    } else {
+                                        com.zero.assistant.tts.ZeroTtsManager.setGender(
+                                            context,
+                                            com.zero.assistant.tts.ZeroVoiceGender.MALE,
+                                        )
+                                    }
+                                else -> Unit
+                            }
+                        },
+                        text = { Text(category.label) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Online Free Edge-TTS voices", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Download and switch models. Only the selected model is loaded into RAM.",
+                    "Internet is required. RyanNeural uses -8% pitch for the J.A.R.V.I.S. voice.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                sttManager.catalog.forEach { model ->
-                    val state = sttStates[model.id]
-                    val installed = state is ModelTransferState.Installed
-                    val active = activeSttModelId == model.id
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(model.name, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "${model.language} · ${model.sizeLabel}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            if (!installed) {
-                                Button(
-                                    onClick = { sttManager.download(model.id) },
-                                    enabled = state != ModelTransferState.Queued &&
-                                        state !is ModelTransferState.Downloading &&
-                                        state !is ModelTransferState.Extracting,
-                                ) {
-                                    Text(
-                                        when (state) {
-                                            ModelTransferState.Queued -> "Queued"
-                                            is ModelTransferState.Downloading -> "Downloading"
-                                            is ModelTransferState.Extracting -> "Extracting"
-                                            else -> "Download"
-                                        },
-                                    )
+                listOf(
+                    "edge:hi-IN-SwaraNeural" to "Hindi Female · hi-IN-SwaraNeural",
+                    "edge:hi-IN-MadhurNeural" to "Hindi Male · hi-IN-MadhurNeural",
+                    "edge:en-GB-RyanNeural" to "British Male · en-GB-RyanNeural · -8% pitch",
+                ).forEach { (voiceId, label) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            modifier = Modifier.weight(1f),
+                            selected = selectedTtsVoiceId == voiceId,
+                            onClick = {
+                                if (onSelectTtsVoice(voiceId)) {
+                                    previewPending = true
+                                    feedback = "Selected $label."
+                                    onPreviewTtsVoice(voiceId)
+                                } else {
+                                    feedback = "$label is unavailable."
                                 }
-                            } else {
-                                Button(
-                                    onClick = {
-                                        coroutineScope.launch(Dispatchers.IO) {
-                                            sttManager.activate(model.id)
-                                        }
-                                    },
-                                    enabled = !active,
-                                ) {
-                                    Text(if (active) "Active" else "Use")
-                                }
-                            }
-                        }
-                        if (state is ModelTransferState.Downloading) {
-                            val progress = if (state.totalBytes > 0L) {
-                                (state.receivedBytes.toFloat() / state.totalBytes * 0.85f).coerceIn(0f, 0.85f)
-                            } else 0f
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                "Downloading... ${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        } else if (state is ModelTransferState.Extracting) {
-                            val progress = (0.85f + state.extractedBytes / (700f * 1024f * 1024f) * 0.14f)
-                                .coerceIn(0.85f, 0.99f)
-                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                            Text(
-                                "Extracting... ${(progress * 100).toInt()}% · entry ${state.entriesProcessed}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        } else if (state == ModelTransferState.Queued) {
-                            Text("Queued · will start after the current model transfer.")
-                        }
-                        if (state is ModelTransferState.Failed) {
-                            Text(
-                                "Download failed: ${state.message}",
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        } else if (state == ModelTransferState.Cancelled) {
-                            Text("Download cancelled.", style = MaterialTheme.typography.bodySmall)
+                            },
+                            label = { Text(label, maxLines = 1) },
+                        )
+                        OutlinedButton(onClick = {
+                            previewPending = true
+                            onPreviewTtsVoice(voiceId)
+                        }) {
+                            Text("Preview")
                         }
                     }
                 }
             }
         }
-        Text(
-            "Neural voices run offline after download. Cloud HD voice is optional and disabled by default.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-            maxLines = 1,
-            softWrap = false,
-        )
-        ScrollableTabRow(selectedTabIndex = VoiceLibraryCategory.entries.indexOf(selectedCategory)) {
-            VoiceLibraryCategory.entries.forEach { category ->
-                Tab(
-                    selected = selectedCategory == category,
-                    onClick = {
-                        selectedCategory = category
-                        when (category) {
-                            VoiceLibraryCategory.HumanoidFemale ->
-                                if (!humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Female)) {
-                                    feedback = "Your voice preference could not be saved."
-                                } else {
-                                    com.zero.assistant.tts.ZeroTtsManager.setGender(
-                                        context,
-                                        com.zero.assistant.tts.ZeroVoiceGender.FEMALE,
-                                    )
-                                }
-                            VoiceLibraryCategory.HumanoidMale ->
-                                if (!humanoidTtsManager.setPreferredGender(HumanoidVoiceGender.Male)) {
-                                    feedback = "Your voice preference could not be saved."
-                                } else {
-                                    com.zero.assistant.tts.ZeroTtsManager.setGender(
-                                        context,
-                                        com.zero.assistant.tts.ZeroVoiceGender.MALE,
-                                    )
-                                }
-                            else -> Unit
-                        }
-                    },
-                    text = { Text(category.label) },
-                )
+        item {
+            feedback?.let {
+                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Online Free Edge-TTS voices", fontWeight = FontWeight.SemiBold)
-            Text(
-                "Internet is required. RyanNeural uses -8% pitch for the J.A.R.V.I.S. voice.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            listOf(
-                "edge:hi-IN-SwaraNeural" to "Hindi female · SwaraNeural",
-                "edge:hi-IN-MadhurNeural" to "Hindi male · MadhurNeural",
-                "edge:en-GB-RyanNeural" to "J.A.R.V.I.S. · RyanNeural · -8% pitch",
-            ).forEach { (voiceId, label) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilterChip(
-                        modifier = Modifier.weight(1f),
-                        selected = selectedTtsVoiceId == voiceId,
-                        onClick = {
-                            if (onSelectTtsVoice(voiceId)) {
-                                previewPending = true
-                                feedback = "Selected $label."
-                                onPreviewTtsVoice(voiceId)
-                            } else {
-                                feedback = "$label is unavailable."
-                            }
-                        },
-                        label = { Text(label, maxLines = 1) },
-                    )
-                    OutlinedButton(onClick = {
-                        previewPending = true
-                        onPreviewTtsVoice(voiceId)
-                    }) {
-                        Text("Preview")
-                    }
-                }
-            }
-        }
-        feedback?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-        Spacer(Modifier.height(12.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            when (selectedCategory) {
+        when (selectedCategory) {
                 VoiceLibraryCategory.HumanoidFemale -> {
                     item { Text("Humanoid female voices", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
                     items(HumanoidVoiceCatalog.female, key = { it.voiceId }) { voice ->
@@ -328,9 +343,9 @@ internal fun VoiceLibraryScreen(
                             onRemove = { pendingHumanoidRemoval = voice },
                         )
                     }
-                    item { Text("Kokoro · Humanoid Female", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
                     item {
                         KokoroModelCard(
+                            gender = HumanoidVoiceGender.Female,
                             state = voiceModelState,
                             active = activeVoiceModelId == VoiceModelCatalog.KOKORO_ID,
                             selectedVoiceId = selectedTtsVoiceId,
@@ -392,6 +407,37 @@ internal fun VoiceLibraryScreen(
                             onRemove = { pendingHumanoidRemoval = voice },
                         )
                     }
+                    item {
+                        KokoroModelCard(
+                            gender = HumanoidVoiceGender.Male,
+                            state = voiceModelState,
+                            active = activeVoiceModelId == VoiceModelCatalog.KOKORO_ID,
+                            selectedVoiceId = selectedTtsVoiceId,
+                            manager = voiceModelManager,
+                            onDownload = { confirmVoiceDownload = true },
+                            onActivate = {
+                                feedback = if (voiceModelManager.activate()) {
+                                    refreshTtsVoices()
+                                    "Kokoro is active."
+                                } else "Kokoro could not be activated."
+                            },
+                            onResume = {
+                                if (!voiceModelManager.resume()) feedback = "Kokoro download could not resume."
+                            },
+                            onSelectVoice = { voiceId ->
+                                feedback = if (onSelectTtsVoice(voiceId)) {
+                                    previewPending = true
+                                    onPreviewTtsVoice(voiceId)
+                                    "Selected $voiceId."
+                                } else "This Kokoro voice is not ready."
+                            },
+                            onPreviewVoice = { voiceId ->
+                                previewPending = true
+                                onPreviewTtsVoice(voiceId)
+                            },
+                            onUninstall = { confirmVoiceUninstall = true },
+                        )
+                    }
                 }
                 VoiceLibraryCategory.OfflineAI -> {
                     item { Text("Offline AI Action Brain", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
@@ -414,15 +460,14 @@ internal fun VoiceLibraryScreen(
                         )
                     }
                 }
-            }
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Wake detection · Included", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                        Text("Sherpa KWS · English built-ins · Apache-2.0", maxLines = 1, softWrap = false)
-                        Text("16 kHz mono · custom/Hindi wake phrases are unsupported", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Wake detection · Included", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    Text("Sherpa KWS · English built-ins · Apache-2.0", maxLines = 1, softWrap = false)
+                    Text("16 kHz mono · custom/Hindi wake phrases are unsupported", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
                     }
-                }
             }
         }
     }
@@ -717,6 +762,7 @@ private fun HumanoidVoiceCard(
 
 @Composable
 private fun KokoroModelCard(
+    gender: HumanoidVoiceGender,
     state: VoiceModelTransferState,
     active: Boolean,
     selectedVoiceId: String?,
@@ -729,7 +775,10 @@ private fun KokoroModelCard(
     onUninstall: () -> Unit,
 ) {
     val model = VoiceModelCatalog.models.first()
-    val speakers = manager.availableVoices()
+    val genderSpeakers = KokoroSpeakerCatalog.english.filter { it.gender == gender }
+    val speakers = manager.availableVoices().filter { (name, _) ->
+        KokoroSpeakerCatalog.speaker(name)?.gender == gender
+    }
     val selectedSpeaker = speakers.firstOrNull { "kokoro:${it.first}" == selectedVoiceId } ?: speakers.firstOrNull()
     var speakerMenuExpanded by remember { mutableStateOf(false) }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -743,10 +792,18 @@ private fun KokoroModelCard(
                 softWrap = false,
             )
             Text(
-                "Sherpa-ONNX · 3 selectable English voices · Hindi unsupported",
+                "Kokoro ${gender.label}: ${genderSpeakers.joinToString { "${it.displayName} · ${it.name}" }}",
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
             )
+            if (gender == HumanoidVoiceGender.Female) {
+                Text(
+                    "Kokoro Heart · af_heart — unavailable in the official v0.19 voice data.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text("Sherpa-ONNX · English only · Hindi unsupported", style = MaterialTheme.typography.bodySmall)
             when (state) {
                 VoiceModelTransferState.Idle -> Text("Not installed")
                 VoiceModelTransferState.Queued -> Text("Queued · waiting for the current model transfer")
@@ -838,7 +895,7 @@ private fun KokoroModelCard(
 }
 
 private fun kokoroSpeakerLabel(name: String): String =
-    KokoroSpeakerCatalog.speaker(name)?.let { "${it.displayName} · ${it.gender.label} · ${it.languageLabel}" }
+    KokoroSpeakerCatalog.speaker(name)?.let { "Kokoro ${it.displayName} · ${it.gender.label} · ${it.languageLabel}" }
         ?: name
 
 @Composable

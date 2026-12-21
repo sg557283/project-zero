@@ -68,7 +68,7 @@ class SpeechOutputControllerTest {
     @Test
     fun voiceLibraryIncludesTheOfflineActionBrainCategory() {
         assertEquals(
-            listOf("Humanoid Female", "Humanoid Male", "Multi-Speaker", "Offline AI"),
+            listOf("Humanoid Female", "Humanoid Male", "Offline AI"),
             VoiceLibraryCategory.entries.map { it.label },
         )
     }
