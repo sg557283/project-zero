@@ -40,7 +40,7 @@ object VoiceModelCatalog {
         VoiceModelSpec(
             id = KOKORO_ID,
             name = "Kokoro English · v0.19",
-            summary = "English female af_heart / af_bella / af_sky and male bm_lewis voices; no Hindi support",
+            summary = "English female af_heart / af_bella / af_nicole / af_sarah / af_sky and male bm_lewis voices; no Hindi support",
             language = "English",
             category = VoiceModelCategory.EmotionBased,
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
@@ -67,12 +67,21 @@ data class KokoroSpeakerSpec(
     val gender: HumanoidVoiceGender,
     val languageTag: String,
     val languageLabel: String,
+    val style: String? = null,
 )
 
 object KokoroSpeakerCatalog {
     val english = listOf(
         KokoroSpeakerSpec("af_heart", 0, "Heart", HumanoidVoiceGender.Female, "en-US", "English (US)"),
         KokoroSpeakerSpec("af_bella", 1, "Bella", HumanoidVoiceGender.Female, "en-US", "English (US)"),
+        KokoroSpeakerSpec(
+            "af_nicole", 2, "Nicole", HumanoidVoiceGender.Female, "en-US", "English (US)",
+            "Soft Whisper-Warm Female",
+        ),
+        KokoroSpeakerSpec(
+            "af_sarah", 3, "Sarah", HumanoidVoiceGender.Female, "en-US", "English (US)",
+            "Siri-Style Calm Female",
+        ),
         KokoroSpeakerSpec("af_sky", 4, "Sky", HumanoidVoiceGender.Female, "en-US", "English (US)"),
         KokoroSpeakerSpec("bm_lewis", 10, "Lewis", HumanoidVoiceGender.Male, "en-GB", "English (UK)"),
     )
@@ -81,6 +90,18 @@ object KokoroSpeakerCatalog {
 
     fun speaker(speakerId: Int): KokoroSpeakerSpec? = english.firstOrNull { it.speakerId == speakerId }
 }
+
+enum class HumanoidVoiceEngine {
+    Piper,
+    Matcha,
+}
+
+data class HumanoidVoiceAsset(
+    val fileName: String,
+    val downloadUrl: String,
+    val sizeBytes: Long,
+    val sha256: String,
+)
 
 data class HumanoidVoiceSpec(
     val modelId: String,
@@ -92,12 +113,18 @@ data class HumanoidVoiceSpec(
     val languageLabel: String,
     val archiveSizeBytes: Long,
     val sha256: String,
+    val engine: HumanoidVoiceEngine = HumanoidVoiceEngine.Piper,
+    val archiveIdOverride: String? = null,
+    val downloadUrlOverride: String? = null,
+    val companionAsset: HumanoidVoiceAsset? = null,
 ) {
-    val voiceId: String get() = "piper:$modelId"
-    val archiveId: String get() = "$modelId-int8"
+    val voiceId: String
+        get() = "${if (engine == HumanoidVoiceEngine.Matcha) "matcha" else "piper"}:$modelId"
+    val archiveId: String get() = archiveIdOverride ?: "$modelId-int8"
     val archiveRoot: String get() = archiveId
     val downloadUrl: String
-        get() = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$archiveId.tar.bz2"
+        get() = downloadUrlOverride
+            ?: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$archiveId.tar.bz2"
 }
 
 object HumanoidVoiceCatalog {
@@ -121,6 +148,28 @@ object HumanoidVoiceCatalog {
             "vits-piper-en_GB-cori-high", "Cori", "English UK",
             HumanoidVoiceGender.Female, "Studio HD Female", "en-GB", "English (UK)",
             35_038_210, "115adb9000159c3a90076fff8ba75ae4d26ccbbc749a444a24dc277b0dad872b",
+        ),
+        HumanoidVoiceSpec(
+            "vits-piper-en_US-kristin-medium", "Kristin", "English US",
+            HumanoidVoiceGender.Female, "Friendly Conversational Female · ~60 MB", "en-US", "English (US)",
+            67_259_230, "c2206f572df2956c50b1ae3367eebce3853c663e890cba8048cd62b1e4dbe6c7",
+            archiveIdOverride = "vits-piper-en_US-kristin-medium",
+        ),
+        HumanoidVoiceSpec(
+            "matcha-icefall-en_US-ljspeech", "Matcha LJSpeech", "English US",
+            HumanoidVoiceGender.Female, "Fast Natural Female · ~130 MB incl. vocoder", "en-US", "English (US)",
+            76_739_781, "717def62b56028ff489cbc84c769b177c861467ee79684982901a784d539260c",
+            engine = HumanoidVoiceEngine.Matcha,
+            archiveIdOverride = "matcha-icefall-en_US-ljspeech",
+            downloadUrlOverride =
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/" +
+                    "matcha-icefall-en_US-ljspeech.tar.bz2",
+            companionAsset = HumanoidVoiceAsset(
+                fileName = "vocos-22khz-univ.onnx",
+                downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-22khz-univ.onnx",
+                sizeBytes = 53_884_024,
+                sha256 = "0574a135aa1db2de6e181050db2ec528496cacd4a4701fc5d7faf9f9804c0081",
+            ),
         ),
     )
 

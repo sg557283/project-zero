@@ -17,6 +17,8 @@ class VoiceModelCatalogTest {
         assertEquals(64, model?.sha256?.length)
         assertTrue(model?.summary?.contains("af_bella") == true)
         assertTrue(model?.summary?.contains("af_heart") == true)
+        assertTrue(model?.summary?.contains("af_nicole") == true)
+        assertTrue(model?.summary?.contains("af_sarah") == true)
     }
 
     @Test

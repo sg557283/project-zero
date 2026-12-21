@@ -562,6 +562,12 @@ internal fun VoiceLibraryScreen(
                                 "edge:hi-IN-MadhurNeural" to "Hindi Male · hi-IN-MadhurNeural",
                                 "edge:en-GB-RyanNeural" to
                                     "J.A.R.V.I.S. British Male · en-GB-RyanNeural · -8% pitch",
+                                "edge:en-US-AvaMultilingualNeural" to
+                                    "Ava (Siri-Style Warm Female) · en-US-AvaMultilingualNeural",
+                                "edge:en-US-EmmaMultilingualNeural" to
+                                    "Emma (Expressive Conversational Female) · en-US-EmmaMultilingualNeural",
+                                "edge:en-IN-NeerjaNeural" to
+                                    "Neerja (Indian English Soft Female) · en-IN-NeerjaNeural",
                             ).forEach { (voiceId, label) ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -580,7 +586,7 @@ internal fun VoiceLibraryScreen(
                                                 feedback = "$label is unavailable."
                                             }
                                         },
-                                        label = { Text(label, maxLines = 1) },
+                                        label = { Text(label, maxLines = 2) },
                                     )
                                     OutlinedButton(onClick = {
                                         previewPending = true
@@ -1030,7 +1036,9 @@ private fun KokoroModelCard(
 }
 
 private fun kokoroSpeakerLabel(name: String): String =
-    KokoroSpeakerCatalog.speaker(name)?.let { "Kokoro ${it.displayName} · ${it.gender.label} · ${it.languageLabel}" }
+    KokoroSpeakerCatalog.speaker(name)?.let {
+        "Kokoro ${it.displayName}${it.style?.let { style -> " · $style" }.orEmpty()} · ${it.languageLabel}"
+    }
         ?: name
 
 @Composable

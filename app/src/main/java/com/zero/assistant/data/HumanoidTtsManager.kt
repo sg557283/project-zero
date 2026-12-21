@@ -69,8 +69,9 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     fun modelDirectory(voiceId: String): File? =
         HumanoidVoiceCatalog.voice(voiceId)
-            ?.let(::modelDirectory)
-            ?.takeIf(::isValidModelDirectory)
+            ?.let { spec ->
+                modelDirectory(spec).takeIf { directory -> isValidModelDirectory(directory, spec) }
+            }
 
     fun activate(voiceId: String): Boolean {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
@@ -188,25 +189,51 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     private fun downloadAndInstall(spec: HumanoidVoiceSpec) {
         val cacheFile = File(cacheRoot, "${spec.modelId}.tar.bz2.part")
+        val companion = spec.companionAsset
+        val companionCacheFile = companion?.let {
+            File(cacheRoot, "${spec.modelId}-${it.fileName}.part")
+        }
         try {
-            val requiredBytes = spec.archiveSizeBytes + MIN_FREE_SPACE_BYTES
+            val totalDownloadBytes = spec.archiveSizeBytes + (companion?.sizeBytes ?: 0L)
+            val requiredBytes = totalDownloadBytes + MIN_FREE_SPACE_BYTES
             check(modelRoot.exists() || modelRoot.mkdirs()) { "Unable to access offline voice storage." }
             check(cacheRoot.exists() || cacheRoot.mkdirs()) { "Unable to access voice download cache." }
             if (StatFs(modelRoot.absolutePath).availableBytes < requiredBytes) {
                 error("Not enough free storage. Free at least ${requiredBytes / MIB} MiB and retry.")
             }
             cacheFile.delete()
-            downloadArchive(spec, cacheFile)
+            companionCacheFile?.delete()
+            downloadArchive(spec, cacheFile, totalDownloadBytes)
+            if (companion != null && companionCacheFile != null) {
+                downloadAsset(
+                    spec = spec,
+                    url = companion.downloadUrl,
+                    expectedSize = companion.sizeBytes,
+                    destination = companionCacheFile,
+                    receivedOffset = spec.archiveSizeBytes,
+                    totalDownloadBytes = totalDownloadBytes,
+                )
+            }
             checkCancelled()
             check(cacheFile.length() == spec.archiveSizeBytes) { "Downloaded archive size did not match the catalog." }
             check(sha256(cacheFile) == spec.sha256) { "Downloaded archive checksum did not match the catalog." }
-            installArchive(spec, cacheFile)
+            if (companion != null && companionCacheFile != null) {
+                check(companionCacheFile.length() == companion.sizeBytes) {
+                    "Downloaded ${companion.fileName} size did not match the catalog."
+                }
+                check(sha256(companionCacheFile) == companion.sha256) {
+                    "Downloaded ${companion.fileName} checksum did not match the catalog."
+                }
+            }
+            installArchive(spec, cacheFile, companionCacheFile)
             stateFlow(spec).value = VoiceModelTransferState.Installed
         } catch (_: VoiceDownloadCancelledException) {
             cacheFile.delete()
+            companionCacheFile?.delete()
             stateFlow(spec).value = VoiceModelTransferState.Cancelled
         } catch (failure: Exception) {
             cacheFile.delete()
+            companionCacheFile?.delete()
             stateFlow(spec).value = if (spec.voiceId in cancelledOperations || closed) {
                 VoiceModelTransferState.Cancelled
             } else {
@@ -219,8 +246,25 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         }
     }
 
-    private fun downloadArchive(spec: HumanoidVoiceSpec, cacheFile: File) {
-        val source = requireNotNull(spec.downloadUrl.toHttpUrlOrNull()) { "Voice model URL is invalid." }
+    private fun downloadArchive(spec: HumanoidVoiceSpec, cacheFile: File, totalDownloadBytes: Long) =
+        downloadAsset(
+            spec = spec,
+            url = spec.downloadUrl,
+            expectedSize = spec.archiveSizeBytes,
+            destination = cacheFile,
+            receivedOffset = 0L,
+            totalDownloadBytes = totalDownloadBytes,
+        )
+
+    private fun downloadAsset(
+        spec: HumanoidVoiceSpec,
+        url: String,
+        expectedSize: Long,
+        destination: File,
+        receivedOffset: Long,
+        totalDownloadBytes: Long,
+    ) {
+        val source = requireNotNull(url.toHttpUrlOrNull()) { "Voice model URL is invalid." }
         check(source.isHttps) { "Voice model source must use HTTPS." }
         val call = httpClient.newCall(Request.Builder().url(source).get().build())
         activeConnection = call
@@ -231,10 +275,10 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                 val body = requireNotNull(response.body) { "Voice model server returned an empty body." }
                 val announcedLength = body.contentLength()
                 if (announcedLength >= 0L) {
-                    check(announcedLength == spec.archiveSizeBytes) { "Voice model size did not match the catalog." }
+                    check(announcedLength == expectedSize) { "Voice model size did not match the catalog." }
                 }
                 var received = 0L
-                BufferedOutputStream(FileOutputStream(cacheFile), IO_BUFFER_SIZE).use { output ->
+                BufferedOutputStream(FileOutputStream(destination), IO_BUFFER_SIZE).use { output ->
                     BufferedInputStream(body.byteStream(), IO_BUFFER_SIZE).use { input ->
                         val buffer = ByteArray(IO_BUFFER_SIZE)
                         while (true) {
@@ -242,9 +286,12 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                             val count = input.read(buffer)
                             if (count < 0) break
                             received += count
-                            check(received <= spec.archiveSizeBytes) { "Voice model download exceeded the catalog size." }
+                            check(received <= expectedSize) { "Voice model download exceeded the catalog size." }
                             output.write(buffer, 0, count)
-                            stateFlow(spec).value = VoiceModelTransferState.Downloading(received, spec.archiveSizeBytes)
+                            stateFlow(spec).value = VoiceModelTransferState.Downloading(
+                                receivedOffset + received,
+                                totalDownloadBytes,
+                            )
                         }
                         output.flush()
                     }
@@ -256,7 +303,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         }
     }
 
-    private fun installArchive(spec: HumanoidVoiceSpec, archive: File) {
+    private fun installArchive(spec: HumanoidVoiceSpec, archive: File, companionFile: File?) {
         val staging = File(modelRoot, ".${spec.modelId}-${UUID.randomUUID()}.partial")
         val extractedRoot = File(staging, spec.archiveRoot)
         check(staging.mkdir()) { "Unable to create a temporary voice model directory." }
@@ -264,8 +311,20 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
             extractTarBz2(archive, staging, extractedRoot, spec)
             val modelFolder = staging.walkTopDown()
                 .filter(File::isDirectory)
-                .firstOrNull(::isValidModelDirectory)
+                .firstOrNull { isValidModelDirectory(it, spec, requireCompanionAsset = false) }
                 ?: error("The voice archive is missing required model files.")
+            if (companionFile != null) {
+                val companion = requireNotNull(spec.companionAsset)
+                val installedAsset = File(modelFolder, companion.fileName)
+                BufferedInputStream(FileInputStream(companionFile), IO_BUFFER_SIZE).use { input ->
+                    BufferedOutputStream(FileOutputStream(installedAsset), IO_BUFFER_SIZE).use { output ->
+                        input.copyTo(output, IO_BUFFER_SIZE)
+                    }
+                }
+            }
+            check(isValidModelDirectory(modelFolder, spec)) {
+                "The installed voice model is missing required files."
+            }
             check(!closed) { "Voice model manager is closed." }
             val destination = modelDirectory(spec)
             val backup = File(modelRoot, ".${spec.modelId}-${UUID.randomUUID()}.backup")
@@ -280,6 +339,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         } finally {
             deleteTree(staging)
             archive.delete()
+            companionFile?.delete()
         }
     }
 
@@ -355,15 +415,30 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         return segments.drop(1)
     }
 
-    private fun isInstalled(spec: HumanoidVoiceSpec): Boolean = isValidModelDirectory(modelDirectory(spec))
+    private fun isInstalled(spec: HumanoidVoiceSpec): Boolean =
+        isValidModelDirectory(modelDirectory(spec), spec)
 
-    private fun isValidModelDirectory(directory: File): Boolean =
-        directory.isDirectory &&
-            directory.listFiles().orEmpty().any {
-                it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L
-            } &&
+    private fun isValidModelDirectory(
+        directory: File,
+        spec: HumanoidVoiceSpec,
+        requireCompanionAsset: Boolean = true,
+    ): Boolean {
+        val onnxFiles = directory.listFiles().orEmpty()
+            .filter { it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L }
+        val modelPresent = when (spec.engine) {
+            com.zero.assistant.core.HumanoidVoiceEngine.Piper -> onnxFiles.isNotEmpty()
+            com.zero.assistant.core.HumanoidVoiceEngine.Matcha ->
+                File(directory, "model-steps-3.onnx").let { it.isFile && it.length() > 0L } &&
+                    (!requireCompanionAsset ||
+                        spec.companionAsset?.let {
+                            File(directory, it.fileName).let { asset -> asset.isFile && asset.length() > 0L }
+                        } == true)
+        }
+        return directory.isDirectory &&
+            modelPresent &&
             File(directory, "tokens.txt").let { it.isFile && it.length() > 0L } &&
             File(directory, "espeak-ng-data").let { it.isDirectory && it.listFiles()?.isNotEmpty() == true }
+    }
 
     private fun modelDirectory(spec: HumanoidVoiceSpec): File = File(modelRoot, spec.modelId)
 
