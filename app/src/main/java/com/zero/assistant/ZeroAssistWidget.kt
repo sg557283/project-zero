@@ -27,7 +27,7 @@ import com.zero.assistant.data.ActionExecutor
 import com.zero.assistant.data.ForegroundServiceGuard
 import com.zero.assistant.data.TorchController
 import com.zero.assistant.wakeword.ZeroWakeWordService
-import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.wakeword.WakeWordSettings
 
 class ZeroAssistWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {

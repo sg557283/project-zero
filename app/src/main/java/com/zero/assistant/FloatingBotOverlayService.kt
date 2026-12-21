@@ -16,7 +16,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import com.zero.assistant.data.ActionExecutor
 import com.zero.assistant.data.SensitiveAppPolicy
-import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.wakeword.WakeWordSettings
 
 class FloatingBotOverlayService : Service() {
     private var windowManager: WindowManager? = null

@@ -9,7 +9,7 @@ import android.widget.Button
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.zero.assistant.wakeword.ZeroWakeWordService
-import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.wakeword.WakeWordSettings
 import com.zero.assistant.data.ForegroundServiceGuard
 
 class TransparentVoiceTriggerActivity : Activity() {

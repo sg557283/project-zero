@@ -78,6 +78,7 @@ class AudioPipelineManager(
         scope.launch {
             transitionLock.withLock {
                 if (state != AudioPipelineState.IDLE_WAKE_WORD) return@withLock
+                started = true
                 state = AudioPipelineState.LISTENING_COMMAND
                 wakeWord.stop()
                 wakeWord.release()
@@ -86,21 +87,29 @@ class AudioPipelineManager(
                 speechToText.start(
                     onResult = { result ->
                         scope.launch {
-                            transitionLock.withLock {
-                                if (state != AudioPipelineState.LISTENING_COMMAND) return@withLock
-                                if (result.isBlank()) {
+                            val resumeAfterDelay = transitionLock.withLock {
+                                if (state != AudioPipelineState.LISTENING_COMMAND) return@withLock false
+                                if (result.isNotBlank()) {
+                                    state = AudioPipelineState.SPEAKING_TTS
+                                    speechToText.stop()
+                                    speechToText.release()
+                                    onCommandRecognized(result)
+                                    false
+                                } else {
                                     state = AudioPipelineState.RESUME_IDLE
                                     speechToText.stop()
                                     speechToText.release()
                                     abandonFocus()
+                                    true
+                                }
+                            }
+                            if (!resumeAfterDelay) return@launch
+                            delay(RESUME_DELAY_MS)
+                            transitionLock.withLock {
+                                if (started && state == AudioPipelineState.RESUME_IDLE) {
                                     wakeWord.start(::onWakeWordDetected)
                                     state = AudioPipelineState.IDLE_WAKE_WORD
-                                    return@withLock
                                 }
-                                state = AudioPipelineState.SPEAKING_TTS
-                                speechToText.stop()
-                                speechToText.release()
-                                onCommandRecognized(result)
                             }
                         }
                     },
@@ -149,7 +158,7 @@ class AudioPipelineManager(
     fun resume() {
         scope.launch {
             transitionLock.withLock {
-                if (started) return@withLock
+                if (state == AudioPipelineState.IDLE_WAKE_WORD) return@withLock
                 started = true
                 state = AudioPipelineState.RESUME_IDLE
                 abandonFocus()
@@ -173,7 +182,9 @@ class AudioPipelineManager(
 
     private fun resumeIdle() {
         scope.launch {
+            delay(RESUME_DELAY_MS)
             transitionLock.withLock {
+                if (!started || state != AudioPipelineState.RESUME_IDLE) return@withLock
                 state = AudioPipelineState.RESUME_IDLE
                 textToSpeech.stop()
                 abandonFocus()
@@ -219,5 +230,6 @@ class AudioPipelineManager(
 
     companion object {
         private const val COMMAND_RELEASE_DELAY_MS = 100L
+        private const val RESUME_DELAY_MS = 1_000L
     }
 }

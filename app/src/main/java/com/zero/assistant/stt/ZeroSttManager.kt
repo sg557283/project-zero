@@ -19,6 +19,7 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.zero.assistant.audio.PipelineSpeechToText
 import com.zero.assistant.core.ModelTransferState
 import com.zero.assistant.core.VoiceModelDownloadQueue
+import com.zero.assistant.wakeword.WakeWordModelRepository
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -55,8 +56,8 @@ sealed interface SttLoadState {
 class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-    private val modelRoot = File(appContext.filesDir, "stt_models")
-    private val cacheRoot = File(appContext.cacheDir, "stt_models")
+    private val modelRoot = WakeWordModelRepository.sttRoot(appContext)
+    private val cacheRoot = File(appContext.cacheDir, "models/stt")
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mutableStates = MutableStateFlow<Map<String, ModelTransferState>>(emptyMap())
     val states: StateFlow<Map<String, ModelTransferState>> = mutableStates.asStateFlow()

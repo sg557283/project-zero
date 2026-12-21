@@ -63,6 +63,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -71,8 +73,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zero.assistant.core.ShakeSensitivity
 import com.zero.assistant.core.SpeechLanguage
 import com.zero.assistant.core.SpeechOutputStatus
-import com.zero.assistant.core.WakePhrase
-import com.zero.assistant.core.WakePhraseConfiguration
 import com.zero.assistant.ui.ZeroGlassCard
 import com.zero.assistant.ui.ZeroHairlineDivider
 import com.zero.assistant.ui.ZeroSettingTile
@@ -80,8 +80,10 @@ import com.zero.assistant.data.ApiKeyManager
 import com.zero.assistant.data.HardwareActivationSettings
 import com.zero.assistant.data.BackgroundGuardManager
 import com.zero.assistant.data.AssistantActionSettings
-import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.wakeword.WakeWordDiagnostics
+import com.zero.assistant.wakeword.WakePhrase
+import com.zero.assistant.wakeword.WakePhraseConfiguration
+import com.zero.assistant.wakeword.WakeWordSettings
 import com.zero.assistant.data.VipFilterConfig
 import com.zero.assistant.data.VipFilterRepository
 import java.text.DateFormat
@@ -404,7 +406,16 @@ internal fun CapsuleSettingsScreen(
                     "OPEN",
                     icon = "!",
                     onClick = {
-                        context.startActivity(Intent(context, CrashReportActivity::class.java))
+                        settingsScope.launch(Dispatchers.IO) {
+                            if (!WakeWordSettings.active(context) &&
+                                WakeWordDiagnostics.hasIncompleteInitialization(context)
+                            ) {
+                                WakeWordDiagnostics.captureNativeLogs(context)
+                            }
+                            withContext(Dispatchers.Main) {
+                                context.startActivity(Intent(context, CrashReportActivity::class.java))
+                            }
+                        }
                     },
                 )
             }
@@ -726,7 +737,7 @@ internal fun CapsuleSettingsScreen(
                             } else {
                                 assistantEdgePanelEnabled = false
                                 accessibilityPreferences.edit().putBoolean("assistant_edge_panel", false).apply()
-                                com.zero.assistant.data.WakeWordSettings.dismissAssistantPanel(context)
+                                WakeWordSettings.dismissAssistantPanel(context)
                             }
                         },
                     )

@@ -227,7 +227,7 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/zero_accessibility_service" />
         </service>
         <receiver
-            android:name=".data.WakeWordBootReceiver"
+            android:name=".wakeword.WakeWordBootReceiver"
             android:enabled="true"
             android:exported="true">
             <intent-filter>

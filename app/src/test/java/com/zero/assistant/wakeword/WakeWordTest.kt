@@ -1,4 +1,4 @@
-package com.zero.assistant.core
+package com.zero.assistant.wakeword
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

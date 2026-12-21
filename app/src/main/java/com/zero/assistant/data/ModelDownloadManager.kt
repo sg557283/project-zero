@@ -9,6 +9,7 @@ import com.zero.assistant.core.VoiceModelSpec
 import com.zero.assistant.core.VoiceModelTransferState
 import com.zero.assistant.core.KokoroSpeakerCatalog
 import com.zero.assistant.core.VoiceModelDownloadQueue
+import com.zero.assistant.wakeword.WakeWordModelRepository
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
@@ -37,7 +38,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val modelRoot = File(appContext.filesDir, "tts_models/kokoro")
+    private val modelRoot = File(WakeWordModelRepository.ttsRoot(appContext), "kokoro")
     private val cacheFile = File(appContext.cacheDir, "${VoiceModelCatalog.KOKORO_ID}.tar.bz2.part")
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val lock = Object()

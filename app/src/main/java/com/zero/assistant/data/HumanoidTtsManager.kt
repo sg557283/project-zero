@@ -9,6 +9,7 @@ import com.zero.assistant.core.HumanoidVoiceGender
 import com.zero.assistant.core.HumanoidVoiceSpec
 import com.zero.assistant.core.VoiceModelDownloadQueue
 import com.zero.assistant.core.VoiceModelTransferState
+import com.zero.assistant.wakeword.WakeWordModelRepository
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -33,8 +34,8 @@ import okhttp3.Request
 class HumanoidTtsManager(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-    private val modelRoot = File(appContext.filesDir, "tts_models")
-    private val cacheRoot = File(appContext.cacheDir, "tts_models")
+    private val modelRoot = WakeWordModelRepository.ttsRoot(appContext)
+    private val cacheRoot = File(appContext.cacheDir, "models/tts")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val operationLock = Any()

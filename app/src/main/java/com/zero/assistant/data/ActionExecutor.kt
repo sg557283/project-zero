@@ -3,6 +3,7 @@ package com.zero.assistant.data
 import android.content.Context
 import android.content.Intent
 import com.zero.assistant.wakeword.ZeroWakeWordService
+import com.zero.assistant.wakeword.WakeWordSettings
 import android.media.AudioManager
 import android.view.KeyEvent
 import com.zero.assistant.MainActivity

@@ -14,9 +14,9 @@ import com.zero.assistant.BotAvatarSpecRepository
 import com.zero.assistant.core.HumanoidVoiceCatalog
 import com.zero.assistant.core.KokoroSpeakerCatalog
 import com.zero.assistant.core.VoiceModelCatalog
-import com.zero.assistant.wakeword.SherpaOnnxWakeWordDetector
-import com.zero.assistant.wakeword.WakeWordAssets
+import com.zero.assistant.wakeword.WakeWordModelRepository
 import com.zero.assistant.wakeword.ZeroWakeWordService
+import com.zero.assistant.wakeword.WakeWordSettings
 import com.zero.assistant.stt.ZeroSttManager
 import com.zero.assistant.stt.SttLoadState
 import java.io.File
@@ -53,7 +53,8 @@ object ServiceDiagnosticAuditor {
     }
 
     fun repairWakeAssets(context: Context) {
-        WakeWordAssets.ensureSherpaFiles(context.applicationContext)
+        val files = WakeWordModelRepository.ensureSherpaFiles(context.applicationContext)
+        WakeWordModelRepository.verifyFiles(files)
     }
 
     private inline fun measure(title: String, check: () -> Pair<String, String>): ServiceDiagnostic {
@@ -95,7 +96,7 @@ object ServiceDiagnosticAuditor {
         if (!microphoneGranted && WakeWordSettings.enabled(context)) {
             return "PERMISSION NEEDED" to "RECORD_AUDIO is not granted; the microphone service cannot capture audio."
         }
-        val files = WakeWordAssets.ensureSherpaFiles(context)
+        val files = WakeWordModelRepository.verifyBundledFiles(context)
         val requiredAssets = listOf(
             "voice-models/sherpa-kws/encoder.int8.onnx",
             "voice-models/sherpa-kws/decoder.onnx",
@@ -119,15 +120,6 @@ object ServiceDiagnosticAuditor {
         val framesPerSecond = ZeroWakeWordService.framesPerSecond()
         val smartSleepPaused = HardwareActivationSettings.smartPocketSleepEnabled(context) &&
             PocketGuardManager.get(context).shouldPauseWakeWord.value
-        if (!active) {
-            try {
-                SherpaOnnxWakeWordDetector.verifyBundledModel(context)
-            } catch (failure: Exception) {
-                return "STUCK" to "Sherpa KWS native model/stream initialization failed: ${rootCause(failure)}"
-            } catch (failure: Throwable) {
-                return "STUCK" to "Sherpa KWS native runtime could not initialize: ${rootCause(failure)}"
-            }
-        }
         if (enabled && !active) {
             return "STUCK" to (error ?: "Wake listening is enabled, but the foreground service heartbeat is stale or the service is not running.")
         }
@@ -140,9 +132,9 @@ object ServiceDiagnosticAuditor {
             return "STUCK" to "Wake service reports active, but no microphone audio frames were observed. Check AudioRecord ownership and microphone privacy access."
         }
         if (active) {
-            return "RUNNING" to "Foreground wake service is active; AudioRecord is processing approximately $framesPerSecond frames/second. Models are in ${File(context.filesDir, "wakewords/sherpa").absolutePath} and app assets."
+            return "RUNNING" to "Foreground wake service is active; AudioRecord is processing approximately $framesPerSecond frames/second. Models are in ${files.encoder.parentFile?.absolutePath}."
         }
-        return "IDLE" to "Wake listening is disabled. Wake assets and writable keywords/tokens files are present at ${File(context.filesDir, "wakewords/sherpa").absolutePath}."
+        return "IDLE" to "Wake listening is disabled. Wake assets and writable keywords/tokens files are present at ${files.encoder.parentFile?.absolutePath}."
     }
 
     private suspend fun speechRecognition(
@@ -153,7 +145,7 @@ object ServiceDiagnosticAuditor {
         val directory = manager.diagnosticModelDirectory()
         if (modelId != null && directory == null) {
             val loadFailure = (manager.modelLoadState.value as? SttLoadState.Failed)?.message
-            return "MISSING MODEL" to (loadFailure ?: "Active speech model '$modelId' is missing files under ${File(context.filesDir, "speech-models/$modelId").absolutePath}.")
+            return "MISSING MODEL" to (loadFailure ?: "Active speech model '$modelId' is missing files under ${File(WakeWordModelRepository.sttRoot(context), modelId).absolutePath}.")
         }
         if (modelId == null) {
             return "MISSING MODEL" to "No downloadable Sherpa-ONNX STT model is active."
@@ -191,7 +183,7 @@ object ServiceDiagnosticAuditor {
         val piperSpec = piperId?.let(HumanoidVoiceCatalog::voice)
         if (piperSpec != null) {
             val directory = humanoidVoices.modelDirectory(piperSpec.voiceId)
-                ?: return "MISSING MODEL" to "Selected Piper voice '${piperSpec.voiceId}' has missing or invalid model files under ${File(context.filesDir, "tts_models/${piperSpec.modelId}").absolutePath}."
+                ?: return "MISSING MODEL" to "Selected Piper voice '${piperSpec.voiceId}' has missing or invalid model files under ${File(WakeWordModelRepository.ttsRoot(context), piperSpec.modelId).absolutePath}."
             val modelFiles = runCatching {
                 SherpaTtsModelFilesResolver.resolve(context, directory)
             }.getOrElse { failure ->
@@ -204,7 +196,7 @@ object ServiceDiagnosticAuditor {
             kokoroModels.activeModelId.value == VoiceModelCatalog.KOKORO_ID
         if (kokoroSelected) {
             val directory = kokoroModels.modelDirectory()
-                ?: return "MISSING MODEL" to "Selected Kokoro model files are missing or invalid under ${File(context.filesDir, "tts_models/kokoro").absolutePath}."
+                ?: return "MISSING MODEL" to "Selected Kokoro model files are missing or invalid under ${File(WakeWordModelRepository.ttsRoot(context), "kokoro").absolutePath}."
             val modelFiles = runCatching {
                 SherpaTtsModelFilesResolver.resolve(context, directory, requireVoices = true)
             }.getOrElse { failure ->

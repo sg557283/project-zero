@@ -56,7 +56,7 @@ import com.zero.assistant.core.OfflineTtsVoice
 import com.zero.assistant.data.AssistantActionSettings
 import com.zero.assistant.data.BackgroundGuardManager
 import com.zero.assistant.data.HardwareActivationSettings
-import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.wakeword.WakeWordSettings
 
 @Composable
 internal fun OnboardingScreen(

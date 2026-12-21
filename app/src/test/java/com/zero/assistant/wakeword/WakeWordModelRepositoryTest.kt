@@ -1,6 +1,5 @@
 package com.zero.assistant.wakeword
 
-import com.zero.assistant.core.WakePhrase
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -10,9 +9,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.rules.TemporaryFolder
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
-class WakeWordModelManagerTest {
+class WakeWordModelRepositoryTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
@@ -22,13 +22,13 @@ class WakeWordModelManagerTest {
     fun greedilyTokenizesEachWordUsingOnlyVocabularyPieces() {
         assertEquals(
             listOf("▁HE", "Y", "▁", "Z", "ER", "O"),
-            WakeWordModelManager.tokenizePhrase("Hey ZERO", vocabulary),
+            WakeWordModelRepository.tokenizePhrase("Hey ZERO", vocabulary),
         )
         assertEquals(
             listOf("▁HE", "Y", "▁S", "H", "RE", "E"),
-            WakeWordModelManager.tokenizePhrase("Hey Shree", vocabulary),
+            WakeWordModelRepository.tokenizePhrase("Hey Shree", vocabulary),
         )
-        assertNull(WakeWordModelManager.tokenizePhrase("Hey unsupported", vocabulary))
+        assertNull(WakeWordModelRepository.tokenizePhrase("Hey unsupported", vocabulary))
     }
 
     @Test
@@ -43,17 +43,36 @@ class WakeWordModelManagerTest {
             WakePhrase("custom-1", "Unsupported phrase", true),
         )
 
-        val lines = WakeWordModelManager.writeValidatedKeywords(tokens, keywords, phrases)
+        val lines = WakeWordModelRepository.writeValidatedKeywords(tokens, keywords, phrases)
 
         assertEquals(listOf("▁HE Y ▁ Z ER O @HEY ZERO"), lines)
         assertEquals(lines, keywords.readLines())
-        WakeWordModelManager.validateKeywordFile(tokens, keywords)
+        WakeWordModelRepository.validateKeywordFile(tokens, keywords)
     }
 
     @Test
     fun rejectsKeywordPiecesAbsentFromTokensFile() {
         assertThrows(IllegalStateException::class.java) {
-            WakeWordModelManager.validateKeywordLines(listOf("▁HE Y UNKNOWN @HEY"), vocabulary)
+            WakeWordModelRepository.validateKeywordLines(listOf("▁HE Y UNKNOWN @HEY"), vocabulary)
         }
+    }
+
+    @Test
+    fun rejectsValidPiecesThatDoNotTokenizeTheKeywordSuffix() {
+        assertThrows(IllegalStateException::class.java) {
+            WakeWordModelRepository.validateKeywordLines(listOf("▁HE Y @HEY ZERO"), vocabulary)
+        }
+    }
+
+    @Test
+    fun migratesAnExistingWakeModelDirectoryIntoTheStandardRoot() {
+        val context = RuntimeEnvironment.getApplication()
+        val oldDirectory = File(context.filesDir, "wakewords/sherpa").apply { mkdirs() }
+        val oldModel = File(oldDirectory, "encoder.int8.onnx").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+
+        val newRoot = WakeWordModelRepository.kwsRoot(context)
+
+        assertEquals(true, File(newRoot, oldModel.name).isFile)
+        assertEquals(false, oldDirectory.exists())
     }
 }

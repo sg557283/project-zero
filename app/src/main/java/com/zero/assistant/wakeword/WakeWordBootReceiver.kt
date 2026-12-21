@@ -1,4 +1,4 @@
-package com.zero.assistant.data
+package com.zero.assistant.wakeword
 
 import android.Manifest
 import android.app.NotificationManager
@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
 import com.zero.assistant.R
+import com.zero.assistant.data.ZeroStartupManager
 
 class WakeWordBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

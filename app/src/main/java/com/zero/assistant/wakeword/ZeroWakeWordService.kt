@@ -28,7 +28,6 @@ import com.zero.assistant.R
 import com.zero.assistant.audio.AudioPipelineManager
 import com.zero.assistant.audio.PipelineWakeWord
 import com.zero.assistant.stt.ZeroSttManager
-import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.tts.ZeroTtsManager
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -48,17 +47,12 @@ class ZeroWakeWordService : Service() {
     private var modeListener: AudioManager.OnModeChangedListener? = null
     private val frameCount = AtomicInteger()
     private var heartbeatTask: ScheduledFuture<*>? = null
+    private var pipelineResumeTask: ScheduledFuture<*>? = null
     private val commandCompleteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == WakeWordSettings.ACTION_COMMAND_COMPLETE && WakeWordSettings.enabled(this@ZeroWakeWordService)) {
-                pipeline?.resume()
+                schedulePipelineResume()
             }
-        }
-    }
-
-    private val modeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.RINGER_MODE_CHANGED_ACTION) updateCallState()
         }
     }
 
@@ -88,8 +82,10 @@ class ZeroWakeWordService : Service() {
                         onFailure = { failure ->
                             failService(failureReason(failure))
                         },
+                        onListening = {
+                            WakeWordSettings.setActive(this@ZeroWakeWordService, true)
+                        },
                     )
-                    WakeWordSettings.setActive(this@ZeroWakeWordService, true)
                 } catch (failure: Throwable) {
                     detector?.close()
                     detector = null
@@ -116,17 +112,14 @@ class ZeroWakeWordService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null && WakeWordDiagnostics.hasIncompleteInitialization(this)) {
+            WakeWordDiagnostics.captureNativeLogs(this)
             val checkpoint = WakeWordDiagnostics.latest(this) ?: "Unknown native initialization step"
             val reason = "Wake-word stopped after an incomplete native initialization at $checkpoint. Tap Start to retry."
+            WakeWordDiagnostics.markRecoveryHandled(this)
             WakeWordSettings.setEnabled(this, false)
             WakeWordSettings.setActive(this, false, reason)
             stopSelf(startId)
             return START_NOT_STICKY
-        }
-        if (intent?.action == WakeWordSettings.ACTION_ACTIVATE ||
-            intent?.action == WakeWordSettings.ACTION_START
-        ) {
-            WakeWordSettings.setEnabled(this, true)
         }
         if (intent?.action == WakeWordSettings.ACTION_STOP) {
             WakeWordSettings.setEnabled(this, false)
@@ -146,6 +139,11 @@ class ZeroWakeWordService : Service() {
             WakeWordSettings.setActive(this, false, failureReason(failure))
             stopSelf(startId)
             return START_NOT_STICKY
+        }
+        if (intent?.action == WakeWordSettings.ACTION_ACTIVATE ||
+            intent?.action == WakeWordSettings.ACTION_START
+        ) {
+            WakeWordSettings.setEnabled(this, true)
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -167,9 +165,12 @@ class ZeroWakeWordService : Service() {
             return START_NOT_STICKY
         }
         WakeWordSettings.setActive(this, false)
-        if (callPaused) pipeline?.pause() else pipeline?.start()
-        if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
+        if (callPaused) {
+            pipeline?.pause()
+        } else if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
             pipeline?.startCommand()
+        } else {
+            pipeline?.start()
         }
         if (!callPaused) acquireCpuWakeLock()
         heartbeatTask?.cancel(false)
@@ -187,6 +188,7 @@ class ZeroWakeWordService : Service() {
         unregisterCallMonitor()
         runCatching { unregisterReceiver(commandCompleteReceiver) }
         heartbeatTask?.cancel(false)
+        pipelineResumeTask?.cancel(false)
         releaseWakeLocks()
         executor.shutdownNow()
         super.onDestroy()
@@ -195,7 +197,7 @@ class ZeroWakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun createDetector(): WakeWordDetector = when (WakeWordSettings.engine(this)) {
-        WakeWordSettings.Engine.SherpaOnnx -> SherpaOnnxWakeWordDetector(this) { frameCount.incrementAndGet() }
+        WakeWordSettings.Engine.SherpaOnnx -> SherpaKeywordSpotterEngine(this) { frameCount.incrementAndGet() }
     }
 
     private fun deliverRecognizedCommand(command: String) {
@@ -265,12 +267,6 @@ class ZeroWakeWordService : Service() {
                     ?.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
             }
         }
-        ContextCompat.registerReceiver(
-            this,
-            modeReceiver,
-            IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
     }
 
     private fun unregisterCallMonitor() {
@@ -298,32 +294,39 @@ class ZeroWakeWordService : Service() {
         telephonyCallback = null
         legacyPhoneStateListener = null
         modeListener = null
-        runCatching { unregisterReceiver(modeReceiver) }
     }
 
     private fun updateCallState() {
         val mode = getSystemService(AudioManager::class.java)?.mode
         applyCallState(
             mode == AudioManager.MODE_IN_CALL ||
-                mode == AudioManager.MODE_IN_COMMUNICATION,
+                mode == AudioManager.MODE_IN_COMMUNICATION ||
+                mode == AudioManager.MODE_RINGTONE,
         )
     }
 
     private fun applyCallState(inCall: Boolean) {
         if (inCall) {
             callPaused = true
+            pipelineResumeTask?.cancel(false)
+            pipelineResumeTask = null
             pipeline?.pause()
             detector?.close()
             releaseWakeLocks()
         } else if (callPaused) {
             callPaused = false
-            executor.schedule({
-                if (!callPaused) {
-                    pipeline?.resume()
-                    acquireCpuWakeLock()
-                }
-            }, 1, TimeUnit.SECONDS)
+            schedulePipelineResume()
         }
+    }
+
+    private fun schedulePipelineResume() {
+        pipelineResumeTask?.cancel(false)
+        pipelineResumeTask = executor.schedule({
+            if (!callPaused && WakeWordSettings.enabled(this)) {
+                pipeline?.resume()
+                acquireCpuWakeLock()
+            }
+        }, 1, TimeUnit.SECONDS)
     }
 
     private fun acquireCpuWakeLock() {

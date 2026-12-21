@@ -1,10 +1,6 @@
-package com.zero.assistant.data
+package com.zero.assistant.wakeword
 
 import android.content.Context
-import com.zero.assistant.core.WakePhrase
-import com.zero.assistant.core.WakePhraseConfiguration
-import com.zero.assistant.core.WakeServiceHeartbeat
-import com.zero.assistant.core.WakeWord
 import org.json.JSONArray
 import org.json.JSONObject
 

@@ -1,4 +1,4 @@
-package com.zero.assistant.core
+package com.zero.assistant.wakeword
 
 data class WakeWordMatch(val command: String)
 

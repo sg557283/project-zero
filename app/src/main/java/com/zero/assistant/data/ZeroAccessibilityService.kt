@@ -19,6 +19,7 @@ import com.zero.assistant.core.OnScreenAction
 import com.zero.assistant.core.OnScreenActionParser
 import com.zero.assistant.BotFaceMode
 import com.zero.assistant.tts.ZeroTtsManager
+import com.zero.assistant.wakeword.WakeWordSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

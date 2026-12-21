@@ -12,6 +12,7 @@ import com.zero.assistant.FloatingBotOverlayService
 import com.zero.assistant.core.SpeechOutputController
 import com.zero.assistant.tts.ZeroTtsManager
 import com.zero.assistant.wakeword.ZeroWakeWordService
+import com.zero.assistant.wakeword.WakeWordSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

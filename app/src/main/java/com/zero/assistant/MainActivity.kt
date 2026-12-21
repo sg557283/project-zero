@@ -148,9 +148,6 @@ import com.zero.assistant.core.SpeechOutputController
 import com.zero.assistant.core.SpeechOutputStatus
 import com.zero.assistant.core.OfflineTtsVoice
 import com.zero.assistant.core.ConversationalVoiceEngine
-import com.zero.assistant.core.WakeWord
-import com.zero.assistant.core.WakePhrase
-import com.zero.assistant.core.WakePhraseConfiguration
 import com.zero.assistant.core.LocalIntentParser
 import com.zero.assistant.data.PreferencesHistoryStorage
 import com.zero.assistant.data.BatteryAlertManager
@@ -162,8 +159,13 @@ import com.zero.assistant.data.PlannerPreferences
 import com.zero.assistant.data.ReminderScheduler
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.HumanoidTtsManager
+import com.zero.assistant.wakeword.CustomWakeWordScreen
+import com.zero.assistant.wakeword.WakePhrase
+import com.zero.assistant.wakeword.WakePhraseConfiguration
+import com.zero.assistant.wakeword.WakeWord
+import com.zero.assistant.wakeword.WakeWordModelRepository
+import com.zero.assistant.wakeword.WakeWordSettings
 import com.zero.assistant.wakeword.ZeroWakeWordService
-import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.data.ZeroStartupManager
 import com.zero.assistant.data.ForegroundServiceGuard
 import com.zero.assistant.data.ImportantNotificationHub
@@ -1035,8 +1037,7 @@ private fun ZeroApp(
                 withContext(Dispatchers.IO) {
                     buildList {
                         try {
-                            com.zero.assistant.wakeword.WakeWordAssets.ensureSherpaFiles(context)
-                            com.zero.assistant.wakeword.SherpaOnnxWakeWordDetector.verifyBundledModel(context)
+                            WakeWordModelRepository.verifyBundledFiles(context)
                         } catch (failure: Throwable) {
                             add("Wake-word model is not ready: ${failure.message ?: failure.javaClass.simpleName}")
                         }
@@ -1044,16 +1045,9 @@ private fun ZeroApp(
                             val sttModelId = modelManager.verifiedInstalledModelId()
                             if (sttModelId == null) {
                                 add("No verified offline Sherpa STT model is installed.")
-                            } else if (!modelManager.activate(sttModelId)) {
-                                add(
-                                    (modelManager.modelLoadState.value as? com.zero.assistant.stt.SttLoadState.Failed)?.message
-                                        ?: "The installed Sherpa STT model could not initialize.",
-                                )
                             }
                         } catch (failure: Throwable) {
-                            add("Offline Sherpa STT validation failed: ${failure.message ?: failure.javaClass.simpleName}")
-                        } finally {
-                            modelManager.release()
+                            add("Offline Sherpa STT files are invalid: ${failure.message ?: failure.javaClass.simpleName}")
                         }
                         if (humanoidTtsManager.installedVoices().isEmpty() && !voiceModelManager.isInstalled()) {
                             add("No verified offline Sherpa TTS model is installed.")

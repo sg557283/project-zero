@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.zero.assistant.wakeword.ZeroWakeWordService
 import com.zero.assistant.wakeword.BatteryOptimizationHelper
+import com.zero.assistant.wakeword.WakeWordSettings
 
 internal object ZeroStartupManager {
     fun startWakeWordServiceIfEnabled(context: Context): Boolean {

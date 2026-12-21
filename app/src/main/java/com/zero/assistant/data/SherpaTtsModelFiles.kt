@@ -1,6 +1,7 @@
 package com.zero.assistant.data
 
 import android.content.Context
+import com.zero.assistant.wakeword.WakeWordModelRepository
 import java.io.File
 import java.util.UUID
 
@@ -47,16 +48,17 @@ object SherpaTtsModelFilesResolver {
 
     fun hasEspeakData(context: Context, root: File): Boolean =
         findEspeakData(root) != null ||
-            findEspeakData(File(context.applicationContext.filesDir, "tts_models")) != null
+            findEspeakData(WakeWordModelRepository.ttsRoot(context.applicationContext)) != null
 
     fun ensureSharedEspeakData(context: Context, preferredRoot: File): File {
         val app = context.applicationContext
-        val shared = File(app.filesDir, "tts_models/espeak-ng-data")
+        val ttsRoot = WakeWordModelRepository.ttsRoot(app)
+        val shared = File(ttsRoot, "espeak-ng-data")
         if (isEspeakData(shared)) return shared
 
         val searchRoots = listOf(
             preferredRoot,
-            File(app.filesDir, "tts_models"),
+            ttsRoot,
         ).distinct()
         val source = searchRoots.asSequence()
             .filter(File::isDirectory)

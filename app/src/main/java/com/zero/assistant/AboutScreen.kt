@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.zero.assistant.data.AssistantDiagnostics
 import com.zero.assistant.data.BackgroundGuardManager
-import com.zero.assistant.data.WakeWordSettings
+import com.zero.assistant.wakeword.WakeWordSettings
 
 @Composable
 internal fun AboutScreen(
