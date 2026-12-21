@@ -31,13 +31,17 @@ object WakeWordAssets {
         copyAssetIfMissing(context, "voice-models/sherpa-kws/tokens.txt", files.tokens)
         copyAssetIfMissing(context, "voice-models/sherpa-kws/keywords.txt", files.keywords)
         copyAssetIfMissing(context, "voice-models/sherpa-kws/bpe.model", files.bpe)
+        verifyFiles(files)
+        return files
+    }
+
+    fun verifyFiles(files: SherpaWakeWordFiles) {
         listOf(files.encoder, files.decoder, files.joiner, files.tokens, files.keywords, files.bpe)
             .forEach { file ->
                 check(file.isFile && file.length() > 0L) {
-                    "Missing or empty wake-word model file: ${file.name}"
+                    "Missing or empty wake-word model file: ${file.absolutePath}"
                 }
             }
-        return files
     }
 
     private fun copyAssetIfMissing(context: Context, asset: String, destination: File) {

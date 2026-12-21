@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -51,8 +52,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.zero.assistant.core.AssistantAction
-import com.zero.assistant.core.AssistantTrigger
 import com.zero.assistant.core.OfflineTtsVoice
 import com.zero.assistant.data.AssistantActionSettings
 import com.zero.assistant.data.BackgroundGuardManager
@@ -70,14 +69,13 @@ internal fun OnboardingScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var step by remember { mutableStateOf(0) }
-    var backTapsEnabled by remember { mutableStateOf(AssistantActionSettings.backTapsEnabled(context)) }
     var shakeEnabled by remember { mutableStateOf(HardwareActivationSettings.doubleShakeEnabled(context)) }
     var volumeEnabled by remember { mutableStateOf(HardwareActivationSettings.volumePairEnabled(context)) }
     var wakeEngine by remember { mutableStateOf(WakeWordSettings.engine(context)) }
     var permissionRevision by remember { mutableStateOf(0) }
     var permissionNotice by remember { mutableStateOf<String?>(null) }
     var showAccessibilityDisclosure by remember { mutableStateOf(false) }
-    var backTapCameraNotice by remember { mutableStateOf(false) }
+    var gestureCameraPermissionPending by remember { mutableStateOf(false) }
     val backgroundGuard = remember { BackgroundGuardManager(context) }
     val microphoneGranted = remember(permissionRevision) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -106,11 +104,11 @@ internal fun OnboardingScreen(
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permissionRevision++
         permissionNotice = if (granted) "Camera permission enabled." else "Camera permission was not granted. Gesture triggers remain inactive."
-        if (granted && backTapCameraNotice) {
+        if (granted && gestureCameraPermissionPending) {
             AssistantActionSettings.syncGestureService(context)
                 .onFailure { permissionNotice = it.message ?: "Gesture service could not start." }
         }
-        backTapCameraNotice = false
+        gestureCameraPermissionPending = false
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -129,7 +127,7 @@ internal fun OnboardingScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp),
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 22.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
@@ -231,29 +229,11 @@ internal fun OnboardingScreen(
                         )
                     }
                     item {
-                        SetupSwitch("Back-tap sequence", "2 taps: scanner · 3 taps: camera · 4 taps: torch", backTapsEnabled) { enabled ->
-                            backTapsEnabled = enabled
-                            AssistantActionSettings.setBackTapsEnabled(context, enabled)
-                            if (enabled && !cameraGranted) {
-                                backTapCameraNotice = true
-                                permissionNotice = "Camera permission is needed by Android's foreground gesture service. You can grant it in the next step."
-                            } else {
-                                AssistantActionSettings.syncGestureService(context)
-                                    .onFailure { permissionNotice = it.message ?: "Gesture service could not start." }
-                            }
-                        }
-                    }
-                    item {
-                        TriggerActionSelector(AssistantTrigger.BACK_TAP_2, backTapsEnabled)
-                        TriggerActionSelector(AssistantTrigger.BACK_TAP_3, backTapsEnabled)
-                        TriggerActionSelector(AssistantTrigger.BACK_TAP_4, backTapsEnabled)
-                    }
-                    item {
                         SetupSwitch("Shake trigger", "Optional accelerometer gesture; camera permission is required for its foreground service.", shakeEnabled) { enabled ->
                             shakeEnabled = enabled
                             HardwareActivationSettings.setDoubleShakeEnabled(context, enabled)
                             if (enabled && !cameraGranted) {
-                                backTapCameraNotice = true
+                                gestureCameraPermissionPending = true
                                 permissionNotice = "Camera permission is needed by Android's foreground gesture service. You can grant it in the next step."
                             } else {
                                 AssistantActionSettings.syncGestureService(context)
@@ -383,34 +363,6 @@ private fun SetupSwitch(title: String, description: String, checked: Boolean, on
                 Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
-        }
-    }
-}
-
-@Composable
-private fun TriggerActionSelector(trigger: AssistantTrigger, enabled: Boolean) {
-    val context = LocalContext.current
-    var selected by remember(trigger) { mutableStateOf(AssistantActionSettings.actionFor(context, trigger)) }
-    var expanded by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            trigger.label,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        TextButton(onClick = { expanded = true }, enabled = enabled) { Text(selected.label) }
-        androidx.compose.material3.DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            AssistantAction.entries.forEach { action ->
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(action.label) },
-                    onClick = {
-                        selected = action
-                        AssistantActionSettings.setAction(context, trigger, action)
-                        expanded = false
-                    },
-                )
-            }
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
@@ -12,6 +13,9 @@ import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.util.concurrent.atomic.AtomicBoolean
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 
 interface WakeWordDetector : AutoCloseable {
     fun start(onDetected: () -> Unit, onFailure: (Throwable) -> Unit = {})
@@ -33,7 +37,7 @@ abstract class AudioRecordWakeWordDetector(
     override fun start(onDetected: () -> Unit, onFailure: (Throwable) -> Unit) {
         if (running.get()) return
         try {
-            val runtime = initialize()
+            val runtime = runBlocking(Dispatchers.IO) { initialize() }
             val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minBuffer > 0) { "Android returned an invalid microphone buffer size." }
             val audioRecord = AudioRecord(
@@ -160,7 +164,31 @@ class SherpaOnnxWakeWordDetector(
 
     companion object {
         fun verifyBundledModel(context: Context) {
-            SherpaOnnxWakeWordDetector(context).initialize().close()
+            try {
+                val appContext = context.applicationContext
+                val files = WakeWordAssets.ensureSherpaFiles(appContext)
+                WakeWordAssets.verifyFiles(files)
+                val nativeLibrary = File(
+                    appContext.applicationInfo.nativeLibraryDir,
+                    "libsherpa-onnx-jni.so",
+                )
+                check(Build.SUPPORTED_ABIS.isNotEmpty()) {
+                    "No supported device ABI is available for Sherpa-ONNX."
+                }
+                check(nativeLibrary.isFile && nativeLibrary.length() > 0L) {
+                    "Sherpa-ONNX native library is missing for ${Build.SUPPORTED_ABIS.joinToString()}: ${nativeLibrary.absolutePath}"
+                }
+                System.loadLibrary("sherpa-onnx-jni")
+                SherpaOnnxWakeWordDetector(appContext).initialize().close()
+            } catch (failure: Throwable) {
+                throw IllegalStateException(describeFailure(failure), failure)
+            }
+        }
+
+        private fun describeFailure(failure: Throwable): String {
+            var root = failure
+            while (root.cause != null && root.cause !== root) root = root.cause!!
+            return "${root.javaClass.simpleName}: ${root.message ?: "No error message was provided."}"
         }
     }
 }
