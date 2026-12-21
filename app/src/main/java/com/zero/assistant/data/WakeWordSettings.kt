@@ -20,11 +20,13 @@ object WakeWordSettings {
         High(vadThreshold = 0.20f, keywordThreshold = 0.20f, keywordBoost = 2.8f),
     }
     const val ACTION_START = "com.zero.assistant.action.START_WAKE_WORD"
+    const val ACTION_COMMAND_COMPLETE = "com.zero.assistant.action.WAKE_COMMAND_COMPLETE"
     const val ACTION_ACTIVATE = "com.zero.assistant.action.ACTIVATE_ZERO"
     const val ACTION_ONE_SHOT_COMMAND = "com.zero.assistant.action.ONE_SHOT_COMMAND"
     const val ACTION_STOP = "com.zero.assistant.action.STOP_WAKE_WORD"
     const val ACTION_COMMAND = "com.zero.assistant.action.REVIEW_VOICE_COMMAND"
     const val EXTRA_COMMAND = "com.zero.assistant.extra.VOICE_COMMAND"
+    const val EXTRA_WAKE_PIPELINE_COMMAND = "com.zero.assistant.extra.WAKE_PIPELINE_COMMAND"
     const val EXTRA_RESUME = "com.zero.assistant.extra.RESUME_WAKE_WORD"
     const val ACTION_SETTINGS_CHANGED = "com.zero.assistant.action.WAKE_WORD_SETTINGS_CHANGED"
     const val ACTION_PHRASES_CHANGED = "com.zero.assistant.action.WAKE_WORD_PHRASES_CHANGED"

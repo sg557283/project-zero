@@ -221,7 +221,7 @@ object ServiceDiagnosticAuditor {
                 ?: return "STUCK" to "No Kokoro test speaker is available."
             return silentKokoroTest(directory, speaker, modelFile)
         }
-        return "READY" to "Offline Android TTS is available as fallback. No Piper or Kokoro neural voice is selected."
+        return "MISSING MODEL" to "No offline Sherpa TTS voice is selected. Install and select a Piper or Kokoro voice in Voice Library."
     }
 
     private fun silentPiperTest(directory: File, modelFile: File): Pair<String, String> = try {

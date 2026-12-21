@@ -19,9 +19,6 @@ import android.content.IntentFilter
 import android.provider.MediaStore
 import android.provider.ContactsContract
 import android.provider.Settings
-import android.speech.SpeechRecognizer
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -226,14 +223,15 @@ class MainActivity : FragmentActivity() {
     private lateinit var batteryAlertManager: BatteryAlertManager
     private val batteryStatus = mutableStateOf(BatteryStatus(0, false))
     private val pendingVoiceCommand = mutableStateOf<String?>(null)
+    private val wakePipelineCommandPending = mutableStateOf(false)
     private val pendingActionPage = mutableStateOf<String?>(null)
     private var zeroSttManager: SherpaSttManager? = null
-    private var androidSpeechRecognizer: SpeechRecognizer? = null
     private var recognitionActive = false
     private var recognitionResult: ((String) -> Unit)? = null
     private var recognitionStateChanged: ((Boolean) -> Unit)? = null
     private lateinit var recognitionStateMachine: OfflineRecognitionStateMachine
     private val offlineRecognitionState = mutableStateOf<OfflineRecognitionState>(OfflineRecognitionState.Idle)
+    private val wakePermissionRevision = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashReporter.install(application)
@@ -250,6 +248,8 @@ class MainActivity : FragmentActivity() {
         }
         try {
             pendingVoiceCommand.value = intent.getStringExtra(WakeWordSettings.EXTRA_COMMAND)
+            wakePipelineCommandPending.value =
+                intent.getBooleanExtra(WakeWordSettings.EXTRA_WAKE_PIPELINE_COMMAND, false)
         } catch (failure: Throwable) {
             android.util.Log.e("ZERO-Startup", "The initial voice command could not be read.", failure)
         }
@@ -467,6 +467,9 @@ class MainActivity : FragmentActivity() {
                     selectTtsVoice = { voiceId -> speechOutputController?.selectVoice(voiceId) == true },
                     voiceCommand = pendingVoiceCommand.value,
                     onVoiceCommandConsumed = { pendingVoiceCommand.value = null },
+                    wakePipelineCommand = wakePipelineCommandPending.value,
+                    onWakePipelineCommandConsumed = { wakePipelineCommandPending.value = false },
+                    wakePermissionRevision = wakePermissionRevision.intValue,
                     requestedPage = pendingActionPage.value,
                     onPageRequestConsumed = { pendingActionPage.value = null },
                 )
@@ -499,7 +502,12 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(com.zero.assistant.wakeword.ZeroWakeWordService.EXTRA_WAKE_SCREEN, false)) {
+            applyLockscreenWindowSettings()
+        }
         pendingVoiceCommand.value = intent.getStringExtra(WakeWordSettings.EXTRA_COMMAND)
+        wakePipelineCommandPending.value =
+            intent.getBooleanExtra(WakeWordSettings.EXTRA_WAKE_PIPELINE_COMMAND, false)
         pendingActionPage.value = intent.getStringExtra(ActionExecutor.EXTRA_OPEN_PAGE)
         if (intent.getBooleanExtra(WakeWordSettings.EXTRA_RESUME, false) && WakeWordSettings.enabled(this)) {
             startWakeWordService()
@@ -520,12 +528,9 @@ class MainActivity : FragmentActivity() {
         recognitionStateChanged = onStateChanged
         onStateChanged(true)
         val manager = speechModelManager
-        val modelId = manager.currentActiveModelId()
-            ?: manager.catalog.firstOrNull {
-                manager.states.value[it.id] == com.zero.assistant.core.ModelTransferState.Installed
-            }?.id
+        val modelId = manager.verifiedInstalledModelId()
         if (modelId == null) {
-            startAndroidSpeechRecognition("No offline Sherpa model is installed.")
+            finishRecognition("No offline Sherpa STT model is installed. Download a model from Voice Library.")
             return
         }
 
@@ -536,7 +541,10 @@ class MainActivity : FragmentActivity() {
                 runOnUiThread {
                     if (!recognitionActive) return@runOnUiThread
                     if (activated) startSherpaRecognition(manager)
-                    else startAndroidSpeechRecognition("The installed Sherpa model could not be loaded.")
+                    else finishRecognition(
+                        (manager.modelLoadState.value as? com.zero.assistant.stt.SttLoadState.Failed)?.message
+                            ?: "The installed Sherpa model could not be loaded.",
+                    )
                 }
             }
         } else {
@@ -552,68 +560,16 @@ class MainActivity : FragmentActivity() {
                 runOnUiThread {
                     if (recognitionActive) {
                         playAssistantFeedback(processing = true)
-                        finishRecognition(text)
+                        finishRecognition(text.ifBlank { "I didn't catch that. Please try again." })
                     }
                 }
             },
             onFailure = {
                 runOnUiThread {
-                    if (recognitionActive) startAndroidSpeechRecognition(it)
+                    if (recognitionActive) finishRecognition("Offline Sherpa STT failed: $it")
                 }
             },
         )
-    }
-
-    private fun startAndroidSpeechRecognition(sherpaIssue: String? = null) {
-        if (!recognitionActive) return
-        zeroSttManager?.stop()
-        recognitionStateMachine.begin("Android SpeechRecognizer")
-        recognitionStateMachine.listening("Android SpeechRecognizer")
-        try {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
-            androidSpeechRecognizer = recognizer
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() = Unit
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-                override fun onPartialResults(partialResults: Bundle?) = Unit
-                override fun onResults(results: Bundle?) {
-                    val text = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        ?.takeIf(String::isNotBlank)
-                    finishRecognition(text ?: "I didn't catch that. Please try again.")
-                }
-                override fun onError(error: Int) {
-                    val detail = when (error) {
-                        SpeechRecognizer.ERROR_AUDIO -> "audio capture failed"
-                        SpeechRecognizer.ERROR_CLIENT -> "the recognition service stopped"
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "microphone permission was denied"
-                        SpeechRecognizer.ERROR_NETWORK,
-                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "the recognition service is unavailable"
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no speech was recognized"
-                        else -> "recognition failed (code $error)"
-                    }
-                    finishRecognition("Android speech recognition $detail. " +
-                        (sherpaIssue?.let { "Offline fallback reason: $it" } ?: "Try again or type your command."))
-                }
-            })
-            val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            recognizer.startListening(request)
-        } catch (failure: Exception) {
-            finishRecognition(
-                "Android speech recognition could not start: ${failure.message ?: failure.javaClass.simpleName}. " +
-                    (sherpaIssue?.let { "Offline fallback reason: $it" } ?: "Try again or type your command."),
-            )
-        }
     }
 
     private fun playAssistantFeedback(processing: Boolean) {
@@ -631,11 +587,6 @@ class MainActivity : FragmentActivity() {
     private fun finishRecognition(message: String) {
         if (!recognitionActive) return
         recognitionActive = false
-        androidSpeechRecognizer?.let { recognizer ->
-            runCatching { recognizer.cancel() }
-            recognizer.destroy()
-        }
-        androidSpeechRecognizer = null
         zeroSttManager?.release()
         zeroSttManager = null
         val result = recognitionResult
@@ -821,10 +772,8 @@ private enum class PhoneHubTab(val label: String) { Keypad("Keypad"), Recents("R
 private fun isSpeechError(message: String): Boolean =
     listOf(
         "Offline speech",
-        "Android speech recognition",
-        "On-device speech recognition failed",
+        "Offline Sherpa STT",
         "The selected offline speech",
-        "The on-device speech service",
         "Microphone permission",
         "I couldn't",
         "I didn't",
@@ -833,8 +782,7 @@ private fun isSpeechError(message: String): Boolean =
 
 private fun isContinuousTalkSilence(message: String): Boolean =
     message.startsWith("I didn't catch that") ||
-        message.startsWith("On-device speech recognition failed (code ${SpeechRecognizer.ERROR_SPEECH_TIMEOUT})") ||
-        message.startsWith("On-device speech recognition failed (code ${SpeechRecognizer.ERROR_NO_MATCH})")
+        message.startsWith("Offline Sherpa STT failed:")
 
 private val chatSaver = listSaver<androidx.compose.runtime.snapshots.SnapshotStateList<ChatLine>, String>(
     save = { lines -> lines.flatMap { listOf(it.fromZero.toString(), it.text) } },
@@ -867,6 +815,9 @@ private fun ZeroApp(
     selectTtsVoice: (String) -> Boolean,
     voiceCommand: String?,
     onVoiceCommandConsumed: () -> Unit,
+    wakePipelineCommand: Boolean,
+    onWakePipelineCommandConsumed: () -> Unit,
+    wakePermissionRevision: Int,
     requestedPage: String?,
     onPageRequestConsumed: () -> Unit,
 ) {
@@ -954,6 +905,11 @@ private fun ZeroApp(
         mutableStateOf(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
     }
     var pendingWakeStart by remember { mutableStateOf(false) }
+    var wakePrecheckRunning by remember { mutableStateOf(false) }
+    var wakeSetupIssue by remember { mutableStateOf<String?>(null) }
+    var batteryPermissionDialog by remember { mutableStateOf(false) }
+    var awaitingBatteryReturn by remember { mutableStateOf(false) }
+    var permissionRevision by remember { mutableIntStateOf(0) }
     var pendingOnlineQuestion by remember { mutableStateOf<String?>(null) }
     var pendingOnlineContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
     var onlineRequestRunning by remember { mutableStateOf(false) }
@@ -996,15 +952,23 @@ private fun ZeroApp(
             wakeWordError = WakeWordSettings.error(context)
         }
     }
+    LaunchedEffect(wakeWordError) {
+        wakeWordError?.takeIf(String::isNotBlank)?.let { error ->
+            wakeSetupIssue = error
+            if (!WakeWordSettings.active(context)) wakeWordEnabled = false
+        }
+    }
 
     fun startBackgroundListening() {
-        WakeWordSettings.setEnabled(context, true)
+        WakeWordSettings.setEnabled(context, false)
         ForegroundServiceGuard.startMicrophone(
             context,
             Intent(context, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_START),
         ).onFailure { failure ->
-            WakeWordSettings.setActive(context, false, failure.message ?: "Android could not start the microphone service.")
-            notice = WakeWordSettings.error(context)
+            val reason = failure.message ?: "Android could not start the microphone service."
+            WakeWordSettings.setEnabled(context, false)
+            WakeWordSettings.setActive(context, false, reason)
+            wakeSetupIssue = reason
         }
     }
 
@@ -1043,21 +1007,66 @@ private fun ZeroApp(
     }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationsGranted = granted
+        permissionRevision++
         if (granted) reminderScheduler.rescheduleAll()
         if (pendingWakeStart) {
-            pendingWakeStart = false
-            if (granted) startBackgroundListening()
-            else {
+            if (!granted) {
+                pendingWakeStart = false
                 WakeWordSettings.setEnabled(context, false)
-                notice = "Notification permission is required for the persistent microphone controls. Background listening remains off."
+                val reason = "Notification permission is required for persistent microphone controls. Wake-word listening remains off."
+                WakeWordSettings.setActive(context, false, reason)
+                wakeSetupIssue = reason
             }
         } else if (!granted) notice = "Notifications are disabled. Reminders remain saved but Android won't display them."
     }
     fun requestWakeWordStart() {
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            pendingWakeStart = true
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else startBackgroundListening()
+        if (pendingWakeStart || wakePrecheckRunning) return
+        wakePrecheckRunning = true
+        wakeSetupIssue = null
+        aiRequestScope.launch {
+            val issue: String? = try {
+                withContext(Dispatchers.IO) {
+                    buildList {
+                        try {
+                            com.zero.assistant.wakeword.WakeWordAssets.ensureSherpaFiles(context)
+                            com.zero.assistant.wakeword.SherpaOnnxWakeWordDetector.verifyBundledModel(context)
+                        } catch (failure: Throwable) {
+                            add("Wake-word model is not ready: ${failure.message ?: failure.javaClass.simpleName}")
+                        }
+                        try {
+                            val sttModelId = modelManager.verifiedInstalledModelId()
+                            if (sttModelId == null) {
+                                add("No verified offline Sherpa STT model is installed.")
+                            } else if (!modelManager.activate(sttModelId)) {
+                                add(
+                                    (modelManager.modelLoadState.value as? com.zero.assistant.stt.SttLoadState.Failed)?.message
+                                        ?: "The installed Sherpa STT model could not initialize.",
+                                )
+                            }
+                        } catch (failure: Throwable) {
+                            add("Offline Sherpa STT validation failed: ${failure.message ?: failure.javaClass.simpleName}")
+                        } finally {
+                            modelManager.release()
+                        }
+                        if (humanoidTtsManager.installedVoices().isEmpty() && !voiceModelManager.isInstalled()) {
+                            add("No verified offline Sherpa TTS model is installed.")
+                        }
+                    }.takeIf { it.isNotEmpty() }?.joinToString("\n")
+                }
+            } catch (failure: Throwable) {
+                "Voice model pre-check failed: ${failure.message ?: failure.javaClass.simpleName}"
+            } finally {
+                wakePrecheckRunning = false
+            }
+            if (issue != null) {
+                WakeWordSettings.setEnabled(context, false)
+                WakeWordSettings.setActive(context, false, issue)
+                wakeSetupIssue = issue
+            } else {
+                pendingWakeStart = true
+                permissionRevision++
+            }
+        }
     }
     val plannerMicrophonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val callback = plannerVoiceCallback
@@ -1070,11 +1079,62 @@ private fun ZeroApp(
         if (!granted) notice = "Contacts permission was denied. ZERO did not search your contacts."
     }
     val wakeWordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissionRevision++
         if (granted) {
-            requestWakeWordStart()
+            if (!pendingWakeStart) requestWakeWordStart()
         } else {
-            notice = "Microphone permission was denied. Wake-word listening remains off."
+            pendingWakeStart = false
+            val reason = "Microphone permission was denied. Wake-word listening remains off."
+            WakeWordSettings.setEnabled(context, false)
+            WakeWordSettings.setActive(context, false, reason)
+            wakeSetupIssue = reason
         }
+    }
+    LaunchedEffect(pendingWakeStart, permissionRevision, wakePermissionRevision) {
+        if (!pendingWakeStart) return@LaunchedEffect
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            wakeWordPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return@LaunchedEffect
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return@LaunchedEffect
+        }
+        if (!com.zero.assistant.wakeword.BatteryOptimizationHelper.isIgnoring(context)) {
+            batteryPermissionDialog = true
+            return@LaunchedEffect
+        }
+        pendingWakeStart = false
+        startBackgroundListening()
+    }
+    DisposableEffect(awaitingBatteryReturn) {
+        if (!awaitingBatteryReturn) return@DisposableEffect onDispose {}
+        val activity = context as? android.app.Activity
+        val listener = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(resumed: android.app.Activity) {
+                if (resumed !== activity) return
+                awaitingBatteryReturn = false
+                permissionRevision++
+                if (!com.zero.assistant.wakeword.BatteryOptimizationHelper.isIgnoring(context)) {
+                    pendingWakeStart = false
+                    val reason = "Battery optimization exemption was not granted. Wake-word listening remains off."
+                    WakeWordSettings.setEnabled(context, false)
+                    WakeWordSettings.setActive(context, false, reason)
+                    wakeSetupIssue = reason
+                }
+            }
+            override fun onActivityCreated(activity: android.app.Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivityStopped(activity: android.app.Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        }
+        val application = context.applicationContext as android.app.Application
+        application.registerActivityLifecycleCallbacks(listener)
+        onDispose { application.unregisterActivityLifecycleCallbacks(listener) }
     }
     fun showResult(command: String, response: String, speakResponse: Boolean = true) {
         val parsed = LocalIntentParser(
@@ -1725,14 +1785,43 @@ private fun ZeroApp(
         else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
     }
-    LaunchedEffect(voiceCommand) {
+    LaunchedEffect(voiceCommand, wakePipelineCommand) {
         voiceCommand?.let {
             page = Page.Home
-            continuousTalkActive = true
-            continuousTalkRevision = 0
+            val isWakePipelineCommand = wakePipelineCommand
+            if (!isWakePipelineCommand) {
+                continuousTalkActive = true
+                continuousTalkRevision = 0
+            }
             conversationSession.completeIntent()
-            dispatchCommand(it) { continuousTalkRevision++ }
+            dispatchCommand(it) {
+                if (isWakePipelineCommand) {
+                    if (speechOutput) {
+                        aiRequestScope.launch {
+                            val began = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                                snapshotFlow { speechOutputStatus }
+                                    .first { it == SpeechOutputStatus.Speaking || it == SpeechOutputStatus.SpeakFailed }
+                            }
+                            if (began == SpeechOutputStatus.Speaking) {
+                                kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                                    snapshotFlow { speechOutputStatus }.first { it != SpeechOutputStatus.Speaking }
+                                }
+                            }
+                            context.sendBroadcast(
+                                Intent(WakeWordSettings.ACTION_COMMAND_COMPLETE).setPackage(context.packageName),
+                            )
+                        }
+                    } else {
+                        context.sendBroadcast(
+                            Intent(WakeWordSettings.ACTION_COMMAND_COMPLETE).setPackage(context.packageName),
+                        )
+                    }
+                } else {
+                    continuousTalkRevision++
+                }
+            }
             onVoiceCommandConsumed()
+            onWakePipelineCommandConsumed()
         }
     }
     LaunchedEffect(requestedPage) {
@@ -1833,9 +1922,7 @@ private fun ZeroApp(
                     importantNotifications = importantNotifications,
                     onToggleWakeWord = {
                         if (!wakeWordEnabled) {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                                wakeWordPermission.launch(Manifest.permission.RECORD_AUDIO)
-                            } else requestWakeWordStart()
+                            requestWakeWordStart()
                         } else {
                             stopBackgroundListening()
                             if (isListening) stopListening()
@@ -1914,11 +2001,11 @@ private fun ZeroApp(
                         WakeWordSettings.setPhrases(context, it)
                     },
                     onWakeWordEnabled = { enabled ->
-                        if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                            wakeWordPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        } else {
-                            if (enabled) requestWakeWordStart() else stopBackgroundListening()
-                            if (!enabled && isListening) stopListening()
+                        if (enabled) requestWakeWordStart() else {
+                            pendingWakeStart = false
+                            batteryPermissionDialog = false
+                            stopBackgroundListening()
+                            if (isListening) stopListening()
                         }
                     },
                     reducedMotion = reducedMotion,
@@ -2085,13 +2172,13 @@ private fun ZeroApp(
                 Page.Help -> TextPage(
                     Modifier.padding(padding),
                     "Help and troubleshooting",
-                    "Try commands like:\n\n• Open YouTube / YouTube kholo\n• Torch chalu karo / Torch band karo\n• Abhi kitne baje hain? / battery status\n• note buy milk\n• remind me to call Sam, then set its date and time in Planner\n• planner / notes\n• call followed by a phone number (ZERO asks you to confirm)\n\nTo enable background wake listening, open Settings, enable Background wake listening, and grant microphone and notification permissions. Keep the persistent ZERO notification visible; its Stop action ends microphone use. Sherpa recognizes the included English wake phrases. After a wake phrase, command transcription requires Android's on-device speech recognizer (Android 12+ with an offline recognizer installed).\n\nAndroid and device manufacturers may pause or stop microphone use because of battery management, privacy controls, force-stop, or reboot policy. After reboot, Android requires you to tap a notification and reopen ZERO before microphone capture resumes. Battery optimization guidance opens Android system settings. Speech transcripts and actions are handled locally; unsupported or sensitive commands may require review in ZERO.",
+                    "Try commands like:\n\n• Open YouTube / YouTube kholo\n• Torch chalu karo / Torch band karo\n• Abhi kitne baje hain? / battery status\n• note buy milk\n• remind me to call Sam, then set its date and time in Planner\n• planner / notes\n• call followed by a phone number (ZERO asks you to confirm)\n\nTo enable background wake listening, open Settings, enable Background wake listening, and grant microphone, notification, and battery-optimization permissions. Keep the persistent ZERO notification visible; its Stop action ends microphone use. Sherpa recognizes the included English wake phrases and an installed offline Sherpa STT model transcribes commands. Android and device manufacturers may pause or stop microphone use because of battery management, privacy controls, force-stop, or reboot policy. After reboot, Android requires you to tap a notification and reopen ZERO before microphone capture resumes. Speech transcripts and actions are handled locally; unsupported or sensitive commands may require review in ZERO.",
                     footer = {
                         TextButton(onClick = { commandGuideVisible = true }) { Text("Open interactive command guide") }
                     },
                 )
                 Page.Privacy -> PrivacyPolicyScreen(Modifier.padding(padding))
-                Page.Terms -> TextPage(Modifier.padding(padding), "Terms of Use", "ZERO is provided as-is for personal use. Speech recognition uses Sherpa keyword spotting for the included English wake phrases and Android's on-device recognizer for commands when available. Speech accuracy depends on language, microphone, device performance, and installed recognizer capabilities. Android TTS must have a compatible local voice installed. Optional online AI sends text to a provider only after confirmation and requires the user to configure and trust that provider; the provider's own terms and data handling apply. Reminder delivery may be delayed or suppressed by Android power management, notification permission, or force-stop. External app launches, flashlight hardware, and calls depend on the device. ZERO confirms a target number before direct-call permission; if permission or calling is unavailable, it opens the dialer for review.")
+                Page.Terms -> TextPage(Modifier.padding(padding), "Terms of Use", "ZERO is provided as-is for personal use. Speech recognition uses Sherpa keyword spotting for the included English wake phrases and an installed offline Sherpa STT model for commands. Speech accuracy depends on language, microphone, and device performance. Spoken output uses downloaded Sherpa voices or Edge-TTS when online. Optional online AI sends text to a provider only after confirmation and requires the user to configure and trust that provider; the provider's own terms and data handling apply. Reminder delivery may be delayed or suppressed by Android power management, notification permission, or force-stop. External app launches, flashlight hardware, and calls depend on the device. ZERO confirms a target number before direct-call permission; if permission or calling is unavailable, it opens the dialer for review.")
                 Page.About -> AboutScreen(
                     modifier = Modifier.padding(padding),
                     appVersion = BuildConfig.VERSION_NAME,
@@ -2107,6 +2194,74 @@ private fun ZeroApp(
                     commandGuideVisible = false
                     navigateTo(Page.Home)
                     runCommand(command)
+                },
+            )
+        }
+        if (batteryPermissionDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    batteryPermissionDialog = false
+                    pendingWakeStart = false
+                },
+                title = { Text("Allow screen-off wake listening") },
+                text = {
+                    Text("Android battery optimization can stop microphone monitoring while the screen is off. Allow ZERO-Assist to be exempt before wake listening starts.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        batteryPermissionDialog = false
+                        awaitingBatteryReturn = true
+                        try {
+                            com.zero.assistant.wakeword.BatteryOptimizationHelper.request(context)
+                        } catch (failure: Exception) {
+                            awaitingBatteryReturn = false
+                            pendingWakeStart = false
+                            val reason = failure.message
+                                ?: "Android could not open battery optimization settings."
+                            WakeWordSettings.setEnabled(context, false)
+                            WakeWordSettings.setActive(context, false, reason)
+                            wakeSetupIssue = reason
+                        }
+                    }) { Text("Continue") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        batteryPermissionDialog = false
+                        pendingWakeStart = false
+                        val reason = "Battery optimization exemption was declined. Wake-word listening remains off."
+                        WakeWordSettings.setEnabled(context, false)
+                        WakeWordSettings.setActive(context, false, reason)
+                        wakeSetupIssue = reason
+                    }) { Text("Not now") }
+                },
+            )
+        }
+        if (wakePrecheckRunning) {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Checking voice models") },
+                text = { Text("Verifying the bundled Sherpa wake model and installed offline Sherpa STT/TTS models.") },
+                confirmButton = {
+                    TextButton(onClick = {}, enabled = false) { Text("Checking…") }
+                },
+            )
+        }
+        wakeSetupIssue?.let { issue ->
+            val needsModels = issue.contains("model", ignoreCase = true)
+            AlertDialog(
+                onDismissRequest = { wakeSetupIssue = null },
+                title = { Text(if (needsModels) "Finish voice model setup" else "Wake-word activation failed") },
+                text = { Text(issue) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        wakeSetupIssue = null
+                        if (needsModels) navigateTo(Page.SpeechModels)
+                    }) { Text(if (needsModels) "Open Voice Library" else "OK") }
+                },
+                dismissButton = {
+                    if (needsModels) {
+                        TextButton(onClick = { wakeSetupIssue = null }) { Text("Later") }
+                    }
                 },
             )
         }
@@ -3062,13 +3217,13 @@ private fun HistoryScreen(modifier: Modifier, entries: List<HistoryEntry>, onCle
 }
 
 internal fun speechOutputStatusMessage(status: SpeechOutputStatus): String = when (status) {
-    SpeechOutputStatus.Initializing -> "Initializing the Android speech engine…"
+    SpeechOutputStatus.Initializing -> "Initializing the Sherpa/Edge speech engine…"
     is SpeechOutputStatus.Ready -> "Using an installed offline ${status.language.label} voice."
     is SpeechOutputStatus.ReadyWithVoice -> "Using installed offline ${status.voice.displayName} (${status.voice.languageTag})."
     is SpeechOutputStatus.LanguageUnavailable ->
-        "No offline ${status.language.label} voice is installed. Open Voice Library to install voice data from Android's speech engine."
-    SpeechOutputStatus.InitializationFailed -> "Android text-to-speech could not initialize. Check the installed TTS engine in Android Settings."
-    SpeechOutputStatus.SpeakFailed -> "The local TTS engine could not speak. Check its installed voice data in Android Settings."
+        "No offline ${status.language.label} Sherpa voice is installed. Open Voice Library to download one."
+    SpeechOutputStatus.InitializationFailed -> "Sherpa/Edge text-to-speech could not initialize. Check the selected voice in Voice Library."
+    SpeechOutputStatus.SpeakFailed -> "Sherpa/Edge speech output failed. Check the selected voice and network connection."
     SpeechOutputStatus.Speaking -> "ZERO is speaking with the installed local voice."
     SpeechOutputStatus.Closed -> "Speech output is stopped."
 }

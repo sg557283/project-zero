@@ -121,32 +121,50 @@ internal fun VoiceLibraryScreen(
                     val state = sttStates[model.id]
                     val installed = state is ModelTransferState.Installed
                     val active = activeSttModelId == model.id
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(model.name, style = MaterialTheme.typography.titleSmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(model.name, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${model.language} · ${model.sizeLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (!installed) {
+                                Button(
+                                    onClick = { sttManager.download(model.id) },
+                                    enabled = state !is ModelTransferState.Downloading,
+                                ) {
+                                    Text(if (state is ModelTransferState.Downloading) "Downloading" else "Download")
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch(Dispatchers.IO) {
+                                            sttManager.activate(model.id)
+                                        }
+                                    },
+                                    enabled = !active,
+                                ) {
+                                    Text(if (active) "Active" else "Use")
+                                }
+                            }
+                        }
+                        if (state is ModelTransferState.Downloading) {
+                            val progress = if (state.totalBytes > 0L) {
+                                (state.receivedBytes.toFloat() / state.totalBytes).coerceIn(0f, 1f)
+                            } else 0f
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                             Text(
-                                "${model.language} · ${model.sizeLabel}",
+                                "${(progress * 100).toInt()}% · ${formatMegabytes(state.receivedBytes)} / ${formatMegabytes(state.totalBytes)} MB",
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                        }
-                        if (!installed) {
-                            Button(onClick = { sttManager.download(model.id) }) {
-                                Text(if (state is ModelTransferState.Downloading) "Downloading" else "Download")
-                            }
-                        } else {
-                            Button(
-                                onClick = {
-                                    coroutineScope.launch(Dispatchers.IO) {
-                                        sttManager.activate(model.id)
-                                    }
-                                },
-                                enabled = !active,
-                            ) {
-                                Text(if (active) "Active" else "Use")
-                            }
                         }
                     }
                 }

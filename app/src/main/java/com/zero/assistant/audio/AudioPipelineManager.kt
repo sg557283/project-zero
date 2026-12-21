@@ -43,18 +43,25 @@ class AudioPipelineManager(
     private val wakeWord: PipelineWakeWord,
     private val speechToText: PipelineSpeechToText,
     private val textToSpeech: PipelineTextToSpeech,
+    private val onCommandRecognized: (String) -> Unit = { text ->
+        textToSpeech.speak(text, {}, {})
+    },
+    private val onPipelineError: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val scope = CoroutineScope(Dispatchers.Main.immediate + Job())
     private val transitionLock = Mutex()
     private var focusRequest: AudioFocusRequest? = null
+    private var started = false
     @Volatile var state = AudioPipelineState.IDLE_WAKE_WORD
         private set
 
     fun start() {
         scope.launch {
             transitionLock.withLock {
+                if (started) return@withLock
+                started = true
                 state = AudioPipelineState.RESUME_IDLE
                 abandonFocus()
                 wakeWord.start(::onWakeWordDetected)
@@ -81,18 +88,26 @@ class AudioPipelineManager(
                         scope.launch {
                             transitionLock.withLock {
                                 if (state != AudioPipelineState.LISTENING_COMMAND) return@withLock
+                                if (result.isBlank()) {
+                                    state = AudioPipelineState.RESUME_IDLE
+                                    speechToText.stop()
+                                    speechToText.release()
+                                    abandonFocus()
+                                    wakeWord.start(::onWakeWordDetected)
+                                    state = AudioPipelineState.IDLE_WAKE_WORD
+                                    return@withLock
+                                }
                                 state = AudioPipelineState.SPEAKING_TTS
                                 speechToText.stop()
                                 speechToText.release()
-                                textToSpeech.speak(
-                                    result,
-                                    onComplete = { scope.launch { resumeIdle() } },
-                                    onFailure = { scope.launch { resumeIdle() } },
-                                )
+                                onCommandRecognized(result)
                             }
                         }
                     },
-                    onFailure = { scope.launch { resumeIdle() } },
+                    onFailure = {
+                        onPipelineError(it)
+                        scope.launch { resumeIdle() }
+                    },
                 )
             }
         }
@@ -121,6 +136,7 @@ class AudioPipelineManager(
     fun pause() {
         scope.launch {
             transitionLock.withLock {
+                started = false
                 state = AudioPipelineState.RESUME_IDLE
                 wakeWord.stop()
                 speechToText.stop()
@@ -133,6 +149,8 @@ class AudioPipelineManager(
     fun resume() {
         scope.launch {
             transitionLock.withLock {
+                if (started) return@withLock
+                started = true
                 state = AudioPipelineState.RESUME_IDLE
                 abandonFocus()
                 wakeWord.start(::onWakeWordDetected)
@@ -144,6 +162,7 @@ class AudioPipelineManager(
     fun close() {
         scope.launch {
             transitionLock.withLock {
+                started = false
                 wakeWord.release()
                 speechToText.release()
                 textToSpeech.release()

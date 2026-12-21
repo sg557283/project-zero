@@ -13,8 +13,6 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -27,6 +25,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 class HumanoidTtsManager(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
@@ -38,7 +40,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
     private val operationLock = Any()
     private val transferStates = ConcurrentHashMap<String, MutableStateFlow<VoiceModelTransferState>>()
     private val cancelled = AtomicBoolean(false)
-    @Volatile private var activeConnection: HttpURLConnection? = null
+    @Volatile private var activeConnection: Call? = null
     @Volatile private var activeOperationId: String? = null
     @Volatile private var closed = false
 
@@ -121,7 +123,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
         if (activeOperationId != spec.voiceId) return false
         cancelled.set(true)
-        activeConnection?.disconnect()
+        activeConnection?.cancel()
         return true
     }
 
@@ -162,7 +164,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
     override fun close() {
         closed = true
         cancelled.set(true)
-        activeConnection?.disconnect()
+        activeConnection?.cancel()
         executor.shutdownNow()
     }
 
@@ -194,68 +196,47 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                 VoiceModelTransferState.Failed(failure.message ?: "Voice download or installation failed.")
             }
         } finally {
-            activeConnection?.disconnect()
+            activeConnection?.cancel()
             activeConnection = null
             synchronized(operationLock) { activeOperationId = null }
         }
     }
 
     private fun downloadArchive(spec: HumanoidVoiceSpec, cacheFile: File) {
-        val connection = openHttpsConnection(spec.downloadUrl)
-        activeConnection = connection
+        val source = requireNotNull(spec.downloadUrl.toHttpUrlOrNull()) { "Voice model URL is invalid." }
+        check(source.isHttps) { "Voice model source must use HTTPS." }
+        val call = httpClient.newCall(Request.Builder().url(source).get().build())
+        activeConnection = call
         try {
-            check(connection.responseCode == HttpURLConnection.HTTP_OK) {
-                "Voice model server returned HTTP ${connection.responseCode}."
-            }
-            val announcedLength = connection.contentLengthLong
-            if (announcedLength >= 0L) {
-                check(announcedLength == spec.archiveSizeBytes) { "Voice model size did not match the catalog." }
-            }
-            var received = 0L
-            FileOutputStream(cacheFile).use { output ->
-                BufferedInputStream(connection.inputStream).use { input ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        checkCancelled()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        received += count
-                        check(received <= spec.archiveSizeBytes) { "Voice model download exceeded the catalog size." }
-                        output.write(buffer, 0, count)
-                        stateFlow(spec).value = VoiceModelTransferState.Downloading(received, spec.archiveSizeBytes)
+            call.execute().use { response ->
+                check(response.request.url.isHttps) { "Voice model redirects must use HTTPS." }
+                check(response.code == 200) { "Voice model server returned HTTP ${response.code}." }
+                val body = requireNotNull(response.body) { "Voice model server returned an empty body." }
+                val announcedLength = body.contentLength()
+                if (announcedLength >= 0L) {
+                    check(announcedLength == spec.archiveSizeBytes) { "Voice model size did not match the catalog." }
+                }
+                var received = 0L
+                FileOutputStream(cacheFile).use { output ->
+                    BufferedInputStream(body.byteStream()).use { input ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            checkCancelled()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            received += count
+                            check(received <= spec.archiveSizeBytes) { "Voice model download exceeded the catalog size." }
+                            output.write(buffer, 0, count)
+                            stateFlow(spec).value = VoiceModelTransferState.Downloading(received, spec.archiveSizeBytes)
+                        }
+                        output.fd.sync()
                     }
-                    output.fd.sync()
                 }
             }
         } finally {
-            connection.disconnect()
+            call.cancel()
             activeConnection = null
         }
-    }
-
-    private fun openHttpsConnection(source: String): HttpURLConnection {
-        var nextUrl = source
-        repeat(MAX_REDIRECTS + 1) { redirect ->
-            val url = URL(nextUrl)
-            check(url.protocol == "https") { "Voice model source must use HTTPS." }
-            val connection = url.openConnection() as? HttpURLConnection
-                ?: error("Voice model source did not return an HTTP connection.")
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
-            val code = connection.responseCode
-            if (code in REDIRECT_CODES) {
-                val location = connection.getHeaderField("Location")
-                connection.disconnect()
-                check(redirect < MAX_REDIRECTS && !location.isNullOrBlank()) {
-                    "Too many or invalid voice model redirects."
-                }
-                nextUrl = URL(url, location).toString()
-            } else {
-                return connection
-            }
-        }
-        error("Too many voice model redirects.")
     }
 
     private fun installArchive(spec: HumanoidVoiceSpec, archive: File) {
@@ -355,8 +336,8 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
             directory.listFiles().orEmpty().any {
                 it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L
             } &&
-            File(directory, "tokens.txt").isFile &&
-            File(directory, "espeak-ng-data").isDirectory
+            File(directory, "tokens.txt").let { it.isFile && it.length() > 0L } &&
+            File(directory, "espeak-ng-data").let { it.isDirectory && it.listFiles()?.isNotEmpty() == true }
 
     private fun modelDirectory(spec: HumanoidVoiceSpec): File = File(modelRoot, spec.modelId)
 
@@ -412,9 +393,11 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         private const val MIN_FREE_SPACE_BYTES = 64L * MIB
         private const val MAX_EXTRACTED_BYTES = 256L * MIB
         private const val MAX_ARCHIVE_ENTRIES = 20_000
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
-        private const val MAX_REDIRECTS = 5
-        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val httpClient = OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .build()
     }
 }

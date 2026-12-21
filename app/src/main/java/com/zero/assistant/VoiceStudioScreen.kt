@@ -41,7 +41,7 @@ internal fun VoiceStudioScreen(
     val context = LocalContext.current
     var text by remember { mutableStateOf("") }
     var listening by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Recognition uses Android's on-device speech recognizer when available.") }
+    var status by remember { mutableStateOf("Recognition uses the selected offline Sherpa model.") }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
             listening = false

@@ -17,8 +17,6 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -29,6 +27,10 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 class ModelDownloadManager(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
@@ -40,7 +42,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     private val lock = Object()
     private val cancelled = AtomicBoolean(false)
     @Volatile private var paused = false
-    @Volatile private var activeConnection: HttpURLConnection? = null
+    @Volatile private var activeConnection: Call? = null
     @Volatile private var closed = false
 
     private val mutableState = MutableStateFlow<VoiceModelTransferState>(initialState())
@@ -81,7 +83,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     fun pause() {
         if (state.value !is VoiceModelTransferState.Downloading) return
         paused = true
-        activeConnection?.disconnect()
+        activeConnection?.cancel()
         mutableState.value = VoiceModelTransferState.Paused
     }
 
@@ -95,7 +97,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     fun cancel() {
         cancelled.set(true)
         paused = false
-        activeConnection?.disconnect()
+        activeConnection?.cancel()
         synchronized(lock) { lock.notifyAll() }
     }
 
@@ -160,7 +162,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                 mutableState.value = VoiceModelTransferState.Failed(failure.message ?: "Voice model download or installation failed.")
             }
         } finally {
-            activeConnection?.disconnect()
+            activeConnection?.cancel()
             activeConnection = null
         }
     }
@@ -171,68 +173,59 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         while (received < spec.archiveSizeBytes) {
             waitIfPaused()
             checkCancelled()
-            var connection: HttpURLConnection? = null
+            var call: Call? = null
             try {
-                connection = openHttpsConnection(spec.downloadUrl, received)
-                activeConnection = connection
-                val expectedCode = if (received == 0L) HttpURLConnection.HTTP_OK else HttpURLConnection.HTTP_PARTIAL
-                check(connection.responseCode == expectedCode) { "Download server did not support safe resume (HTTP ${connection.responseCode})." }
-                if (received > 0) {
-                    val range = connection.getHeaderField("Content-Range")
-                    check(range?.startsWith("bytes $received-") == true) { "Download resume started at an unexpected byte." }
-                }
-                val announcedLength = connection.contentLengthLong
-                if (announcedLength >= 0) {
-                    check(received + announcedLength <= spec.archiveSizeBytes) { "Download exceeded the catalog size." }
-                }
-                FileOutputStream(cacheFile, received > 0).use { output ->
-                    BufferedInputStream(connection.inputStream).use { input ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        while (true) {
-                            checkCancelled()
-                            if (paused) break
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            received += count
-                            check(received <= spec.archiveSizeBytes) { "Download exceeded the catalog size." }
-                            output.write(buffer, 0, count)
-                            output.flush()
-                            mutableState.value = VoiceModelTransferState.Downloading(received, spec.archiveSizeBytes)
+                val source = requireNotNull(spec.downloadUrl.toHttpUrlOrNull()) { "Voice model URL is invalid." }
+                check(source.isHttps) { "Voice model source must use HTTPS." }
+                val request = Request.Builder()
+                    .url(source)
+                    .apply { if (received > 0L) header("Range", "bytes=$received-") }
+                    .get()
+                    .build()
+                call = httpClient.newCall(request)
+                activeConnection = call
+                call.execute().use { response ->
+                    check(response.request.url.isHttps) { "Voice model redirects must use HTTPS." }
+                    val expectedCode = if (received == 0L) 200 else 206
+                    check(response.code == expectedCode) {
+                        "Download server did not support safe resume (HTTP ${response.code})."
+                    }
+                    if (received > 0) {
+                        val range = response.header("Content-Range")
+                        check(range?.startsWith("bytes $received-") == true) {
+                            "Download resume started at an unexpected byte."
                         }
-                        output.fd.sync()
+                    }
+                    val body = requireNotNull(response.body) { "Voice model server returned an empty body." }
+                    val announcedLength = body.contentLength()
+                    if (announcedLength >= 0) {
+                        check(received + announcedLength <= spec.archiveSizeBytes) { "Download exceeded the catalog size." }
+                    }
+                    FileOutputStream(cacheFile, received > 0).use { output ->
+                        BufferedInputStream(body.byteStream()).use { input ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                checkCancelled()
+                                if (paused) break
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                received += count
+                                check(received <= spec.archiveSizeBytes) { "Download exceeded the catalog size." }
+                                output.write(buffer, 0, count)
+                                output.flush()
+                                mutableState.value = VoiceModelTransferState.Downloading(received, spec.archiveSizeBytes)
+                            }
+                            output.fd.sync()
+                        }
                     }
                 }
             } catch (failure: Exception) {
                 if (!paused) throw failure
             } finally {
-                connection?.disconnect()
+                call?.cancel()
                 activeConnection = null
             }
         }
-    }
-
-    private fun openHttpsConnection(source: String, offset: Long): HttpURLConnection {
-        var nextUrl = source
-        repeat(MAX_REDIRECTS + 1) { redirect ->
-            val url = URL(nextUrl)
-            check(url.protocol == "https") { "Voice model source must use HTTPS." }
-            val connection = url.openConnection() as? HttpURLConnection
-                ?: error("Voice model source did not return an HTTP connection.")
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
-            if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
-            val code = connection.responseCode
-            if (code in REDIRECT_CODES) {
-                val location = connection.getHeaderField("Location")
-                connection.disconnect()
-                check(redirect < MAX_REDIRECTS && !location.isNullOrBlank()) { "Too many or invalid download redirects." }
-                nextUrl = URL(url, location).toString()
-            } else {
-                return connection
-            }
-        }
-        error("Too many download redirects.")
     }
 
     private fun installArchive(spec: VoiceModelSpec) {
@@ -326,10 +319,12 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
 
     private fun validModelDirectory(directory: File): Boolean =
         directory.isDirectory &&
-            (File(directory, "model.onnx").isFile || File(directory, "model.int8.onnx").isFile) &&
-            File(directory, "voices.bin").isFile &&
-            File(directory, "tokens.txt").isFile &&
-            File(directory, "espeak-ng-data").isDirectory &&
+            listOf("model.onnx", "model.int8.onnx").any {
+                File(directory, it).let { model -> model.isFile && model.length() > 0L }
+            } &&
+            File(directory, "voices.bin").let { it.isFile && it.length() > 0L } &&
+            File(directory, "tokens.txt").let { it.isFile && it.length() > 0L } &&
+            File(directory, "espeak-ng-data").let { it.isDirectory && it.listFiles()?.isNotEmpty() == true } &&
             File(directory, "lexicon-us-en.txt").isFile &&
             File(directory, "lexicon-gb-en.txt").isFile &&
             File(directory, "lexicon-zh.txt").isFile
@@ -384,7 +379,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         closed = true
         cancelled.set(true)
         paused = false
-        activeConnection?.disconnect()
+        activeConnection?.cancel()
         synchronized(lock) { lock.notifyAll() }
         executor.shutdownNow()
     }
@@ -398,10 +393,12 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         private const val MIN_FREE_SPACE_BYTES = 64L * MIB
         private const val MAX_EXTRACTED_BYTES = 700L * MIB
         private const val MAX_ARCHIVE_ENTRIES = 20_000
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
-        private const val MAX_REDIRECTS = 5
-        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val httpClient = OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .build()
 
         private fun kokoroSpeakers(): List<Pair<String, Int>> = buildList {
             KokoroSpeakerCatalog.english.forEach { add(it.name to it.speakerId) }

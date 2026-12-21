@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.zero.assistant.wakeword.ZeroWakeWordService
+import com.zero.assistant.wakeword.BatteryOptimizationHelper
 
 internal object ZeroStartupManager {
     fun startWakeWordServiceIfEnabled(context: Context): Boolean {
@@ -20,6 +21,15 @@ internal object ZeroStartupManager {
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             WakeWordSettings.setActive(appContext, false, "Notification permission is required to show listening controls.")
+            return false
+        }
+        if (!BatteryOptimizationHelper.isIgnoring(appContext)) {
+            WakeWordSettings.setEnabled(appContext, false)
+            WakeWordSettings.setActive(
+                appContext,
+                false,
+                "Battery optimization exemption is required to resume screen-off wake listening.",
+            )
             return false
         }
         return ForegroundServiceGuard.startMicrophone(

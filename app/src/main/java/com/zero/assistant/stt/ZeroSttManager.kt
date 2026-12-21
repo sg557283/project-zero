@@ -21,8 +21,6 @@ import com.zero.assistant.core.ModelTransferState
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +29,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 data class SttModelSpec(
     val id: String,
@@ -63,9 +65,11 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     private val mutableLoadState = MutableStateFlow<SttLoadState>(SttLoadState.Idle)
     val modelLoadState: StateFlow<SttLoadState> = mutableLoadState.asStateFlow()
     private var activeRuntime: Runtime? = null
+    private var activeRuntimeModelId: String? = null
     private var activeAudioRecord: AudioRecord? = null
     private var captureThread: Thread? = null
     private val active = AtomicBoolean(false)
+    @Volatile private var activeDownloadCall: Call? = null
     @Volatile private var closed = false
 
     val catalog: List<SttModelSpec> = listOf(
@@ -100,7 +104,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
 
     init {
         mutableStates.value = catalog.associate { spec ->
-            spec.id to if (modelDirectory(spec.id).isDirectory) {
+            spec.id to if (validateModelDirectory(modelDirectory(spec.id), spec.id)) {
                 ModelTransferState.Installed
             } else {
                 ModelTransferState.Idle
@@ -110,8 +114,10 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
 
     fun download(modelId: String): Boolean {
         val spec = catalog.firstOrNull { it.id == modelId } ?: return false
-        if (closed || modelDirectory(modelId).isDirectory) return false
-        mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Downloading(0L, 0L))
+        if (closed || validateModelDirectory(modelDirectory(modelId), modelId)) return false
+        mutableStates.value = mutableStates.value + (
+            modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
+        )
         return try {
             executor.execute { downloadAndInstall(spec) }
             true
@@ -129,7 +135,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
         if (closed) return false
         modelDirectory(modelId).deleteRecursively()
         mutableStates.value = mutableStates.value + (
-            modelId to ModelTransferState.Downloading(0L, 0L)
+        modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
         )
         return try {
             executor.execute { downloadAndInstall(spec) }
@@ -140,17 +146,18 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     }
 
     fun activate(modelId: String): Boolean {
-        if (closed || !modelDirectory(modelId).isDirectory) return false
+        if (closed || !validateModelDirectory(modelDirectory(modelId), modelId)) return false
         mutableLoadState.value = SttLoadState.Loading(modelId)
         return try {
             releaseRuntime()
             activeRuntime = createRuntime(modelDirectory(modelId), modelId)
+            activeRuntimeModelId = modelId
             preferences.edit().putString(ACTIVE_MODEL, modelId).commit().also { saved ->
                 if (saved) mutableActiveModelId.value = modelId
             }
             mutableLoadState.value = SttLoadState.Ready(modelId)
             true
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             mutableLoadState.value = SttLoadState.Failed(
                 modelId,
                 failure.message ?: "STT model could not be loaded.",
@@ -162,7 +169,21 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     fun currentActiveModelId(): String? = mutableActiveModelId.value
 
     fun diagnosticModelDirectory(): File? =
-        mutableActiveModelId.value?.let(::modelDirectory)?.takeIf(File::isDirectory)
+        mutableActiveModelId.value?.let { id ->
+            modelDirectory(id).takeIf { validateModelDirectory(it, id) }
+        }
+
+    fun hasVerifiedInstalledModel(): Boolean =
+        verifiedInstalledModelId() != null
+
+    fun verifiedInstalledModelId(): String? {
+        mutableActiveModelId.value?.let { id ->
+            if (validateModelDirectory(modelDirectory(id), id)) return id
+        }
+        return catalog.firstOrNull { spec ->
+            validateModelDirectory(modelDirectory(spec.id), spec.id)
+        }?.id
+    }
 
     fun loadActiveModel(onComplete: (Result<Unit>) -> Unit) {
         val modelId = mutableActiveModelId.value
@@ -190,14 +211,14 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     override fun start(onResult: (String) -> Unit, onFailure: (String) -> Unit) {
         if (active.getAndSet(true)) return
         try {
-            val runtime = activeRuntime ?: run {
-                val modelId = mutableActiveModelId.value
-                    ?: throw IllegalStateException("Select a downloaded STT model.")
+            val modelId = verifiedInstalledModelId()
+                ?: throw IllegalStateException("No verified offline Sherpa STT model is installed.")
+            if (activeRuntimeModelId != modelId) {
                 check(activate(modelId)) { "STT model could not be activated." }
-                requireNotNull(activeRuntime)
             }
+            val runtime = requireNotNull(activeRuntime)
             startCapture(runtime, onResult, onFailure)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             active.set(false)
             onFailure(failure.message ?: "STT could not start.")
         }
@@ -219,23 +240,42 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
+        activeDownloadCall?.cancel()
         release()
         executor.shutdownNow()
     }
 
     private fun downloadAndInstall(spec: SttModelSpec) {
         val archive = File(cacheRoot, "${spec.id}.tar.bz2.part")
-        var connection: HttpURLConnection? = null
         try {
             check(cacheRoot.exists() || cacheRoot.mkdirs()) { "Could not create STT cache." }
-            connection = URL(spec.downloadUrl).openConnection() as HttpURLConnection
-            connection?.connectTimeout = CONNECT_TIMEOUT_MS
-            connection?.readTimeout = READ_TIMEOUT_MS
-            check(connection?.responseCode == HttpURLConnection.HTTP_OK) {
-                "STT model server returned HTTP ${connection?.responseCode}."
-            }
-            BufferedInputStream(requireNotNull(connection).inputStream).use { input ->
-                FileOutputStream(archive).use { output -> input.copyTo(output) }
+            check(!closed) { "STT model manager is closed." }
+            val source = requireNotNull(spec.downloadUrl.toHttpUrlOrNull()) { "STT model URL is invalid." }
+            check(source.isHttps) { "STT model source must use HTTPS." }
+            val call = httpClient.newCall(Request.Builder().url(source).get().build())
+            activeDownloadCall = call
+            call.execute().use { response ->
+                check(response.request.url.isHttps) { "STT model redirects must use HTTPS." }
+                check(response.code == 200) { "STT model server returned HTTP ${response.code}." }
+                val body = requireNotNull(response.body) { "STT model server returned an empty body." }
+                val totalBytes = body.contentLength().takeIf { it > 0L }
+                    ?: expectedArchiveBytes(spec)
+                var receivedBytes = 0L
+                BufferedInputStream(body.byteStream()).use { input ->
+                    FileOutputStream(archive).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            check(!closed) { "STT model manager is closed." }
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            receivedBytes += count
+                            output.write(buffer, 0, count)
+                            mutableStates.value = mutableStates.value + (
+                                spec.id to ModelTransferState.Downloading(receivedBytes, totalBytes)
+                            )
+                        }
+                    }
+                }
             }
             extractArchive(spec, archive)
             mutableStates.value = mutableStates.value + (
@@ -246,7 +286,8 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                 spec.id to ModelTransferState.Failed(failure.message ?: "STT model download failed.")
             )
         } finally {
-            connection?.disconnect()
+            activeDownloadCall?.cancel()
+            activeDownloadCall = null
             archive.delete()
         }
     }
@@ -283,9 +324,15 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
         val tokens = files.firstOrNull { it.name == "tokens.txt" }
         val encoders = files.filter { it.name.contains("encoder", ignoreCase = true) && it.extension == "onnx" }
         val decoders = files.filter { it.name.contains("decoder", ignoreCase = true) && it.extension == "onnx" }
-        if (tokens == null || encoders.isEmpty() || decoders.isEmpty()) return false
+        if (tokens == null || tokens.length() <= 0L ||
+            encoders.none { it.length() > 0L } ||
+            decoders.none { it.length() > 0L }
+        ) return false
         if (modelId.contains("streaming")) {
-            return files.any { it.name.contains("joiner", ignoreCase = true) && it.extension == "onnx" }
+            return files.any {
+                it.name.contains("joiner", ignoreCase = true) &&
+                    it.extension == "onnx" && it.length() > 0L
+            }
         }
         return true
     }
@@ -434,7 +481,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
             stream.acceptWaveform(samples.toFloatArray(), SAMPLE_RATE)
             runtime.recognizer.decode(stream)
             val text = runtime.recognizer.getResult(stream).text.trim()
-            if (text.isNotBlank()) onResult(text)
+            onResult(text)
         } finally {
             stream.release()
         }
@@ -443,9 +490,15 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     private fun releaseRuntime() {
         activeRuntime?.close()
         activeRuntime = null
+        activeRuntimeModelId = null
     }
 
     private fun modelDirectory(modelId: String): File = File(modelRoot, modelId)
+
+    private fun expectedArchiveBytes(spec: SttModelSpec): Long =
+        (spec.sizeLabel.substringBefore(' ').toDoubleOrNull() ?: 0.0).let {
+            (it * MIB).toLong()
+        }
 
     private sealed interface Runtime : AutoCloseable
 
@@ -462,8 +515,12 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
         const val FRAME_SIZE = 512
         private const val PREFERENCES = "zero_stt"
         private const val ACTIVE_MODEL = "active_model"
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
+        private val httpClient = OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .build()
         private const val MAX_OFFLINE_CAPTURE_MS = 12_000L
         private const val MIB = 1024L * 1024L
     }

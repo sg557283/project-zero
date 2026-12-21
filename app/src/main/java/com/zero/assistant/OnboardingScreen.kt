@@ -44,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -133,7 +132,11 @@ internal fun OnboardingScreen(
         Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("ZERO setup", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "ZERO setup",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(8.dp))
             androidx.compose.foundation.layout.Box(
@@ -147,13 +150,13 @@ internal fun OnboardingScreen(
             Text(
                 "ZERO",
                 style = MaterialTheme.typography.headlineMedium,
-                color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color.White else Color(0xFF05070B),
+                color = MaterialTheme.colorScheme.onBackground,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
                 letterSpacing = 1.sp,
             )
         }
-        Text("Version 17.07.2007", style = MaterialTheme.typography.labelLarge)
-        Text("Made By Love ❤️ @Shree", style = MaterialTheme.typography.labelMedium)
+        Text("Version 17.07.2007", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+        Text("Made By Love ❤️ @Shree", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
         LinearProgressIndicator(
             progress = { (step + 1) / SETUP_STEP_COUNT.toFloat() },
             modifier = Modifier.fillMaxWidth(),
@@ -177,7 +180,7 @@ internal fun OnboardingScreen(
                     item { Text("Offline voice", style = MaterialTheme.typography.titleMedium) }
                     if (voices.isEmpty()) {
                         item {
-                            Text("No offline TTS voices are currently reported by Android. ZERO will use its local fallback when available; install voice data from Voice Library later.")
+                            Text("No offline Sherpa TTS voices are installed yet. Download a voice from Voice Library before enabling background wake listening.")
                         }
                     } else {
                         items(voices, key = { "voice:${it.id}" }) { voice ->
@@ -220,7 +223,13 @@ internal fun OnboardingScreen(
                     }
                 }
                 2 -> {
-                    item { Text("Choose your quick triggers", style = MaterialTheme.typography.titleMedium) }
+                    item {
+                        Text(
+                            "Choose your quick triggers",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
                     item {
                         SetupSwitch("Back-tap sequence", "2 taps: scanner · 3 taps: camera · 4 taps: torch", backTapsEnabled) { enabled ->
                             backTapsEnabled = enabled
@@ -370,7 +379,7 @@ private fun SetupSwitch(title: String, description: String, checked: Boolean, on
     Card {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
@@ -384,7 +393,12 @@ private fun TriggerActionSelector(trigger: AssistantTrigger, enabled: Boolean) {
     var selected by remember(trigger) { mutableStateOf(AssistantActionSettings.actionFor(context, trigger)) }
     var expanded by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(trigger.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Text(
+            trigger.label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
         TextButton(onClick = { expanded = true }, enabled = enabled) { Text(selected.label) }
         androidx.compose.material3.DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             AssistantAction.entries.forEach { action ->

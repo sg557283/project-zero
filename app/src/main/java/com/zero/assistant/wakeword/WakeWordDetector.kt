@@ -22,6 +22,7 @@ interface WakeWordDetector : AutoCloseable {
 abstract class AudioRecordWakeWordDetector(
     context: Context,
     private val engineName: String,
+    private val onFrameProcessed: () -> Unit = {},
 ) : WakeWordDetector {
     private val running = AtomicBoolean(false)
     private var record: AudioRecord? = null
@@ -52,6 +53,7 @@ abstract class AudioRecordWakeWordDetector(
                     while (running.get()) {
                         val count = audioRecord.read(frame, 0, frame.size)
                         if (count <= 0) continue
+                        onFrameProcessed()
                         if (runtime.process(frame)) {
                             running.set(false)
                             onDetected()
@@ -97,8 +99,10 @@ abstract class AudioRecordWakeWordDetector(
     }
 }
 
-class SherpaOnnxWakeWordDetector(context: Context) :
-    AudioRecordWakeWordDetector(context, "Sherpa-ONNX") {
+class SherpaOnnxWakeWordDetector(
+    context: Context,
+    onFrameProcessed: () -> Unit = {},
+) : AudioRecordWakeWordDetector(context, "Sherpa-ONNX", onFrameProcessed) {
     private val appContext = context.applicationContext
 
     override fun initialize(): DetectorRuntime {
@@ -126,7 +130,12 @@ class SherpaOnnxWakeWordDetector(context: Context) :
                 numTrailingBlanks = 1,
             ),
         )
-        return SherpaRuntime(spotter, spotter.createStream())
+        return try {
+            SherpaRuntime(spotter, spotter.createStream())
+        } catch (failure: Throwable) {
+            spotter.release()
+            throw failure
+        }
     }
 
     override fun DetectorRuntime.process(frame: ShortArray): Boolean {

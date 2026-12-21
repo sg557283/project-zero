@@ -433,7 +433,7 @@ internal fun CapsuleSettingsScreen(
                     SettingsPanel {
                         Text("Speech Engine", fontWeight = FontWeight.Bold)
                         Text(
-                            "Android offline TTS · optional Sherpa/Kokoro · ${speechOutputStatusMessage(speechOutputStatus)}",
+                            "Sherpa offline TTS · Edge-TTS online · ${speechOutputStatusMessage(speechOutputStatus)}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -477,8 +477,8 @@ internal fun CapsuleSettingsScreen(
                         TextButton(onClick = onStopSpeech, enabled = speechEngineReady) { Text("Stop") }
                     }
                     SettingsFeatureCard(
-                        "Android On-device Recognition",
-                        "Voice commands use Android's on-device recognizer when available. Typed commands always work.",
+                        "Sherpa Offline Recognition",
+                        "Voice commands use the selected offline Sherpa model. Typed commands always work.",
                         "MODELS",
                         onClick = { onNavigate(Page.SpeechModels) },
                     )

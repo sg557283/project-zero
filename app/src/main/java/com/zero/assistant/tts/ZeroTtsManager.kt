@@ -14,8 +14,6 @@ import com.zero.assistant.data.HumanoidTtsManager
 import com.zero.assistant.data.KokoroTtsSession
 import com.zero.assistant.data.ModelDownloadManager
 import com.zero.assistant.data.PiperTtsSession
-import com.zero.assistant.network.UniversalAiClient
-import com.zero.assistant.network.UniversalPcmAudio
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
@@ -27,7 +25,6 @@ class ZeroTtsManager(
     private val kokoroManager: ModelDownloadManager? = null,
 ) : PipelineTextToSpeech, SpeechOutputEngine {
     private val appContext = context.applicationContext
-    private val universalAi = UniversalAiClient(appContext)
     private val edgeTts = EdgeTtsClient()
     private val executor = Executors.newSingleThreadExecutor()
     private val activeTrack = AtomicReference<AudioTrack?>()
@@ -109,18 +106,9 @@ class ZeroTtsManager(
                         playEdgeMp3(
                             edgeTts.synthesize(sentence, selected.voice, selected.pitch, selected.rate),
                         )
-                    } catch (_: Throwable) {
-                        try {
-                            playPcm(
-                                universalAi.synthesizeSpeechPcm(
-                                    sentence,
-                                    if (gender == ZeroVoiceGender.MALE) "Puck" else "Kore",
-                                ),
-                            )
-                        } catch (_: Throwable) {
-                            if (!speakOffline(sentence, {}, { failureMessage = it })) {
-                                failureMessage = "TTS failed."
-                            }
+                    } catch (failure: Throwable) {
+                        if (!speakOffline(sentence, {}, { failureMessage = it })) {
+                            failureMessage = failure.message ?: "Edge-TTS failed and no offline voice is available."
                         }
                     }
                 } catch (failure: Throwable) {
@@ -128,6 +116,10 @@ class ZeroTtsManager(
                         failureMessage = failure.message ?: "TTS failed."
                     }
                 }
+            }
+            synchronized(this) {
+                releaseLocalSession()
+                releaseKokoroSession()
             }
             failureMessage?.let(onFailure) ?: onComplete()
         }
@@ -144,7 +136,12 @@ class ZeroTtsManager(
                 languageTag.substringBefore('-'),
                 ignoreCase = true,
             )
-        } ?: return false
+        } ?: run {
+            val speaker = com.zero.assistant.core.KokoroSpeakerCatalog.english.firstOrNull()
+                ?.takeIf { languageTag.startsWith("en", ignoreCase = true) }
+                ?: return false
+            return selectVoice("kokoro:${speaker.name}")
+        }
         return manager.activate(voice.voiceId).also { success ->
             if (success) releaseLocalSession()
         }
@@ -291,17 +288,6 @@ class ZeroTtsManager(
         track.write(pcm, 0, pcm.size)
         track.play()
         while (track.playbackHeadPosition < pcm.size) Thread.sleep(10L)
-        track.stop()
-        track.release()
-        activeTrack.compareAndSet(track, null)
-    }
-
-    private fun playPcm(pcm: UniversalPcmAudio) {
-        val track = buildTrack(pcm.sampleRate, pcm.bytes.size)
-        activeTrack.set(track)
-        track.write(pcm.bytes, 0, pcm.bytes.size)
-        track.play()
-        while (track.playbackHeadPosition < track.bufferSizeInFrames) Thread.sleep(10L)
         track.stop()
         track.release()
         activeTrack.compareAndSet(track, null)

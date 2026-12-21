@@ -20,7 +20,6 @@ import android.os.PowerManager
 import android.telephony.TelephonyCallback
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -32,7 +31,9 @@ import com.zero.assistant.stt.ZeroSttManager
 import com.zero.assistant.data.WakeWordSettings
 import com.zero.assistant.tts.ZeroTtsManager
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ZeroWakeWordService : Service() {
     private val executor = Executors.newSingleThreadScheduledExecutor()
@@ -40,11 +41,20 @@ class ZeroWakeWordService : Service() {
     private var detector: WakeWordDetector? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var screenWakeLock: PowerManager.WakeLock? = null
-    private var callPaused = false
+    @Volatile private var callPaused = false
     private var telephonyCallback: TelephonyCallback? = null
     @Suppress("DEPRECATION")
     private var legacyPhoneStateListener: PhoneStateListener? = null
     private var modeListener: AudioManager.OnModeChangedListener? = null
+    private val frameCount = AtomicInteger()
+    private var heartbeatTask: ScheduledFuture<*>? = null
+    private val commandCompleteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == WakeWordSettings.ACTION_COMMAND_COMPLETE && WakeWordSettings.enabled(this@ZeroWakeWordService)) {
+                pipeline?.resume()
+            }
+        }
+    }
 
     private val modeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -55,6 +65,12 @@ class ZeroWakeWordService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        ContextCompat.registerReceiver(
+            this,
+            commandCompleteReceiver,
+            IntentFilter(WakeWordSettings.ACTION_COMMAND_COMPLETE),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         registerCallMonitor()
         updateCallState()
         val wake = object : PipelineWakeWord {
@@ -70,22 +86,14 @@ class ZeroWakeWordService : Service() {
                             onDetected()
                         },
                         onFailure = { failure ->
-                            WakeWordSettings.setActive(
-                                this@ZeroWakeWordService,
-                                false,
-                                failureReason(failure),
-                            )
+                            failService(failureReason(failure))
                         },
                     )
                     WakeWordSettings.setActive(this@ZeroWakeWordService, true)
                 } catch (failure: Throwable) {
                     detector?.close()
                     detector = null
-                    WakeWordSettings.setActive(
-                        this@ZeroWakeWordService,
-                        false,
-                        failureReason(failure),
-                    )
+                    failService(failureReason(failure))
                 }
             }
             override fun stop() {
@@ -99,6 +107,10 @@ class ZeroWakeWordService : Service() {
             wake,
             ZeroSttManager(this),
             ZeroTtsManager(this),
+            onCommandRecognized = ::deliverRecognizedCommand,
+            onPipelineError = { message ->
+                failService(message)
+            },
         )
     }
 
@@ -122,6 +134,7 @@ class ZeroWakeWordService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
             )
         } catch (failure: Exception) {
+            WakeWordSettings.setEnabled(this, false)
             WakeWordSettings.setActive(this, false, failureReason(failure))
             stopSelf(startId)
             return START_NOT_STICKY
@@ -129,25 +142,34 @@ class ZeroWakeWordService : Service() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            WakeWordSettings.setEnabled(this, false)
             WakeWordSettings.setActive(this, false, "Microphone permission is required for wake-word listening.")
             stopSelf()
             return START_NOT_STICKY
         }
+        if (!BatteryOptimizationHelper.isIgnoring(this)) {
+            WakeWordSettings.setEnabled(this, false)
+            WakeWordSettings.setActive(
+                this,
+                false,
+                "Battery optimization exemption is required for reliable screen-off wake listening.",
+            )
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         WakeWordSettings.setActive(this, false)
-        pipeline?.start()
+        if (callPaused) pipeline?.pause() else pipeline?.start()
         if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
             pipeline?.startCommand()
         }
-        acquireCpuWakeLock()
-        executor.scheduleAtFixedRate(
-            { WakeWordSettings.recordHeartbeat(this) },
-            0,
-            30,
-            TimeUnit.SECONDS,
-        )
-        if (!BatteryOptimizationHelper.isIgnoring(this)) {
-            BatteryOptimizationHelper.request(this)
-        }
+        if (!callPaused) acquireCpuWakeLock()
+        heartbeatTask?.cancel(false)
+        heartbeatTask = executor.scheduleAtFixedRate({
+            WakeWordSettings.recordHeartbeat(this)
+            lastFramesPerSecond.set(frameCount.getAndSet(0))
+            updateCallState()
+        }, 0, 1, TimeUnit.SECONDS)
         return START_STICKY
     }
 
@@ -155,6 +177,8 @@ class ZeroWakeWordService : Service() {
         pipeline?.close()
         detector?.close()
         unregisterCallMonitor()
+        runCatching { unregisterReceiver(commandCompleteReceiver) }
+        heartbeatTask?.cancel(false)
         releaseWakeLocks()
         executor.shutdownNow()
         super.onDestroy()
@@ -163,7 +187,30 @@ class ZeroWakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun createDetector(): WakeWordDetector = when (WakeWordSettings.engine(this)) {
-        WakeWordSettings.Engine.SherpaOnnx -> SherpaOnnxWakeWordDetector(this)
+        WakeWordSettings.Engine.SherpaOnnx -> SherpaOnnxWakeWordDetector(this) { frameCount.incrementAndGet() }
+    }
+
+    private fun deliverRecognizedCommand(command: String) {
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .putExtra(WakeWordSettings.EXTRA_COMMAND, command)
+                    .putExtra(WakeWordSettings.EXTRA_WAKE_PIPELINE_COMMAND, true)
+                    .putExtra(EXTRA_WAKE_SCREEN, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+            )
+        } catch (failure: Exception) {
+            failService(failureReason(failure))
+        }
+    }
+
+    private fun failService(reason: String) {
+        WakeWordSettings.setEnabled(this, false)
+        WakeWordSettings.setActive(this, false, reason)
+        pipeline?.pause()
+        releaseWakeLocks()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun stopListening() {
@@ -275,7 +322,7 @@ class ZeroWakeWordService : Service() {
         val power = getSystemService(PowerManager::class.java) ?: return
         if (cpuWakeLock?.isHeld == true) return
         cpuWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZERO:WakeWordCpu")
-            .apply { acquire(10 * 60 * 1000L) }
+            .apply { acquire() }
     }
 
     private fun wakeScreen() {
@@ -285,7 +332,7 @@ class ZeroWakeWordService : Service() {
             PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
             "ZERO:WakeWordScreen",
         ).apply { acquire(5_000L) }
-        if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) {
+        if (!power.isInteractive || getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) {
             startActivity(
                 Intent(this, MainActivity::class.java)
                     .putExtra(EXTRA_WAKE_SCREEN, true)
@@ -335,6 +382,7 @@ class ZeroWakeWordService : Service() {
         const val CHANNEL_ID = "zero_wake_word"
         const val NOTIFICATION_ID = 7102
         const val EXTRA_WAKE_SCREEN = "com.zero.assistant.extra.WAKE_SCREEN"
-        fun framesPerSecond(): Int = 0
+        private val lastFramesPerSecond = AtomicInteger()
+        fun framesPerSecond(): Int = lastFramesPerSecond.get()
     }
 }
