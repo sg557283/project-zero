@@ -40,7 +40,7 @@ object VoiceModelCatalog {
         VoiceModelSpec(
             id = KOKORO_ID,
             name = "Kokoro English · v0.19",
-            summary = "English female af_bella / af_sky and male bm_lewis voices; no Hindi support",
+            summary = "English female af_heart / af_bella / af_sky and male bm_lewis voices; no Hindi support",
             language = "English",
             category = VoiceModelCategory.EmotionBased,
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
@@ -71,6 +71,7 @@ data class KokoroSpeakerSpec(
 
 object KokoroSpeakerCatalog {
     val english = listOf(
+        KokoroSpeakerSpec("af_heart", 0, "Heart", HumanoidVoiceGender.Female, "en-US", "English (US)"),
         KokoroSpeakerSpec("af_bella", 1, "Bella", HumanoidVoiceGender.Female, "en-US", "English (US)"),
         KokoroSpeakerSpec("af_sky", 4, "Sky", HumanoidVoiceGender.Female, "en-US", "English (US)"),
         KokoroSpeakerSpec("bm_lewis", 10, "Lewis", HumanoidVoiceGender.Male, "en-GB", "English (UK)"),

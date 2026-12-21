@@ -18,8 +18,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -274,7 +272,7 @@ internal fun VoiceLibraryScreen(
                 listOf(
                     "edge:hi-IN-SwaraNeural" to "Hindi Female · hi-IN-SwaraNeural",
                     "edge:hi-IN-MadhurNeural" to "Hindi Male · hi-IN-MadhurNeural",
-                    "edge:en-GB-RyanNeural" to "British Male · en-GB-RyanNeural · -8% pitch",
+                    "edge:en-GB-RyanNeural" to "J.A.R.V.I.S. British Male · en-GB-RyanNeural · -8% pitch",
                 ).forEach { (voiceId, label) ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -536,7 +534,7 @@ internal fun VoiceLibraryScreen(
             text = {
                 Text(
                     "Downloads a ${formatMegabytes(model.archiveSizeBytes)} MB verified Sherpa-ONNX archive " +
-                        "with 103 English/Chinese speakers. This catalog exposes three verified English voices; " +
+                        "with 103 English/Chinese speakers. This catalog exposes four English voices; " +
                         "Hindi is unsupported by this Kokoro pack. Allow about 900 MiB of free space for installation.",
                 )
             },
@@ -780,7 +778,6 @@ private fun KokoroModelCard(
         KokoroSpeakerCatalog.speaker(name)?.gender == gender
     }
     val selectedSpeaker = speakers.firstOrNull { "kokoro:${it.first}" == selectedVoiceId } ?: speakers.firstOrNull()
-    var speakerMenuExpanded by remember { mutableStateOf(false) }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(model.name, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
@@ -796,13 +793,6 @@ private fun KokoroModelCard(
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
             )
-            if (gender == HumanoidVoiceGender.Female) {
-                Text(
-                    "Kokoro Heart · af_heart — unavailable in the official v0.19 voice data.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             Text("Sherpa-ONNX · English only · Hindi unsupported", style = MaterialTheme.typography.bodySmall)
             when (state) {
                 VoiceModelTransferState.Idle -> Text("Not installed")
@@ -849,32 +839,15 @@ private fun KokoroModelCard(
                     VoiceModelTransferState.Installed -> {
                         if (!active) Button(onClick = onActivate) { Text("Activate", maxLines = 1, softWrap = false) }
                         if (active) {
+                            speakers.forEach { (name, _) ->
+                                FilterChip(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    selected = selectedVoiceId == "kokoro:$name",
+                                    onClick = { onSelectVoice("kokoro:$name") },
+                                    label = { Text(kokoroSpeakerLabel(name)) },
+                                )
+                            }
                             if (selectedSpeaker != null) {
-                                OutlinedButton(onClick = { speakerMenuExpanded = true }) {
-                                    Text(kokoroSpeakerLabel(selectedSpeaker.first), maxLines = 1, softWrap = false)
-                                }
-                                DropdownMenu(
-                                    expanded = speakerMenuExpanded,
-                                    onDismissRequest = { speakerMenuExpanded = false },
-                                    modifier = Modifier.heightIn(max = 320.dp),
-                                ) {
-                                    speakers.forEach { (name, _) ->
-                                        DropdownMenuItem(
-                                            text = { Text(kokoroSpeakerLabel(name)) },
-                                            onClick = {
-                                                speakerMenuExpanded = false
-                                                onSelectVoice("kokoro:$name")
-                                            },
-                                            trailingIcon = {
-                                                val gender = KokoroSpeakerCatalog.speaker(name)?.gender
-                                                Text(
-                                                    if (gender == HumanoidVoiceGender.Male) "M" else "F",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                )
-                                            },
-                                        )
-                                    }
-                                }
                                 OutlinedButton(onClick = { onPreviewVoice("kokoro:${selectedSpeaker.first}") }) {
                                     Text("Preview selected")
                                 }

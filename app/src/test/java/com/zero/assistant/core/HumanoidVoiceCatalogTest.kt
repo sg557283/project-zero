@@ -32,15 +32,14 @@ class HumanoidVoiceCatalogTest {
     @Test
     fun exposesOnlyTheDocumentedKokoroEnglishSpeakers() {
         assertEquals(
-            listOf("af_bella" to 1, "af_sky" to 4, "bm_lewis" to 10),
+            listOf("af_heart" to 0, "af_bella" to 1, "af_sky" to 4, "bm_lewis" to 10),
             KokoroSpeakerCatalog.english.map { it.name to it.speakerId },
         )
         assertTrue(KokoroSpeakerCatalog.english.all { it.languageTag.startsWith("en-") })
         assertTrue(KokoroSpeakerCatalog.english.filter { it.gender == HumanoidVoiceGender.Female }.map { it.name }
-            .containsAll(listOf("af_bella", "af_sky")))
+            .containsAll(listOf("af_heart", "af_bella", "af_sky")))
         assertTrue(KokoroSpeakerCatalog.english.filter { it.gender == HumanoidVoiceGender.Male }.map { it.name }
             .contains("bm_lewis"))
-        assertTrue(KokoroSpeakerCatalog.speaker("af_heart") == null)
         assertTrue(KokoroSpeakerCatalog.speaker("hf_alpha") == null)
         assertTrue(KokoroSpeakerCatalog.speaker("am_adam") == null)
     }
