@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.util.Log
 import com.zero.assistant.audio.PipelineTextToSpeech
 import com.zero.assistant.core.OfflineTtsVoice
 import com.zero.assistant.core.SpeechOutputEngine
@@ -302,6 +303,15 @@ class ZeroTtsManager(
             }
             val audio = runBlocking {
                 withContext(Dispatchers.IO) { session.generate(text) }
+            }
+            if (audio.samples.isEmpty()) {
+                val files = session.modelFiles
+                val message = "Sherpa-ONNX returned empty preview audio. " +
+                    "onnx=${files.model.absolutePath}; " +
+                    "tokens.txt=${files.tokens.absolutePath}; " +
+                    "espeak-ng-data=${files.espeakData.absolutePath}"
+                Log.e("ZERO-TTS", message)
+                error(message)
             }
             val samples = if (voiceId.contains("en_GB-alan") ||
                 voiceId.contains("northern_english_male")

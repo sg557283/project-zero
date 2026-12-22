@@ -369,7 +369,7 @@ internal fun VoiceLibraryScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 } else if (state == ModelTransferState.Queued) {
-                                    Text("Queued · will start after the current model transfer.")
+                                    Text("Starting download...")
                                 }
                                 if (state is ModelTransferState.Failed) {
                                     Text(
@@ -871,7 +871,7 @@ private fun HumanoidVoiceCard(
             )
             when (state) {
                 VoiceModelTransferState.Idle -> Text("Not downloaded")
-                VoiceModelTransferState.Queued -> Text("Queued · waiting for the current model transfer")
+                VoiceModelTransferState.Queued -> Text("Starting download...")
                 is VoiceModelTransferState.Downloading -> {
                     val progress = if (state.totalBytes > 0) {
                         state.receivedBytes.toFloat() / state.totalBytes * 0.85f
@@ -967,7 +967,7 @@ private fun KokoroModelCard(
             Text("Sherpa-ONNX · English only · Hindi unsupported", style = MaterialTheme.typography.bodySmall)
             when (state) {
                 VoiceModelTransferState.Idle -> Text("Not installed")
-                VoiceModelTransferState.Queued -> Text("Queued · waiting for the current model transfer")
+                VoiceModelTransferState.Queued -> Text("Starting download...")
                 is VoiceModelTransferState.Downloading -> {
                     val progress = if (state.totalBytes > 0) {
                         state.receivedBytes.toFloat() / state.totalBytes * 0.85f

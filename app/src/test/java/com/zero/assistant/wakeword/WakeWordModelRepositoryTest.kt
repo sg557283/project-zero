@@ -2,6 +2,7 @@ package com.zero.assistant.wakeword
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Rule
@@ -62,6 +63,16 @@ class WakeWordModelRepositoryTest {
         assertThrows(IllegalStateException::class.java) {
             WakeWordModelRepository.validateKeywordLines(listOf("▁HE Y @HEY ZERO"), vocabulary)
         }
+    }
+
+    @Test
+    fun ensureSherpaFilesRestoresExactBundledPreTokenizedKeywords() {
+        val context = RuntimeEnvironment.getApplication()
+        val bundledKeywords = context.assets.open("voice-models/sherpa-kws/keywords.txt").use { it.readBytes() }
+        val files = WakeWordModelRepository.ensureSherpaFiles(context)
+
+        assertArrayEquals(bundledKeywords, files.keywords.readBytes())
+        WakeWordModelRepository.validateKeywordFile(files.tokens, files.keywords)
     }
 
     @Test

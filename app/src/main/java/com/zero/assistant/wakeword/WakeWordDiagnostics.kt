@@ -17,6 +17,7 @@ object WakeWordDiagnostics {
     private const val KEY_NATIVE_LOG = "native_log_output"
     private const val MAX_LOG_BYTES = 64 * 1024L
     private const val MAX_NATIVE_LOG_CHARS = 8 * 1024
+    private const val LAST_NATIVE_CRASH_FILE = "last_native_crash.txt"
 
     fun checkpoint(context: Context, step: Int, label: String, inProgress: Boolean) {
         val app = context.applicationContext
@@ -25,7 +26,6 @@ object WakeWordDiagnostics {
             .edit()
             .putString(KEY_CHECKPOINT, message)
             .putBoolean(KEY_INCOMPLETE, inProgress)
-        if (step == 1) editor.remove(KEY_NATIVE_LOG)
         val saved = editor.commit()
         check(saved) { "Wake-word initialization checkpoint could not be saved." }
 
@@ -47,7 +47,8 @@ object WakeWordDiagnostics {
         context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).let { preferences ->
             val checkpoint = preferences.getString(KEY_CHECKPOINT, null)
             val nativeLog = preferences.getString(KEY_NATIVE_LOG, null)
-            listOfNotNull(checkpoint, nativeLog?.takeIf(String::isNotBlank)?.let { "Native logcat:\n$it" })
+                ?: lastNativeCrashLog(context)
+            listOfNotNull(checkpoint, nativeLog.takeIf(String::isNotBlank)?.let { "Native logcat:\n$it" })
                 .joinToString("\n")
                 .takeIf(String::isNotBlank)
         }
@@ -100,16 +101,15 @@ object WakeWordDiagnostics {
                 "logcat",
                 "-d",
                 "-t",
-                "300",
+                "50",
                 "-v",
                 "brief",
-                "libc:E",
-                "DEBUG:E",
                 "SherpaOnnx:V",
                 "sherpa-onnx:V",
                 "sherpa-onnx-jni:V",
-                "onnxruntime:V",
-                "*:S",
+                "libc:E",
+                "DEBUG:E",
+                "*:F",
             ).redirectErrorStream(true).start()
             val output = ByteArrayOutputStream()
             val reader = Thread {
@@ -134,13 +134,39 @@ object WakeWordDiagnostics {
         }.getOrElse { failure ->
             "Native logcat output unavailable: ${failure.message ?: failure.javaClass.simpleName}"
         }
+        if (!result.startsWith("Native logcat output unavailable:") &&
+            !result.startsWith("No matching native error entries")
+        ) {
+            writeLastNativeCrashLog(app, result)
+        }
+        val displayResult = if (result.startsWith("Native logcat output unavailable:") ||
+            result.startsWith("No matching native error entries")
+        ) {
+            lastNativeCrashLog(app).ifBlank { result }
+        } else result
         val saved = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_NATIVE_LOG, result)
+            .putString(KEY_NATIVE_LOG, displayResult)
             .commit()
         check(saved) { "Native wake-word diagnostics could not be saved." }
-        appendLog(app, "Native logcat capture: $result")
-        return result
+        appendLog(app, "Native logcat capture: $displayResult")
+        return displayResult
+    }
+
+    fun lastNativeCrashLog(context: Context): String {
+        val file = File(context.applicationContext.filesDir, "diagnostics/$LAST_NATIVE_CRASH_FILE")
+        return if (file.isFile) file.readText().takeLast(MAX_NATIVE_LOG_CHARS) else ""
+    }
+
+    private fun writeLastNativeCrashLog(context: Context, message: String) {
+        val file = File(context.applicationContext.filesDir, "diagnostics/$LAST_NATIVE_CRASH_FILE")
+        check(file.parentFile?.isDirectory == true || file.parentFile?.mkdirs() == true) {
+            "Wake-word diagnostics directory could not be created."
+        }
+        FileOutputStream(file).use { output ->
+            output.write(message.toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+        }
     }
 
     private fun appendLog(context: Context, message: String) {

@@ -95,5 +95,5 @@ object SherpaTtsModelFilesResolver {
     }
 
     private fun isEspeakData(directory: File): Boolean =
-        directory.isDirectory && directory.listFiles()?.any(File::exists) == true
+        directory.isDirectory && File(directory, "phontab").isFile
 }

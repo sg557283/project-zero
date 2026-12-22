@@ -181,6 +181,9 @@ object ServiceDiagnosticAuditor {
         val piperId = humanoidVoices.activeVoiceId.value
             ?: selected?.takeIf { it.startsWith("piper:") }
         val piperSpec = piperId?.let(HumanoidVoiceCatalog::voice)
+            ?: humanoidVoices.installedVoices().firstOrNull {
+                it.engine == com.zero.assistant.core.HumanoidVoiceEngine.Piper
+            }
         if (piperSpec != null) {
             val directory = humanoidVoices.modelDirectory(piperSpec.voiceId)
                 ?: return "MISSING MODEL" to "Selected Piper voice '${piperSpec.voiceId}' has missing or invalid model files under ${File(WakeWordModelRepository.ttsRoot(context), piperSpec.modelId).absolutePath}."

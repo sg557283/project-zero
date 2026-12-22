@@ -7,7 +7,6 @@ import android.os.StatFs
 import com.zero.assistant.core.HumanoidVoiceCatalog
 import com.zero.assistant.core.HumanoidVoiceGender
 import com.zero.assistant.core.HumanoidVoiceSpec
-import com.zero.assistant.core.VoiceModelDownloadQueue
 import com.zero.assistant.core.VoiceModelTransferState
 import com.zero.assistant.wakeword.WakeWordModelRepository
 import java.io.BufferedInputStream
@@ -24,6 +23,14 @@ import java.util.concurrent.RejectedExecutionException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import okhttp3.Call
@@ -38,10 +45,12 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
     private val cacheRoot = File(appContext.cacheDir, "models/tts")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val activeConnections = ConcurrentHashMap<String, Call>()
     private val operationLock = Any()
     private val transferStates = ConcurrentHashMap<String, MutableStateFlow<VoiceModelTransferState>>()
     private val cancelledOperations = ConcurrentHashMap.newKeySet<String>()
-    @Volatile private var activeConnection: Call? = null
     @Volatile private var activeOperationId: String? = null
     @Volatile private var closed = false
 
@@ -66,13 +75,10 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         HumanoidVoiceCatalog.voice(voiceId)?.let(::isInstalled) == true
 
     fun installedVoices(): List<HumanoidVoiceSpec> =
-        HumanoidVoiceCatalog.all.filter(::isInstalled)
+        HumanoidVoiceCatalog.all.filter { resolveInstalledModelDirectory(it) != null }
 
     fun modelDirectory(voiceId: String): File? =
-        HumanoidVoiceCatalog.voice(voiceId)
-            ?.let { spec ->
-                modelDirectory(spec).takeIf { directory -> isValidModelDirectory(directory, spec) }
-            }
+        HumanoidVoiceCatalog.voice(voiceId)?.let(::resolveInstalledModelDirectory)
 
     fun activate(voiceId: String): Boolean {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
@@ -110,36 +116,33 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
             if (closed || (!allowInstalled && isInstalled(spec)) ||
                 state == VoiceModelTransferState.Queued || state is VoiceModelTransferState.Downloading ||
                 state is VoiceModelTransferState.Extracting || activeOperationId == spec.voiceId ||
-                executor.isShutdown
+                downloadJobs.containsKey(spec.voiceId)
             ) return false
             cancelledOperations.remove(spec.voiceId)
             stateFlow(spec).value = VoiceModelTransferState.Queued
-            return try {
-                VoiceModelDownloadQueue.execute {
-                    if (closed || spec.voiceId in cancelledOperations) {
-                        stateFlow(spec).value = VoiceModelTransferState.Cancelled
-                    } else {
-                        synchronized(operationLock) { activeOperationId = spec.voiceId }
-                        stateFlow(spec).value = VoiceModelTransferState.Downloading(0L, spec.archiveSizeBytes)
-                        downloadAndInstall(spec)
-                    }
+            val job = downloadScope.launch(start = CoroutineStart.LAZY) {
+                if (closed || spec.voiceId in cancelledOperations) {
+                    stateFlow(spec).value = VoiceModelTransferState.Cancelled
+                } else {
+                    stateFlow(spec).value = VoiceModelTransferState.Downloading(0L, spec.archiveSizeBytes)
+                    downloadAndInstall(spec)
                 }
-                true
-            } catch (failure: RejectedExecutionException) {
-                stateFlow(spec).value = VoiceModelTransferState.Failed(
-                    failure.message ?: "Voice download could not be queued.",
-                )
-                false
             }
+            downloadJobs[spec.voiceId] = job
+            job.invokeOnCompletion { downloadJobs.remove(spec.voiceId, job) }
+            job.start()
+            return true
         }
     }
 
     fun cancel(voiceId: String): Boolean {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
         val state = stateFlow(spec).value
-        if (activeOperationId != spec.voiceId && state != VoiceModelTransferState.Queued) return false
+        val job = downloadJobs[spec.voiceId] ?: return false
         cancelledOperations.add(spec.voiceId)
-        if (activeOperationId == spec.voiceId) activeConnection?.cancel()
+        activeConnections[spec.voiceId]?.cancel()
+        job.cancel()
+        stateFlow(spec).value = VoiceModelTransferState.Cancelled
         return true
     }
 
@@ -147,7 +150,8 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         val spec = HumanoidVoiceCatalog.voice(voiceId) ?: return false
         synchronized(operationLock) {
             val state = stateFlow(spec).value
-            if (closed || activeOperationId != null || state == VoiceModelTransferState.Queued ||
+            if (closed || activeOperationId == spec.voiceId || downloadJobs.containsKey(spec.voiceId) ||
+                state == VoiceModelTransferState.Queued ||
                 state is VoiceModelTransferState.Downloading || state is VoiceModelTransferState.Extracting ||
                 !modelDirectory(spec).exists() || executor.isShutdown
             ) return false
@@ -183,8 +187,9 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
 
     override fun close() {
         closed = true
-        activeOperationId?.let(cancelledOperations::add)
-        activeConnection?.cancel()
+        downloadJobs.values.forEach(Job::cancel)
+        activeConnections.values.forEach(Call::cancel)
+        downloadScope.cancel()
         executor.shutdownNow()
     }
 
@@ -215,20 +220,24 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                     totalDownloadBytes = totalDownloadBytes,
                 )
             }
-            checkCancelled()
+            checkCancelled(spec.voiceId)
             check(cacheFile.length() == spec.archiveSizeBytes) { "Downloaded archive size did not match the catalog." }
-            check(sha256(cacheFile) == spec.sha256) { "Downloaded archive checksum did not match the catalog." }
+            check(sha256(cacheFile, spec.voiceId) == spec.sha256) { "Downloaded archive checksum did not match the catalog." }
             if (companion != null && companionCacheFile != null) {
                 check(companionCacheFile.length() == companion.sizeBytes) {
                     "Downloaded ${companion.fileName} size did not match the catalog."
                 }
-                check(sha256(companionCacheFile) == companion.sha256) {
+                check(sha256(companionCacheFile, spec.voiceId) == companion.sha256) {
                     "Downloaded ${companion.fileName} checksum did not match the catalog."
                 }
             }
             installArchive(spec, cacheFile, companionCacheFile)
             stateFlow(spec).value = VoiceModelTransferState.Installed
         } catch (_: VoiceDownloadCancelledException) {
+            cacheFile.delete()
+            companionCacheFile?.delete()
+            stateFlow(spec).value = VoiceModelTransferState.Cancelled
+        } catch (_: CancellationException) {
             cacheFile.delete()
             companionCacheFile?.delete()
             stateFlow(spec).value = VoiceModelTransferState.Cancelled
@@ -241,9 +250,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                 VoiceModelTransferState.Failed(failure.message ?: "Voice download or installation failed.")
             }
         } finally {
-            activeConnection?.cancel()
-            activeConnection = null
-            synchronized(operationLock) { activeOperationId = null }
+            activeConnections.remove(spec.voiceId)?.cancel()
         }
     }
 
@@ -268,7 +275,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         val source = requireNotNull(url.toHttpUrlOrNull()) { "Voice model URL is invalid." }
         check(source.isHttps) { "Voice model source must use HTTPS." }
         val call = httpClient.newCall(Request.Builder().url(source).get().build())
-        activeConnection = call
+        activeConnections[spec.voiceId] = call
         try {
             call.execute().use { response ->
                 check(response.request.url.isHttps) { "Voice model redirects must use HTTPS." }
@@ -283,7 +290,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                     BufferedInputStream(body.byteStream(), IO_BUFFER_SIZE).use { input ->
                         val buffer = ByteArray(IO_BUFFER_SIZE)
                         while (true) {
-                            checkCancelled()
+                            checkCancelled(spec.voiceId)
                             val count = input.read(buffer)
                             if (count < 0) break
                             received += count
@@ -300,7 +307,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
             }
         } finally {
             call.cancel()
-            activeConnection = null
+            activeConnections.remove(spec.voiceId, call)
         }
     }
 
@@ -357,7 +364,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         ).use { bzip ->
             TarArchiveInputStream(bzip).use { tar ->
                 while (true) {
-                    checkCancelled()
+                    checkCancelled(spec.voiceId)
                     val entry = tar.nextEntry ?: break
                     entries++
                     stateFlow(spec).value = VoiceModelTransferState.Extracting(entries, extractedBytes)
@@ -383,7 +390,7 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
                         BufferedOutputStream(FileOutputStream(canonical), IO_BUFFER_SIZE).use { output ->
                             val buffer = ByteArray(IO_BUFFER_SIZE)
                             while (true) {
-                                checkCancelled()
+                                checkCancelled(spec.voiceId)
                                 val count = tar.read(buffer)
                                 if (count < 0) break
                                 extractedBytes += count
@@ -417,7 +424,30 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
     }
 
     private fun isInstalled(spec: HumanoidVoiceSpec): Boolean =
-        isValidModelDirectory(modelDirectory(spec), spec)
+        resolveInstalledModelDirectory(spec) != null
+
+    private fun resolveInstalledModelDirectory(spec: HumanoidVoiceSpec): File? {
+        val installedRoot = modelDirectory(spec)
+        if (isValidModelDirectory(installedRoot, spec)) return installedRoot
+        if (!modelRoot.isDirectory) return null
+
+        val expectedModelName = when (spec.engine) {
+            com.zero.assistant.core.HumanoidVoiceEngine.Piper ->
+                "${spec.modelId.removePrefix("vits-piper-")}.onnx"
+            com.zero.assistant.core.HumanoidVoiceEngine.Matcha -> "model-steps-3.onnx"
+        }
+        val rootPath = modelRoot.canonicalPath + File.separator
+        val modelFiles = modelRoot.walkTopDown()
+            .filter { it.isFile && it.name.equals(expectedModelName, ignoreCase = true) }
+        for (modelFile in modelFiles) {
+            var candidate = modelFile.parentFile
+            while (candidate != null && candidate.canonicalPath.startsWith(rootPath)) {
+                if (isValidModelDirectory(candidate, spec)) return candidate
+                candidate = candidate.parentFile
+            }
+        }
+        return null
+    }
 
     private fun isValidModelDirectory(
         directory: File,
@@ -460,12 +490,12 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
     private fun requireVoice(voiceId: String): HumanoidVoiceSpec =
         requireNotNull(HumanoidVoiceCatalog.voice(voiceId)) { "Unknown humanoid voice: $voiceId" }
 
-    private fun sha256(file: File): String {
+    private fun sha256(file: File, voiceId: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             while (true) {
-                checkCancelled()
+                checkCancelled(voiceId)
                 val count = input.read(buffer)
                 if (count < 0) break
                 digest.update(buffer, 0, count)
@@ -474,8 +504,8 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun checkCancelled() {
-        if (activeOperationId?.let(cancelledOperations::contains) == true || closed) {
+    private fun checkCancelled(voiceId: String) {
+        if (voiceId in cancelledOperations || closed) {
             throw VoiceDownloadCancelledException()
         }
     }
@@ -501,6 +531,10 @@ class HumanoidTtsManager(context: Context) : AutoCloseable {
         private const val MAX_ARCHIVE_ENTRIES = 20_000
         private const val IO_BUFFER_SIZE = 65_536
         private val httpClient = OkHttpClient.Builder()
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            })
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(true)

@@ -94,14 +94,9 @@ object WakeWordModelRepository {
             "$KWS_ASSET_ROOT/joiner.int8.onnx",
         )
         installFile(app, files.tokens, searchRoots, { it.name.equals("tokens.txt", true) }, "$KWS_ASSET_ROOT/tokens.txt")
-        installFile(app, files.keywords, searchRoots, { it.name.equals("keywords.txt", true) }, "$KWS_ASSET_ROOT/keywords.txt")
+        installBundledKeywords(app, files.keywords, "$KWS_ASSET_ROOT/keywords.txt")
         installFile(app, files.bpe, searchRoots, { it.name.equals("bpe.model", true) }, "$KWS_ASSET_ROOT/bpe.model")
 
-        writeValidatedKeywords(
-            files.tokens,
-            files.keywords,
-            WakeWordSettings.phrases(app),
-        )
         verifyFiles(files)
         return files
     }
@@ -112,6 +107,29 @@ object WakeWordModelRepository {
         validateKeywordFile(files.tokens, files.keywords)
         verifyNativeLibraries(context)
         return files
+    }
+
+    fun verifyBundledAssets(context: Context) {
+        val app = context.applicationContext
+        val requiredAssets = listOf(
+            "$KWS_ASSET_ROOT/encoder.int8.onnx",
+            "$KWS_ASSET_ROOT/decoder.onnx",
+            "$KWS_ASSET_ROOT/joiner.int8.onnx",
+            "$KWS_ASSET_ROOT/tokens.txt",
+            "$KWS_ASSET_ROOT/keywords.txt",
+            "$KWS_ASSET_ROOT/bpe.model",
+        )
+        requiredAssets.forEach { assetPath ->
+            app.assets.open(assetPath).use { input ->
+                check(input.read() >= 0) { "Bundled wake-word asset is empty: $assetPath" }
+            }
+        }
+        val vocabulary = app.assets.open("$KWS_ASSET_ROOT/tokens.txt").bufferedReader().use {
+            readVocabulary(it.lineSequence())
+        }
+        val keywordLines = app.assets.open("$KWS_ASSET_ROOT/keywords.txt").bufferedReader().use { it.readLines() }
+        validateKeywordLines(keywordLines, vocabulary)
+        verifyNativeLibraries(app)
     }
 
     fun verifyFiles(files: SherpaWakeWordFiles) {
@@ -230,16 +248,20 @@ object WakeWordModelRepository {
         check(tokensFile.isFile && tokensFile.length() > 0L) {
             "Wake-word tokens.txt is missing or empty."
         }
-        val vocabulary = tokensFile.useLines { lines ->
-            lines.mapNotNull { line ->
-                val separator = line.lastIndexOf(' ')
-                if (separator <= 0 || line.substring(separator + 1).toIntOrNull() == null) {
-                    null
-                } else {
-                    line.substring(0, separator)
-                }
-            }.toSet()
-        }
+        val vocabulary = tokensFile.useLines(::readVocabulary)
+        check(vocabulary.isNotEmpty()) { "Wake-word tokens.txt has no valid vocabulary entries." }
+        return vocabulary
+    }
+
+    private fun readVocabulary(lines: Sequence<String>): Set<String> {
+        val vocabulary = lines.mapNotNull { line ->
+            val separator = line.lastIndexOf(' ')
+            if (separator <= 0 || line.substring(separator + 1).toIntOrNull() == null) {
+                null
+            } else {
+                line.substring(0, separator)
+            }
+        }.toSet()
         check(vocabulary.isNotEmpty()) { "Wake-word tokens.txt has no valid vocabulary entries." }
         return vocabulary
     }
@@ -286,6 +308,29 @@ object WakeWordModelRepository {
                 if (temporary.exists()) check(temporary.delete()) {
                     "Temporary wake-word model file could not be removed."
                 }
+            }
+        }
+    }
+
+    private fun installBundledKeywords(context: Context, destination: File, assetPath: String) {
+        val bundled = context.assets.open(assetPath).use { it.readBytes() }
+        check(bundled.isNotEmpty()) { "Bundled wake-word keywords are empty." }
+        if (destination.isFile && destination.readBytes().contentEquals(bundled)) return
+        check(destination.parentFile?.isDirectory == true || destination.parentFile?.mkdirs() == true) {
+            "Could not create wake-word model directory."
+        }
+        val temporary = File(destination.parentFile, "${destination.name}.tmp")
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(bundled)
+                output.fd.sync()
+            }
+            check(temporary.renameTo(destination) || replaceFile(temporary, destination)) {
+                "Could not install bundled wake-word keywords."
+            }
+        } finally {
+            if (temporary.exists()) check(temporary.delete()) {
+                "Temporary wake-word keywords could not be removed."
             }
         }
     }

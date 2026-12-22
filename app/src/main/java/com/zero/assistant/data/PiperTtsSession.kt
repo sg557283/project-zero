@@ -8,15 +8,16 @@ import android.content.Context
 import java.io.File
 
 class PiperTtsSession(context: Context, directory: File) : AutoCloseable {
-    private val files = SherpaTtsModelFilesResolver.resolve(context, directory)
+    internal val modelFiles = SherpaTtsModelFilesResolver.resolve(context, directory)
     private val engine = OfflineTts(
         null,
         OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
-                    model = files.model.absolutePath,
-                    tokens = files.tokens.absolutePath,
-                    dataDir = files.espeakData.absolutePath,
+                    model = modelFiles.model.absolutePath,
+                    tokens = modelFiles.tokens.absolutePath,
+                    dataDir = modelFiles.espeakData.absolutePath,
+                    lexicon = "",
                 ),
                 numThreads = 2,
                 debug = false,

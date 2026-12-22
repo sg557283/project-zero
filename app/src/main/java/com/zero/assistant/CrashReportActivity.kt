@@ -42,6 +42,10 @@ class CrashReportActivity : Activity() {
                 append("\nWake-word diagnostic history:\n")
                 append(it)
             }
+            WakeWordDiagnostics.lastNativeCrashLog(this@CrashReportActivity).takeIf(String::isNotBlank)?.let {
+                append("\nLast native C++ crash output:\n")
+                append(it)
+            }
         }
         val fullLog = listOf(crashLog, wakeWordLog).filter(String::isNotBlank).joinToString("\n\n")
 

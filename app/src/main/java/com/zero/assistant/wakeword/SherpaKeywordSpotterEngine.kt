@@ -182,11 +182,7 @@ class SherpaKeywordSpotterEngine(
     onFrameProcessed: () -> Unit = {},
 ) : AudioRecordWakeWordEngine(context, "Sherpa-ONNX", onFrameProcessed) {
     override fun initialize(): DetectorRuntime {
-        val files = WakeWordModelRepository.ensureSherpaFiles(appContext)
-        WakeWordModelRepository.verifyFiles(files)
-        WakeWordModelRepository.validateKeywordFile(files.tokens, files.keywords)
         WakeWordModelRepository.verifyNativeLibraries(appContext)
-
         WakeWordDiagnostics.checkpoint(
             appContext,
             step = 1,
@@ -198,7 +194,16 @@ class SherpaKeywordSpotterEngine(
         WakeWordDiagnostics.checkpoint(
             appContext,
             step = 2,
-            label = "Model paths verified",
+            label = "BPE keywords validation in progress",
+            inProgress = true,
+        )
+        val files = WakeWordModelRepository.ensureSherpaFiles(appContext)
+        WakeWordModelRepository.verifyFiles(files)
+        WakeWordModelRepository.validateKeywordFile(files.tokens, files.keywords)
+        WakeWordDiagnostics.checkpoint(
+            appContext,
+            step = 2,
+            label = "BPE keywords validated",
             inProgress = true,
         )
         WakeWordDiagnostics.checkpoint(

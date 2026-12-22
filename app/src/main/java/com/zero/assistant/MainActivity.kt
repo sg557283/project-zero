@@ -456,7 +456,13 @@ class MainActivity : FragmentActivity() {
                     speak = { message -> speechOutputController?.speak(message) },
                     previewTtsVoice = { voiceId ->
                         speechOutputController?.speakPreview(
-                            "Hello, I am ZERO. Voice preview active.",
+                            if (offlineTtsVoices.value.firstOrNull { it.id == voiceId }
+                                    ?.languageTag?.startsWith("hi", ignoreCase = true) == true
+                            ) {
+                                "नमस्ते, मैं ज़ीरो हूँ। आवाज़ प्रीव्यू चालू है।"
+                            } else {
+                                "Hello, I am ZERO. Voice preview active."
+                            },
                             voiceId,
                         ) == true
                     },
@@ -1037,7 +1043,7 @@ private fun ZeroApp(
                 withContext(Dispatchers.IO) {
                     buildList {
                         try {
-                            WakeWordModelRepository.verifyBundledFiles(context)
+                            WakeWordModelRepository.verifyBundledAssets(context)
                         } catch (failure: Throwable) {
                             add("Wake-word model is not ready: ${failure.message ?: failure.javaClass.simpleName}")
                         }

@@ -18,7 +18,6 @@ import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.zero.assistant.audio.PipelineSpeechToText
 import com.zero.assistant.core.ModelTransferState
-import com.zero.assistant.core.VoiceModelDownloadQueue
 import com.zero.assistant.wakeword.WakeWordModelRepository
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -28,6 +27,16 @@ import java.io.FileInputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +68,10 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     private val modelRoot = WakeWordModelRepository.sttRoot(appContext)
     private val cacheRoot = File(appContext.cacheDir, "models/stt")
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val downloadCalls = ConcurrentHashMap<String, Call>()
+    private val downloadLock = Any()
     private val mutableStates = MutableStateFlow<Map<String, ModelTransferState>>(emptyMap())
     val states: StateFlow<Map<String, ModelTransferState>> = mutableStates.asStateFlow()
     private val mutableActiveModelId = MutableStateFlow<String?>(
@@ -73,7 +86,6 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     private var activeAudioRecord: AudioRecord? = null
     private var captureThread: Thread? = null
     private val active = AtomicBoolean(false)
-    @Volatile private var activeDownloadCall: Call? = null
     @Volatile private var closed = false
 
     val catalog: List<SttModelSpec> = listOf(
@@ -118,61 +130,54 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
 
     fun download(modelId: String): Boolean {
         val spec = catalog.firstOrNull { it.id == modelId } ?: return false
-        val state = mutableStates.value[modelId]
-        if (closed || validateModelDirectory(modelDirectory(modelId), modelId) ||
-            state == ModelTransferState.Queued || state is ModelTransferState.Downloading ||
-            state is ModelTransferState.Extracting
-        ) return false
-        mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Queued)
-        return try {
-            VoiceModelDownloadQueue.execute {
-                if (!closed) {
-                    mutableStates.value = mutableStates.value + (
-                        modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
-                    )
-                    downloadAndInstall(spec)
-                } else mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Cancelled)
-            }
-            true
-        } catch (failure: java.util.concurrent.RejectedExecutionException) {
-            mutableStates.value = mutableStates.value + (
-                modelId to ModelTransferState.Failed(failure.message ?: "STT download queue is unavailable.")
-            )
-            false
-        }
+        return queueDownload(spec, redownload = false)
     }
 
     fun redownload(modelId: String): Boolean {
         val spec = catalog.firstOrNull { it.id == modelId } ?: return false
-        val state = mutableStates.value[modelId]
-        if (closed || state == ModelTransferState.Queued || state is ModelTransferState.Downloading ||
+        return queueDownload(spec, redownload = true)
+    }
+
+    private fun queueDownload(spec: SttModelSpec, redownload: Boolean): Boolean = synchronized(downloadLock) {
+        val state = mutableStates.value[spec.id]
+        if (closed || downloadJobs.containsKey(spec.id) ||
+            (!redownload && validateModelDirectory(modelDirectory(spec.id), spec.id)) ||
+            state == ModelTransferState.Queued || state is ModelTransferState.Downloading ||
             state is ModelTransferState.Extracting
-        ) return false
-        mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Queued)
-        return try {
-            VoiceModelDownloadQueue.execute {
-                if (!closed) {
-                    if (!modelDirectory(modelId).deleteRecursively()) {
-                        mutableStates.value = mutableStates.value + (
-                            modelId to ModelTransferState.Failed("Could not remove the previous STT model.")
-                        )
-                    } else {
-                        mutableStates.value = mutableStates.value + (
-                            modelId to ModelTransferState.Downloading(0L, expectedArchiveBytes(spec))
-                        )
-                        downloadAndInstall(spec)
-                    }
-                } else mutableStates.value = mutableStates.value + (modelId to ModelTransferState.Cancelled)
-            }
-            true
-        } catch (failure: java.util.concurrent.RejectedExecutionException) {
-            mutableStates.value = mutableStates.value + (
-                modelId to ModelTransferState.Failed(
-                    failure.message ?: "STT model download queue is unavailable.",
+        ) return@synchronized false
+
+        updateTransferState(spec.id, ModelTransferState.Queued)
+        val job = downloadScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                if (redownload && modelDirectory(spec.id).exists() &&
+                    !modelDirectory(spec.id).deleteRecursively()
+                ) {
+                    updateTransferState(
+                        spec.id,
+                        ModelTransferState.Failed("Could not remove the previous STT model."),
+                    )
+                } else if (closed) {
+                    updateTransferState(spec.id, ModelTransferState.Cancelled)
+                } else {
+                    updateTransferState(
+                        spec.id,
+                        ModelTransferState.Downloading(0L, expectedArchiveBytes(spec)),
+                    )
+                    downloadAndInstall(spec)
+                }
+            } catch (failure: CancellationException) {
+                updateTransferState(spec.id, ModelTransferState.Cancelled)
+            } catch (failure: Exception) {
+                updateTransferState(
+                    spec.id,
+                    ModelTransferState.Failed(failure.message ?: "STT model download failed."),
                 )
-            )
-            false
+            }
         }
+        downloadJobs[spec.id] = job
+        job.invokeOnCompletion { downloadJobs.remove(spec.id, job) }
+        job.start()
+        true
     }
 
     fun activate(modelId: String): Boolean {
@@ -270,7 +275,9 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
-        activeDownloadCall?.cancel()
+        downloadCalls.values.forEach(Call::cancel)
+        downloadJobs.values.forEach(Job::cancel)
+        downloadScope.cancel()
         release()
         executor.shutdownNow()
     }
@@ -283,7 +290,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
             val source = requireNotNull(spec.downloadUrl.toHttpUrlOrNull()) { "STT model URL is invalid." }
             check(source.isHttps) { "STT model source must use HTTPS." }
             val call = httpClient.newCall(Request.Builder().url(source).get().build())
-            activeDownloadCall = call
+            downloadCalls[spec.id] = call
             call.execute().use { response ->
                 check(response.request.url.isHttps) { "STT model redirects must use HTTPS." }
                 check(response.code == 200) { "STT model server returned HTTP ${response.code}." }
@@ -300,8 +307,9 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                             if (count < 0) break
                             receivedBytes += count
                             output.write(buffer, 0, count)
-                            mutableStates.value = mutableStates.value + (
-                                spec.id to ModelTransferState.Downloading(receivedBytes, totalBytes)
+                            updateTransferState(
+                                spec.id,
+                                ModelTransferState.Downloading(receivedBytes, totalBytes),
                             )
                         }
                     }
@@ -309,16 +317,17 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
             }
             extractArchive(spec, archive)
             archive.delete()
-            mutableStates.value = mutableStates.value + (
-                spec.id to ModelTransferState.Installed
-            )
+            updateTransferState(spec.id, ModelTransferState.Installed)
+        } catch (failure: CancellationException) {
+            updateTransferState(spec.id, ModelTransferState.Cancelled)
         } catch (failure: Exception) {
-            mutableStates.value = mutableStates.value + (
-                spec.id to ModelTransferState.Failed(failure.message ?: "STT model download failed.")
+            updateTransferState(
+                spec.id,
+                if (closed) ModelTransferState.Cancelled else
+                    ModelTransferState.Failed(failure.message ?: "STT model download failed."),
             )
         } finally {
-            activeDownloadCall?.cancel()
-            activeDownloadCall = null
+            downloadCalls.remove(spec.id)?.cancel()
             archive.delete()
         }
     }
@@ -335,9 +344,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                 while (true) {
                     val entry = tar.nextTarEntry ?: break
                     entriesProcessed++
-                    mutableStates.value = mutableStates.value + (
-                        spec.id to ModelTransferState.Extracting(entriesProcessed, 0L)
-                    )
+                    updateTransferState(spec.id, ModelTransferState.Extracting(entriesProcessed, 0L))
                     if (entry.isDirectory) continue
                     val destination = File(staging, entry.name)
                     val canonical = destination.canonicalPath
@@ -354,8 +361,9 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                             if (count < 0) break
                             extractedBytes += count
                             output.write(buffer, 0, count)
-                            mutableStates.value = mutableStates.value + (
-                                spec.id to ModelTransferState.Extracting(entriesProcessed, extractedBytes)
+                            updateTransferState(
+                                spec.id,
+                                ModelTransferState.Extracting(entriesProcessed, extractedBytes),
                             )
                         }
                     }
@@ -546,6 +554,10 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
 
     private fun modelDirectory(modelId: String): File = File(modelRoot, modelId)
 
+    private fun updateTransferState(modelId: String, state: ModelTransferState) {
+        mutableStates.update { current -> current + (modelId to state) }
+    }
+
     private fun expectedArchiveBytes(spec: SttModelSpec): Long =
         (spec.sizeLabel.substringBefore(' ').toDoubleOrNull() ?: 0.0).let {
             (it * MIB).toLong()
@@ -567,6 +579,10 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
         private const val PREFERENCES = "zero_stt"
         private const val ACTIVE_MODEL = "active_model"
         private val httpClient = OkHttpClient.Builder()
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            })
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(true)

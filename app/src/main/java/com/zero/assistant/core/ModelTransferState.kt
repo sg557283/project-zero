@@ -11,10 +11,3 @@ sealed interface ModelTransferState {
     data object Cancelled : ModelTransferState
 }
 
-object VoiceModelDownloadQueue {
-    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
-
-    fun execute(task: () -> Unit) {
-        executor.execute(task)
-    }
-}

@@ -8,7 +8,6 @@ import com.zero.assistant.core.VoiceModelCatalog
 import com.zero.assistant.core.VoiceModelSpec
 import com.zero.assistant.core.VoiceModelTransferState
 import com.zero.assistant.core.KokoroSpeakerCatalog
-import com.zero.assistant.core.VoiceModelDownloadQueue
 import com.zero.assistant.wakeword.WakeWordModelRepository
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
@@ -21,6 +20,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -29,6 +29,14 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -41,10 +49,13 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     private val modelRoot = File(WakeWordModelRepository.ttsRoot(appContext), "kokoro")
     private val cacheFile = File(appContext.cacheDir, "${VoiceModelCatalog.KOKORO_ID}.tar.bz2.part")
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val activeConnections = ConcurrentHashMap<String, Call>()
+    private val downloadLock = Any()
     private val lock = Object()
     private val cancelled = AtomicBoolean(false)
     @Volatile private var paused = false
-    @Volatile private var activeConnection: Call? = null
     @Volatile private var closed = false
 
     private val mutableState = MutableStateFlow<VoiceModelTransferState>(initialState())
@@ -68,32 +79,29 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     fun redownload(): Boolean = queueDownload(allowInstalled = true)
 
     private fun queueDownload(allowInstalled: Boolean): Boolean {
-        if (closed || (!allowInstalled && isInstalled()) || state.value == VoiceModelTransferState.Queued ||
-            state.value is VoiceModelTransferState.Downloading || state.value is VoiceModelTransferState.Extracting ||
-            state.value == VoiceModelTransferState.Paused || state.value == VoiceModelTransferState.Installing ||
-            state.value == VoiceModelTransferState.Removing ||
-            (!allowInstalled && state.value is VoiceModelTransferState.RemoveFailed)
-        ) return false
-        if (executor.isShutdown) return false
-        cancelled.set(false)
-        paused = false
-        mutableState.value = VoiceModelTransferState.Queued
-        try {
-            VoiceModelDownloadQueue.execute {
+        val spec = VoiceModelCatalog.models.first()
+        synchronized(downloadLock) {
+            if (closed || (!allowInstalled && isInstalled()) || state.value == VoiceModelTransferState.Queued ||
+                state.value is VoiceModelTransferState.Downloading || state.value is VoiceModelTransferState.Extracting ||
+                state.value == VoiceModelTransferState.Paused || state.value == VoiceModelTransferState.Installing ||
+                state.value == VoiceModelTransferState.Removing || downloadJobs.containsKey(spec.id) ||
+                (!allowInstalled && state.value is VoiceModelTransferState.RemoveFailed)
+            ) return false
+            cancelled.set(false)
+            paused = false
+            mutableState.value = VoiceModelTransferState.Queued
+            val job = downloadScope.launch(start = CoroutineStart.LAZY) {
                 if (closed || cancelled.get()) {
                     mutableState.value = VoiceModelTransferState.Cancelled
                 } else {
                     cacheFile.delete()
-                    mutableState.value = VoiceModelTransferState.Downloading(
-                        0,
-                        VoiceModelCatalog.models.first().archiveSizeBytes,
-                    )
-                    downloadAndInstall(VoiceModelCatalog.models.first())
+                    mutableState.value = VoiceModelTransferState.Downloading(0, spec.archiveSizeBytes)
+                    downloadAndInstall(spec)
                 }
             }
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            mutableState.value = VoiceModelTransferState.Failed("Voice model download queue is unavailable.")
-            return false
+            downloadJobs[spec.id] = job
+            job.invokeOnCompletion { downloadJobs.remove(spec.id, job) }
+            job.start()
         }
         return true
     }
@@ -101,7 +109,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     fun pause() {
         if (state.value !is VoiceModelTransferState.Downloading) return
         paused = true
-        activeConnection?.cancel()
+        activeConnections[VoiceModelCatalog.KOKORO_ID]?.cancel()
         mutableState.value = VoiceModelTransferState.Paused
     }
 
@@ -115,7 +123,9 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
     fun cancel() {
         cancelled.set(true)
         paused = false
-        activeConnection?.cancel()
+        activeConnections[VoiceModelCatalog.KOKORO_ID]?.cancel()
+        downloadJobs[VoiceModelCatalog.KOKORO_ID]?.cancel()
+        mutableState.value = VoiceModelTransferState.Cancelled
         synchronized(lock) { lock.notifyAll() }
     }
 
@@ -176,6 +186,9 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         } catch (_: DownloadCancelledException) {
             cacheFile.delete()
             mutableState.value = VoiceModelTransferState.Cancelled
+        } catch (_: CancellationException) {
+            cacheFile.delete()
+            mutableState.value = VoiceModelTransferState.Cancelled
         } catch (failure: Exception) {
             if (cancelled.get() || closed) {
                 cacheFile.delete()
@@ -184,8 +197,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                 mutableState.value = VoiceModelTransferState.Failed(failure.message ?: "Voice model download or installation failed.")
             }
         } finally {
-            activeConnection?.cancel()
-            activeConnection = null
+            activeConnections.remove(spec.id)?.cancel()
         }
     }
 
@@ -205,7 +217,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                     .get()
                     .build()
                 call = httpClient.newCall(request)
-                activeConnection = call
+                    activeConnections[spec.id] = call
                 call.execute().use { response ->
                     check(response.request.url.isHttps) { "Voice model redirects must use HTTPS." }
                     val expectedCode = if (received == 0L) 200 else 206
@@ -248,7 +260,7 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
                 if (!paused) throw failure
             } finally {
                 call?.cancel()
-                activeConnection = null
+                activeConnections.remove(spec.id, call)
             }
         }
     }
@@ -413,7 +425,9 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         closed = true
         cancelled.set(true)
         paused = false
-        activeConnection?.cancel()
+        downloadJobs.values.forEach(Job::cancel)
+        activeConnections.values.forEach(Call::cancel)
+        downloadScope.cancel()
         synchronized(lock) { lock.notifyAll() }
         executor.shutdownNow()
     }
@@ -429,6 +443,10 @@ class ModelDownloadManager(context: Context) : AutoCloseable {
         private const val MAX_ARCHIVE_ENTRIES = 20_000
         private const val IO_BUFFER_SIZE = 65_536
         private val httpClient = OkHttpClient.Builder()
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            })
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(true)

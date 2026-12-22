@@ -111,8 +111,8 @@ class ZeroWakeWordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        WakeWordDiagnostics.captureNativeLogs(this)
         if (intent == null && WakeWordDiagnostics.hasIncompleteInitialization(this)) {
-            WakeWordDiagnostics.captureNativeLogs(this)
             val checkpoint = WakeWordDiagnostics.latest(this) ?: "Unknown native initialization step"
             val reason = "Wake-word stopped after an incomplete native initialization at $checkpoint. Tap Start to retry."
             WakeWordDiagnostics.markRecoveryHandled(this)
