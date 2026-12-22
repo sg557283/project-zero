@@ -76,7 +76,6 @@ class ZeroWakeWordService : Service() {
                     next.start(
                         onDetected = {
                             WakeWordSettings.recordDetection(this@ZeroWakeWordService)
-                            wakeScreen()
                             onDetected()
                         },
                         onFailure = { failure ->
@@ -107,11 +106,11 @@ class ZeroWakeWordService : Service() {
             onPipelineError = { message ->
                 failService(message)
             },
+            onWakeWordMicReleased = ::wakeScreen,
         )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        WakeWordDiagnostics.captureNativeLogs(this)
         if (intent == null && WakeWordDiagnostics.hasIncompleteInitialization(this)) {
             val checkpoint = WakeWordDiagnostics.latest(this) ?: "Unknown native initialization step"
             val reason = "Wake-word stopped after an incomplete native initialization at $checkpoint. Tap Start to retry."
@@ -140,6 +139,7 @@ class ZeroWakeWordService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        WakeWordDiagnostics.captureNativeLogs(this)
         if (intent?.action == WakeWordSettings.ACTION_ACTIVATE ||
             intent?.action == WakeWordSettings.ACTION_START
         ) {
@@ -165,6 +165,7 @@ class ZeroWakeWordService : Service() {
             return START_NOT_STICKY
         }
         WakeWordSettings.setActive(this, false)
+        if (!callPaused) acquireCpuWakeLock()
         if (callPaused) {
             pipeline?.pause()
         } else if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
@@ -172,7 +173,6 @@ class ZeroWakeWordService : Service() {
         } else {
             pipeline?.start()
         }
-        if (!callPaused) acquireCpuWakeLock()
         heartbeatTask?.cancel(false)
         heartbeatTask = executor.scheduleAtFixedRate({
             WakeWordSettings.recordHeartbeat(this)

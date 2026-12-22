@@ -47,6 +47,7 @@ class AudioPipelineManager(
         textToSpeech.speak(text, {}, {})
     },
     private val onPipelineError: (String) -> Unit = {},
+    private val onWakeWordMicReleased: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
@@ -71,10 +72,10 @@ class AudioPipelineManager(
     }
 
     fun onWakeWordDetected() {
-        startCommand()
+        startCommand(wakeWordDetected = true)
     }
 
-    fun startCommand() {
+    fun startCommand(wakeWordDetected: Boolean = false) {
         scope.launch {
             transitionLock.withLock {
                 if (state != AudioPipelineState.IDLE_WAKE_WORD) return@withLock
@@ -83,6 +84,7 @@ class AudioPipelineManager(
                 wakeWord.stop()
                 wakeWord.release()
                 delay(COMMAND_RELEASE_DELAY_MS)
+                if (wakeWordDetected) onWakeWordMicReleased()
                 requestTransientFocus()
                 speechToText.start(
                     onResult = { result ->

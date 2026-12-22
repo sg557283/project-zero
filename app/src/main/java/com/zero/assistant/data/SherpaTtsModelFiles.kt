@@ -22,14 +22,20 @@ object SherpaTtsModelFilesResolver {
         preferredModelName: String? = null,
     ): SherpaTtsModelFiles {
         check(root.isDirectory) { "Offline TTS model directory is missing: ${root.absolutePath}" }
-        val files = root.walkTopDown().filter(File::isFile).toList()
+        val files = root.walkTopDown()
+            .filter { it.isFile && !it.name.startsWith("._") }
+            .toList()
         val models = files.filter { it.extension.equals("onnx", ignoreCase = true) && it.length() > 0L }
-        val model = preferredModelName?.let { name ->
-            models.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        } ?: models.firstOrNull { !it.name.contains("vocos", ignoreCase = true) }
+        val modelCandidates = preferredModelName?.let { name ->
+            models.filter { it.name.equals(name, ignoreCase = true) }
+        }.orEmpty().ifEmpty {
+            models.filter { !it.name.contains("vocos", ignoreCase = true) }
+        }
+        val model = modelCandidates.firstOrNull { candidate ->
+            File(candidate.parentFile, "tokens.txt").let { it.isFile && it.length() > 0L }
+        }
             ?: error("No non-empty ONNX model file was found under ${root.absolutePath}.")
-        val tokens = files.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) && it.length() > 0L }
-            ?: error("Offline TTS tokens.txt is missing under ${root.absolutePath}.")
+        val tokens = File(model.parentFile, "tokens.txt")
         val voices = files.firstOrNull { it.name.equals("voices.bin", ignoreCase = true) && it.length() > 0L }
         if (requireVoices) check(voices != null) { "Kokoro voices.bin is missing under ${root.absolutePath}." }
         val lexicons = if (requireVoices) {

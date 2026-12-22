@@ -1043,7 +1043,7 @@ private fun ZeroApp(
                 withContext(Dispatchers.IO) {
                     buildList {
                         try {
-                            WakeWordModelRepository.verifyBundledAssets(context)
+                            WakeWordModelRepository.verifyBundledFiles(context)
                         } catch (failure: Throwable) {
                             add("Wake-word model is not ready: ${failure.message ?: failure.javaClass.simpleName}")
                         }
@@ -1160,19 +1160,26 @@ private fun ZeroApp(
 
     fun finishContactCall(match: com.zero.assistant.data.ContactDisambiguationManager.ContactMatch) {
         val requested = pendingCallContact.orEmpty()
+        val continuation = pendingCallContactContinuation
         pendingCallContact = null
+        pendingCallContactContinuation = null
         pendingContactVoicePrompt = null
         pendingCallContactCandidates = emptyList()
         pendingCallContactSearchComplete = false
         conversationSession.completeIntent()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingCallNumber = match.phoneNumber
+            pendingCallNumberContinuation = continuation
+            return
+        }
         val opened = com.zero.assistant.call.ZeroCallManager.placeCall(context, match.phoneNumber)
         if (opened) {
             showResult("Call $requested", "Calling ${match.displayName} through ZERO.")
         } else {
             notice = "ZERO could not place the call."
         }
-        val continuation = pendingCallContactContinuation
-        pendingCallContactContinuation = null
         if (opened) continuation?.invoke()
     }
 
@@ -3015,10 +3022,6 @@ private fun PhoneHubScreen(modifier: Modifier) {
     }
 
     fun placePhoneCall(number: String) {
-        if (!dialerRoleHeld) {
-            Toast.makeText(context, "Set ZERO-Assist as the default phone app first.", Toast.LENGTH_SHORT).show()
-            return
-        }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -3050,12 +3053,12 @@ private fun PhoneHubScreen(modifier: Modifier) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     if (dialerRoleHeld) "ZERO-Assist is your Default Phone App"
-                    else "Set ZERO-Assist as Default Phone App",
+                    else "Set ZERO-Assist as Default Phone App (Optional)",
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
                     if (dialerRoleHeld) "Calls will open ZERO's In-Call screen."
-                    else "Required for ZERO to place and manage calls.",
+                    else "Optional. Enables ZERO's custom in-call controls.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

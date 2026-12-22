@@ -349,7 +349,7 @@ class ZeroTtsManager(
     }
 
     private fun playOfflineSamples(samples: FloatArray, sampleRate: Int) {
-        require(samples.isNotEmpty()) { "Sherpa-ONNX returned empty preview audio." }
+        require(samples.isNotEmpty()) { "Sherpa-ONNX returned empty audio samples." }
         require(sampleRate > 0) { "Sherpa-ONNX returned an invalid sample rate: $sampleRate." }
         val encoding = AudioFormat.ENCODING_PCM_FLOAT
         val channelMask = AudioFormat.CHANNEL_OUT_MONO

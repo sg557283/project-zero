@@ -18,6 +18,7 @@ import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.zero.assistant.audio.PipelineSpeechToText
 import com.zero.assistant.core.ModelTransferState
+import com.zero.assistant.data.ParallelModelDownloader
 import com.zero.assistant.wakeword.WakeWordModelRepository
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -43,9 +44,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import okhttp3.Call
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
 
 data class SttModelSpec(
     val id: String,
@@ -70,7 +68,7 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadJobs = ConcurrentHashMap<String, Job>()
-    private val downloadCalls = ConcurrentHashMap<String, Call>()
+    private val downloadCalls = ConcurrentHashMap<Call, String>()
     private val downloadLock = Any()
     private val mutableStates = MutableStateFlow<Map<String, ModelTransferState>>(emptyMap())
     val states: StateFlow<Map<String, ModelTransferState>> = mutableStates.asStateFlow()
@@ -275,46 +273,32 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
-        downloadCalls.values.forEach(Call::cancel)
+        downloadCalls.keys.forEach(Call::cancel)
         downloadJobs.values.forEach(Job::cancel)
         downloadScope.cancel()
         release()
         executor.shutdownNow()
     }
 
-    private fun downloadAndInstall(spec: SttModelSpec) {
+    private suspend fun downloadAndInstall(spec: SttModelSpec) {
         val archive = File(cacheRoot, "${spec.id}.tar.bz2.part")
         try {
             check(cacheRoot.exists() || cacheRoot.mkdirs()) { "Could not create STT cache." }
             check(!closed) { "STT model manager is closed." }
-            val source = requireNotNull(spec.downloadUrl.toHttpUrlOrNull()) { "STT model URL is invalid." }
-            check(source.isHttps) { "STT model source must use HTTPS." }
-            val call = httpClient.newCall(Request.Builder().url(source).get().build())
-            downloadCalls[spec.id] = call
-            call.execute().use { response ->
-                check(response.request.url.isHttps) { "STT model redirects must use HTTPS." }
-                check(response.code == 200) { "STT model server returned HTTP ${response.code}." }
-                val body = requireNotNull(response.body) { "STT model server returned an empty body." }
-                val totalBytes = body.contentLength().takeIf { it > 0L }
-                    ?: expectedArchiveBytes(spec)
-                var receivedBytes = 0L
-                BufferedInputStream(body.byteStream(), IO_BUFFER_SIZE).use { input ->
-                        BufferedOutputStream(FileOutputStream(archive), IO_BUFFER_SIZE).use { output ->
-                            val buffer = ByteArray(IO_BUFFER_SIZE)
-                        while (true) {
-                            check(!closed) { "STT model manager is closed." }
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            receivedBytes += count
-                            output.write(buffer, 0, count)
-                            updateTransferState(
-                                spec.id,
-                                ModelTransferState.Downloading(receivedBytes, totalBytes),
-                            )
-                        }
-                    }
-                }
-            }
+            ParallelModelDownloader.download(
+                url = spec.downloadUrl,
+                destination = archive,
+                onProgress = { received, total ->
+                    updateTransferState(
+                        spec.id,
+                        ModelTransferState.Downloading(received, total.takeIf { it > 0L } ?: expectedArchiveBytes(spec)),
+                    )
+                },
+                checkActive = { check(!closed) { "STT model manager is closed." } },
+                onCallChanged = { call, active ->
+                    if (active) downloadCalls[call] = spec.id else downloadCalls.remove(call)
+                },
+            )
             extractArchive(spec, archive)
             archive.delete()
             updateTransferState(spec.id, ModelTransferState.Installed)
@@ -327,7 +311,10 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
                     ModelTransferState.Failed(failure.message ?: "STT model download failed."),
             )
         } finally {
-            downloadCalls.remove(spec.id)?.cancel()
+            downloadCalls.entries.filter { it.value == spec.id }.forEach { (call, _) ->
+                downloadCalls.remove(call)
+                call.cancel()
+            }
             archive.delete()
         }
     }
@@ -578,18 +565,8 @@ class ZeroSttManager(context: Context) : PipelineSpeechToText, AutoCloseable {
         const val FRAME_SIZE = 512
         private const val PREFERENCES = "zero_stt"
         private const val ACTIVE_MODEL = "active_model"
-        private val httpClient = OkHttpClient.Builder()
-            .dispatcher(okhttp3.Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 16
-            })
-            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(false)
-            .build()
         private const val MAX_OFFLINE_CAPTURE_MS = 12_000L
         private const val MIB = 1024L * 1024L
-        private const val IO_BUFFER_SIZE = 65_536
+        private const val IO_BUFFER_SIZE = 131_072
     }
 }

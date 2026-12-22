@@ -248,7 +248,7 @@ object WakeWordModelRepository {
         check(tokensFile.isFile && tokensFile.length() > 0L) {
             "Wake-word tokens.txt is missing or empty."
         }
-        val vocabulary = tokensFile.useLines(::readVocabulary)
+        val vocabulary = tokensFile.useLines { lines -> readVocabulary(lines) }
         check(vocabulary.isNotEmpty()) { "Wake-word tokens.txt has no valid vocabulary entries." }
         return vocabulary
     }
