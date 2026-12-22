@@ -13,7 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
 import com.zero.assistant.R
-import com.zero.assistant.data.ZeroStartupManager
+import com.zero.assistant.wakeword.ZeroWakeWordService
 
 class WakeWordBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -23,8 +23,15 @@ class WakeWordBootReceiver : BroadcastReceiver() {
         val microphoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val notificationsGranted = Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (Build.VERSION.SDK_INT < 34 && microphoneGranted && notificationsGranted) {
-            if (ZeroStartupManager.startWakeWordServiceIfEnabled(context)) return
+        if (microphoneGranted && notificationsGranted) {
+            val started = runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, ZeroWakeWordService::class.java)
+                        .setAction(WakeWordSettings.ACTION_START),
+                )
+            }.isSuccess
+            if (started) return
         }
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
 

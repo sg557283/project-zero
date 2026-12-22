@@ -10,10 +10,11 @@ object WakeWordSettings {
         val vadThreshold: Float,
         val keywordThreshold: Float,
         val keywordBoost: Float,
+        val rmsThreshold: Float,
     ) {
-        Low(vadThreshold = 0.45f, keywordThreshold = 0.45f, keywordBoost = 0.8f),
-        Normal(vadThreshold = 0.35f, keywordThreshold = 0.35f, keywordBoost = 1.0f),
-        High(vadThreshold = 0.20f, keywordThreshold = 0.20f, keywordBoost = 2.8f),
+        Low(vadThreshold = 0.45f, keywordThreshold = 0.45f, keywordBoost = 0.8f, rmsThreshold = 0.022f),
+        Normal(vadThreshold = 0.35f, keywordThreshold = 0.35f, keywordBoost = 1.0f, rmsThreshold = 0.014f),
+        High(vadThreshold = 0.20f, keywordThreshold = 0.20f, keywordBoost = 2.8f, rmsThreshold = 0.008f),
     }
     const val ACTION_START = "com.zero.assistant.action.START_WAKE_WORD"
     const val ACTION_COMMAND_COMPLETE = "com.zero.assistant.action.WAKE_COMMAND_COMPLETE"
@@ -23,6 +24,7 @@ object WakeWordSettings {
     const val ACTION_COMMAND = "com.zero.assistant.action.REVIEW_VOICE_COMMAND"
     const val EXTRA_COMMAND = "com.zero.assistant.extra.VOICE_COMMAND"
     const val EXTRA_WAKE_PIPELINE_COMMAND = "com.zero.assistant.extra.WAKE_PIPELINE_COMMAND"
+    const val EXTRA_WAKE_TRIGGERED = "com.zero.assistant.extra.WAKE_TRIGGERED"
     const val EXTRA_RESUME = "com.zero.assistant.extra.RESUME_WAKE_WORD"
     const val ACTION_SETTINGS_CHANGED = "com.zero.assistant.action.WAKE_WORD_SETTINGS_CHANGED"
     const val ACTION_PHRASES_CHANGED = "com.zero.assistant.action.WAKE_WORD_PHRASES_CHANGED"

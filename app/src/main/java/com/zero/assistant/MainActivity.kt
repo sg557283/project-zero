@@ -493,6 +493,7 @@ class MainActivity : FragmentActivity() {
 
     private fun applyLockscreenWindowSettings() {
         val enabled = intent.getBooleanExtra(com.zero.assistant.wakeword.ZeroWakeWordService.EXTRA_WAKE_SCREEN, false) ||
+            intent.getBooleanExtra(WakeWordSettings.EXTRA_WAKE_TRIGGERED, false) ||
             getSharedPreferences("zero_lockscreen", Context.MODE_PRIVATE)
                 .getBoolean("show_bot", false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -516,7 +517,9 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(com.zero.assistant.wakeword.ZeroWakeWordService.EXTRA_WAKE_SCREEN, false)) {
+        if (intent.getBooleanExtra(com.zero.assistant.wakeword.ZeroWakeWordService.EXTRA_WAKE_SCREEN, false) ||
+            intent.getBooleanExtra(WakeWordSettings.EXTRA_WAKE_TRIGGERED, false)
+        ) {
             applyLockscreenWindowSettings()
         }
         pendingVoiceCommand.value = intent.getStringExtra(WakeWordSettings.EXTRA_COMMAND)

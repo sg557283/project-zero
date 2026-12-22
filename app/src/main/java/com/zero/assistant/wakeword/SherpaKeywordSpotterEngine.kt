@@ -12,8 +12,10 @@ import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 interface WakeWordDetector : AutoCloseable {
+    fun pauseAndReleaseMic()
     fun start(
         onDetected: () -> Unit,
         onFailure: (Throwable) -> Unit = {},
@@ -60,6 +62,10 @@ abstract class AudioRecordWakeWordEngine(
     }
 
     override fun close() = stop()
+
+    override fun pauseAndReleaseMic() {
+        stop()
+    }
 
     private fun releaseRecord() {
         val audioRecord = synchronized(recordLock) {
@@ -130,6 +136,7 @@ abstract class AudioRecordWakeWordEngine(
             )
             onListening()
             val frame = ShortArray(FRAME_SIZE)
+            var hangoverChunks = 0
             while (running.get()) {
                 val audioRecord = synchronized(recordLock) { record } ?: break
                 val count = audioRecord.read(frame, 0, frame.size)
@@ -140,8 +147,16 @@ abstract class AudioRecordWakeWordEngine(
                 if (count == 0) continue
                 onFrameProcessed()
                 val samples = if (count == frame.size) frame else frame.copyOf(count)
+                val rms = chunkRms(samples)
+                val threshold = WakeWordSettings.sensitivity(appContext).rmsThreshold
+                if (rms >= threshold) {
+                    hangoverChunks = HANGOVER_CHUNKS
+                } else if (hangoverChunks > 0) {
+                    hangoverChunks--
+                }
+                if (rms < threshold && hangoverChunks == 0) continue
                 if (requireNotNull(runtime).process(samples)) {
-                    running.set(false)
+                    pauseAndReleaseMic()
                     onDetected()
                     break
                 }
@@ -172,8 +187,16 @@ abstract class AudioRecordWakeWordEngine(
 
     companion object {
         const val SAMPLE_RATE = 16_000
-        const val FRAME_SIZE = 512
+        const val FRAME_SIZE = 3_200
+        private const val HANGOVER_CHUNKS = 3
         private const val TAG = "ZERO-Wake"
+
+        private fun chunkRms(samples: ShortArray): Float {
+            if (samples.isEmpty()) return 0f
+            var squared = 0.0
+            samples.forEach { sample -> squared += sample.toDouble() * sample.toDouble() }
+            return (sqrt(squared / samples.size) / 32_768.0).toFloat().coerceIn(0f, 1f)
+        }
     }
 }
 

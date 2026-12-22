@@ -2,6 +2,7 @@ package com.zero.assistant.wakeword
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -21,6 +22,7 @@ import android.telephony.TelephonyCallback
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.zero.assistant.MainActivity
@@ -111,6 +113,19 @@ class ZeroWakeWordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } catch (failure: Exception) {
+            WakeWordSettings.setEnabled(this, false)
+            WakeWordSettings.setActive(this, false, failureReason(failure))
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent == null && WakeWordDiagnostics.hasIncompleteInitialization(this)) {
             val checkpoint = WakeWordDiagnostics.latest(this) ?: "Unknown native initialization step"
             val reason = "Wake-word stopped after an incomplete native initialization at $checkpoint. Tap Start to retry."
@@ -124,19 +139,6 @@ class ZeroWakeWordService : Service() {
             WakeWordSettings.setEnabled(this, false)
             WakeWordSettings.setActive(this, false)
             stopListening()
-            return START_NOT_STICKY
-        }
-        try {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            )
-        } catch (failure: Exception) {
-            WakeWordSettings.setEnabled(this, false)
-            WakeWordSettings.setActive(this, false, failureReason(failure))
-            stopSelf(startId)
             return START_NOT_STICKY
         }
         WakeWordDiagnostics.captureNativeLogs(this)
@@ -165,7 +167,6 @@ class ZeroWakeWordService : Service() {
             return START_NOT_STICKY
         }
         WakeWordSettings.setActive(this, false)
-        if (!callPaused) acquireCpuWakeLock()
         if (callPaused) {
             pipeline?.pause()
         } else if (intent?.action == WakeWordSettings.ACTION_ONE_SHOT_COMMAND) {
@@ -192,6 +193,32 @@ class ZeroWakeWordService : Service() {
         releaseWakeLocks()
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!WakeWordSettings.enabled(this) || WakeWordDiagnostics.hasIncompleteInitialization(this)) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+
+        val restartIntent = Intent(this, ZeroWakeWordService::class.java)
+            .setAction(WakeWordSettings.ACTION_START)
+        val pending = PendingIntent.getForegroundService(
+            this,
+            RESTART_REQUEST_CODE,
+            restartIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val alarm = getSystemService(AlarmManager::class.java) ?: return
+        val triggerAt = System.currentTimeMillis() + 1_000L
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarm.canScheduleExactAlarms()) {
+                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+            } else {
+                alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+            }
+        } catch (_: SecurityException) {
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -329,26 +356,43 @@ class ZeroWakeWordService : Service() {
         }, 1, TimeUnit.SECONDS)
     }
 
+    private fun setWakeListeningWakeLock(active: Boolean) {
+        if (active && !callPaused && WakeWordSettings.enabled(this)) acquireCpuWakeLock()
+        else releaseCpuWakeLock()
+    }
+
     private fun acquireCpuWakeLock() {
         val power = getSystemService(PowerManager::class.java) ?: return
         if (cpuWakeLock?.isHeld == true) return
-        cpuWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZERO:WakeWordCpu")
+        cpuWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "zero:WakeCpuLock")
             .apply { acquire() }
     }
 
+    private fun releaseCpuWakeLock() {
+        runCatching {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        }
+        cpuWakeLock = null
+    }
+
     private fun wakeScreen() {
+        releaseCpuWakeLock()
         val power = getSystemService(PowerManager::class.java) ?: return
         if (screenWakeLock?.isHeld == true) return
         screenWakeLock = power.newWakeLock(
             PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "ZERO:WakeWordScreen",
+            "zero:WakeScreen",
         ).apply { acquire(5_000L) }
         if (!power.isInteractive || getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) {
-            startActivity(
-                Intent(this, MainActivity::class.java)
-                    .putExtra(EXTRA_WAKE_SCREEN, true)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            )
+            val launch = Intent(this, MainActivity::class.java)
+                .putExtra(EXTRA_WAKE_SCREEN, true)
+                .putExtra(WakeWordSettings.EXTRA_WAKE_TRIGGERED, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            try {
+                startActivity(launch)
+            } catch (failure: Exception) {
+                postWakeFullScreenNotification(launch)
+            }
         }
     }
 
@@ -389,10 +433,38 @@ class ZeroWakeWordService : Service() {
             .build()
     }
 
+    private fun postWakeFullScreenNotification(fullScreenIntent: Intent) {
+        val channelId = "zero_wake_word_full_screen"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(channelId, "ZERO wake trigger", NotificationManager.IMPORTANCE_HIGH)
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        }
+        val pending = PendingIntent.getActivity(
+            this,
+            FULL_SCREEN_REQUEST_CODE,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_stat_zero)
+            .setContentTitle("ZERO is listening")
+            .setContentText("Tap to give a voice command")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setFullScreenIntent(pending, true)
+            .setContentIntent(pending)
+            .build()
+        NotificationManagerCompat.from(this).notify(FULL_SCREEN_NOTIFICATION_ID, notification)
+    }
+
     companion object {
         const val CHANNEL_ID = "zero_wake_word"
         const val NOTIFICATION_ID = 7102
         const val EXTRA_WAKE_SCREEN = "com.zero.assistant.extra.WAKE_SCREEN"
+        private const val RESTART_REQUEST_CODE = 7103
+        private const val FULL_SCREEN_REQUEST_CODE = 7104
+        private const val FULL_SCREEN_NOTIFICATION_ID = 7105
         private val lastFramesPerSecond = AtomicInteger()
         fun framesPerSecond(): Int = lastFramesPerSecond.get()
     }
