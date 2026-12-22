@@ -84,6 +84,10 @@ import com.zero.assistant.wakeword.WakeWordDiagnostics
 import com.zero.assistant.wakeword.WakePhrase
 import com.zero.assistant.wakeword.WakePhraseConfiguration
 import com.zero.assistant.wakeword.WakeWordSettings
+import com.zero.assistant.wakeword.WakeWordModelRepository
+import com.zero.assistant.wakeword.ZeroWakeWordService
+import com.zero.assistant.wakeword.OwnerVoiceEnrollment
+import com.zero.assistant.wakeword.RedModeConfig
 import com.zero.assistant.data.VipFilterConfig
 import com.zero.assistant.data.VipFilterRepository
 import java.text.DateFormat
@@ -295,6 +299,11 @@ internal fun CapsuleSettingsScreen(
     }
     var wakeSensitivity by remember { mutableStateOf(WakeWordSettings.sensitivity(context)) }
     var wakeEngine by remember { mutableStateOf(WakeWordSettings.engine(context)) }
+    var redPrefix by remember { mutableStateOf(RedModeConfig.elevatedPrefix(context)) }
+    var redVoiceMatch by remember { mutableStateOf(RedModeConfig.voiceMatchEnabled(context)) }
+    var redPreset by remember { mutableStateOf(RedModeConfig.preset(context)) }
+    var redEnrollmentStatus by remember { mutableStateOf("3 guided 2.5-second samples") }
+    var redLastSimilarity by remember { mutableStateOf(RedModeConfig.lastSimilarity(context)) }
     var shakeSensitivity by remember { mutableStateOf(HardwareActivationSettings.shakeSensitivity(context)) }
     var editingPhraseId by remember { mutableStateOf<String?>(null) }
     var phraseDraft by remember { mutableStateOf("") }
@@ -524,6 +533,85 @@ internal fun CapsuleSettingsScreen(
                             ),
                         )
                         Text("Active selection: ${wakeEngine.name}. Start listening to test it.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    SettingsPanel {
+                        Text("Elevated Wake Mode", fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = redPrefix,
+                            onValueChange = { value ->
+                                val cleaned = value.filter { it.isLetter() }.take(24)
+                                redPrefix = cleaned.ifBlank { "Red" }
+                                RedModeConfig.setElevatedPrefix(context, redPrefix)
+                                settingsScope.launch(Dispatchers.IO) {
+                                    WakeWordModelRepository.ensureElevatedKeyword(
+                                        context,
+                                        WakeWordModelRepository.ensureSherpaFiles(context),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Elevated prefix") },
+                            singleLine = true,
+                        )
+                        Text("Preview: ${RedModeConfig.elevatedPhrase(context)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SettingsToggle(
+                            "Owner Voice Match",
+                            "Require your enrolled voice for elevated permissions",
+                            redVoiceMatch,
+                            { enabled ->
+                                redVoiceMatch = enabled
+                                RedModeConfig.setVoiceMatchEnabled(context, enabled)
+                            },
+                        )
+                        ActionPillRow(
+                            listOf(
+                                Triple("Strict", redPreset == RedModeConfig.VoiceMatchPreset.STRICT, {
+                                    redPreset = RedModeConfig.VoiceMatchPreset.STRICT
+                                    RedModeConfig.setPreset(context, redPreset)
+                                }),
+                                Triple("Balanced", redPreset == RedModeConfig.VoiceMatchPreset.BALANCED, {
+                                    redPreset = RedModeConfig.VoiceMatchPreset.BALANCED
+                                    RedModeConfig.setPreset(context, redPreset)
+                                }),
+                                Triple("Relaxed", redPreset == RedModeConfig.VoiceMatchPreset.RELAXED, {
+                                    redPreset = RedModeConfig.VoiceMatchPreset.RELAXED
+                                    RedModeConfig.setPreset(context, redPreset)
+                                }),
+                            ),
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    context.startService(Intent(context, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_PAUSE_ENROLLMENT))
+                                    redEnrollmentStatus = "Capturing sample 1/3..."
+                                    settingsScope.launch(Dispatchers.IO) {
+                                        val result = OwnerVoiceEnrollment.captureThree(context)
+                                        context.startService(Intent(context, ZeroWakeWordService::class.java).setAction(WakeWordSettings.ACTION_RESUME_ENROLLMENT))
+                                        withContext(Dispatchers.Main) {
+                                            result.fold(
+                                                onSuccess = {
+                                                    redEnrollmentStatus = "Owner voice enrolled"
+                                                    redLastSimilarity = RedModeConfig.lastSimilarity(context)
+                                                },
+                                                onFailure = { failure -> redEnrollmentStatus = failure.message ?: "Enrollment failed" },
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = redEnrollmentStatus != "Capturing sample 1/3...",
+                            ) { Text("Enroll Owner Voice (3 samples)") }
+                            TextButton(onClick = {
+                                RedModeConfig.clearOwnerVoiceprint(context)
+                                redVoiceMatch = false
+                                redEnrollmentStatus = "Owner voiceprint cleared"
+                                redLastSimilarity = -1f
+                            }) { Text("Clear") }
+                        }
+                        Text(redEnrollmentStatus, style = MaterialTheme.typography.bodySmall)
+                        if (redLastSimilarity >= 0f) {
+                            Text("Last similarity: ${"%.3f".format(redLastSimilarity)}", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     SettingsPanel {
                         Text("Microphone, call & location privacy", fontWeight = FontWeight.Bold)

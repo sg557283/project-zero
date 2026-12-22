@@ -19,6 +19,8 @@ import com.zero.assistant.MainActivity
 import com.zero.assistant.FloatingBotOverlayService
 import com.zero.assistant.BotFaceMode
 import com.zero.assistant.call.ZeroCallManager
+import com.zero.assistant.wakeword.ElevatedAccess
+import com.zero.assistant.wakeword.AccessLevel
 import com.zero.assistant.voice.VoiceResponseFormatter
 import com.zero.assistant.core.AssistantIntent
 import com.zero.assistant.core.ConnectivityType
@@ -376,6 +378,7 @@ class IntentActionExecutor(context: Context) {
     private fun queueIfLocked(intent: AssistantIntent): Boolean {
         val controller = LockscreenBotController(appContext)
         if (!controller.isLocked()) return false
+        if (ElevatedAccess.mayUseSensitiveContacts(appContext)) return false
         controller.safelyExecute(intent) {}
         return true
     }
@@ -463,6 +466,10 @@ class IntentActionExecutor(context: Context) {
     }
 
     private fun callContact(name: String): IntentActionResult {
+        if (ElevatedAccess.effective(appContext) != AccessLevel.ELEVATED) {
+            val controller = LockscreenBotController(appContext)
+            if (controller.isLocked()) return IntentActionResult.NeedsUserAction(ElevatedAccess.sensitiveBlockedMessage())
+        }
         val requestedName = name.trim()
         if (requestedName.isBlank()) return IntentActionResult.NeedsUserAction("Contact not found.")
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {

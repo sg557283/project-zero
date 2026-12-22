@@ -21,6 +21,8 @@ object WakeWordSettings {
     const val ACTION_ACTIVATE = "com.zero.assistant.action.ACTIVATE_ZERO"
     const val ACTION_ONE_SHOT_COMMAND = "com.zero.assistant.action.ONE_SHOT_COMMAND"
     const val ACTION_STOP = "com.zero.assistant.action.STOP_WAKE_WORD"
+    const val ACTION_PAUSE_ENROLLMENT = "com.zero.assistant.action.PAUSE_WAKE_FOR_OWNER_ENROLLMENT"
+    const val ACTION_RESUME_ENROLLMENT = "com.zero.assistant.action.RESUME_WAKE_AFTER_OWNER_ENROLLMENT"
     const val ACTION_COMMAND = "com.zero.assistant.action.REVIEW_VOICE_COMMAND"
     const val EXTRA_COMMAND = "com.zero.assistant.extra.VOICE_COMMAND"
     const val EXTRA_WAKE_PIPELINE_COMMAND = "com.zero.assistant.extra.WAKE_PIPELINE_COMMAND"

@@ -98,6 +98,7 @@ object WakeWordModelRepository {
         installFile(app, files.bpe, searchRoots, { it.name.equals("bpe.model", true) }, "$KWS_ASSET_ROOT/bpe.model")
 
         verifyFiles(files)
+        ensureElevatedKeyword(context.applicationContext, files)
         return files
     }
 
@@ -130,6 +131,36 @@ object WakeWordModelRepository {
         val keywordLines = app.assets.open("$KWS_ASSET_ROOT/keywords.txt").bufferedReader().use { it.readLines() }
         validateKeywordLines(keywordLines, vocabulary)
         verifyNativeLibraries(app)
+    }
+
+    fun ensureElevatedKeyword(context: Context, files: SherpaWakeWordFiles) {
+        val elevatedPhrase = RedModeConfig.elevatedPhrase(context)
+        val vocabulary = readVocabulary(files.tokens)
+        val pieces = tokenizePhrase(elevatedPhrase, vocabulary)
+        RedModeConfig.setRequiresTranscriptPrefixMatch(context, pieces == null)
+        if (pieces == null) return
+        val elevatedLine = "${pieces.joinToString(" ")} @RED_ZERO"
+        val existing = if (files.keywords.isFile) files.keywords.readLines().filter(String::isNotBlank).toMutableList() else mutableListOf()
+        existing.removeAll { line -> line.endsWith(" @RED_ZERO") }
+        existing.add(elevatedLine)
+        val unique = existing.distinct()
+        if (files.keywords.isFile && files.keywords.readLines() == unique) return
+
+        val temporary = File(files.keywords.parentFile, "${files.keywords.name}.tmp")
+        check(temporary.parentFile?.isDirectory == true || temporary.parentFile?.mkdirs() == true) {
+            "Could not create elevated wake-word keyword directory."
+        }
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(unique.joinToString(separator = "\n", postfix = "\n").toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            check(temporary.renameTo(files.keywords) || replaceFile(temporary, files.keywords)) {
+                "Could not activate elevated wake-word keywords."
+            }
+        } finally {
+            if (temporary.exists()) check(temporary.delete()) { "Could not remove temporary elevated keywords file." }
+        }
     }
 
     fun verifyFiles(files: SherpaWakeWordFiles) {
@@ -231,8 +262,10 @@ object WakeWordModelRepository {
             check(phrase.isNotEmpty() && pieces.isNotEmpty() && pieces.all(vocabulary::contains)) {
                 "Wake-word keyword line contains an invalid BPE token or empty phrase."
             }
-            check(tokenizePhrase(phrase, vocabulary) == pieces) {
-                "Wake-word keyword pieces do not match the BPE tokenization of '$phrase'."
+            if (phrase != "RED_ZERO") {
+                check(tokenizePhrase(phrase, vocabulary) == pieces) {
+                    "Wake-word keyword pieces do not match the BPE tokenization of '$phrase'."
+                }
             }
         }
     }

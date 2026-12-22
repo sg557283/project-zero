@@ -17,7 +17,7 @@ import kotlin.math.sqrt
 interface WakeWordDetector : AutoCloseable {
     fun pauseAndReleaseMic()
     fun start(
-        onDetected: () -> Unit,
+        onDetected: (WakeTriggerType, FloatArray) -> Unit,
         onFailure: (Throwable) -> Unit = {},
         onListening: () -> Unit = {},
     )
@@ -36,10 +36,10 @@ abstract class AudioRecordWakeWordEngine(
     @Volatile private var record: AudioRecord? = null
 
     protected abstract fun initialize(): DetectorRuntime
-    protected abstract fun DetectorRuntime.process(frame: ShortArray): Boolean
+    protected abstract fun DetectorRuntime.process(frame: ShortArray): WakeTriggerType?
 
     override fun start(
-        onDetected: () -> Unit,
+        onDetected: (WakeTriggerType, FloatArray) -> Unit,
         onFailure: (Throwable) -> Unit,
         onListening: () -> Unit,
     ) {
@@ -76,7 +76,7 @@ abstract class AudioRecordWakeWordEngine(
     }
 
     private fun capture(
-        onDetected: () -> Unit,
+        onDetected: (WakeTriggerType, FloatArray) -> Unit,
         onFailure: (Throwable) -> Unit,
         onListening: () -> Unit,
     ) {
@@ -136,6 +136,9 @@ abstract class AudioRecordWakeWordEngine(
             )
             onListening()
             val frame = ShortArray(FRAME_SIZE)
+            val ring = ShortArray(RING_SIZE)
+            var ringPosition = 0
+            var ringFilled = false
             var hangoverChunks = 0
             while (running.get()) {
                 val audioRecord = synchronized(recordLock) { record } ?: break
@@ -147,6 +150,11 @@ abstract class AudioRecordWakeWordEngine(
                 if (count == 0) continue
                 onFrameProcessed()
                 val samples = if (count == frame.size) frame else frame.copyOf(count)
+                samples.forEach { sample ->
+                    ring[ringPosition] = sample
+                    ringPosition = (ringPosition + 1) % RING_SIZE
+                    if (ringPosition == 0) ringFilled = true
+                }
                 val rms = chunkRms(samples)
                 val threshold = WakeWordSettings.sensitivity(appContext).rmsThreshold
                 if (rms >= threshold) {
@@ -155,9 +163,11 @@ abstract class AudioRecordWakeWordEngine(
                     hangoverChunks--
                 }
                 if (rms < threshold && hangoverChunks == 0) continue
-                if (requireNotNull(runtime).process(samples)) {
+                val trigger = requireNotNull(runtime).process(samples)
+                if (trigger != null) {
+                    val snapshot = snapshotRing(ring, ringPosition, ringFilled)
                     pauseAndReleaseMic()
-                    onDetected()
+                    onDetected(trigger, snapshot)
                     break
                 }
             }
@@ -188,8 +198,18 @@ abstract class AudioRecordWakeWordEngine(
     companion object {
         const val SAMPLE_RATE = 16_000
         const val FRAME_SIZE = 3_200
+        private const val RING_SIZE = 32_000
         private const val HANGOVER_CHUNKS = 3
         private const val TAG = "ZERO-Wake"
+
+        private fun snapshotRing(ring: ShortArray, ringPosition: Int, ringFilled: Boolean): FloatArray {
+            val start = if (ringFilled) ringPosition else 0
+            val count = if (ringFilled) ring.size else ringPosition
+            return FloatArray(count) { offset ->
+                val source = (start + offset) % ring.size
+                ring[source] / 32_768f
+            }.copyOfRange(maxOf(0, count - RING_SIZE), count)
+        }
 
         private fun chunkRms(samples: ShortArray): Float {
             if (samples.isEmpty()) return 0f
@@ -280,14 +300,16 @@ class SherpaKeywordSpotterEngine(
         }
     }
 
-    override fun DetectorRuntime.process(frame: ShortArray): Boolean {
+    override fun DetectorRuntime.process(frame: ShortArray): WakeTriggerType? {
         val runtime = this as SherpaRuntime
         runtime.stream.acceptWaveform(frame.map { it / 32_768f }.toFloatArray(), SAMPLE_RATE)
         while (runtime.spotter.isReady(runtime.stream)) {
             runtime.spotter.decode(runtime.stream)
-            if (runtime.spotter.getResult(runtime.stream).keyword.isNotBlank()) return true
+            val keyword = runtime.spotter.getResult(runtime.stream).keyword
+            if (keyword.contains("@RED_ZERO", ignoreCase = true)) return WakeTriggerType.ELEVATED
+            if (keyword.isNotBlank()) return WakeTriggerType.NORMAL
         }
-        return false
+        return null
     }
 
     private class SherpaRuntime(

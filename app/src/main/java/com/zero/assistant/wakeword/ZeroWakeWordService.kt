@@ -50,6 +50,8 @@ class ZeroWakeWordService : Service() {
     private val frameCount = AtomicInteger()
     private var heartbeatTask: ScheduledFuture<*>? = null
     private var pipelineResumeTask: ScheduledFuture<*>? = null
+    @Volatile private var accessLevel = AccessLevel.NORMAL
+    @Volatile private var elevatedExpiresAtMs = 0L
     private val commandCompleteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == WakeWordSettings.ACTION_COMMAND_COMPLETE && WakeWordSettings.enabled(this@ZeroWakeWordService)) {
@@ -76,9 +78,15 @@ class ZeroWakeWordService : Service() {
                     val next = createDetector()
                     detector = next
                     next.start(
-                        onDetected = {
+                        onDetected = { trigger, snapshot ->
                             WakeWordSettings.recordDetection(this@ZeroWakeWordService)
-                            onDetected()
+                            if (trigger == WakeTriggerType.ELEVATED) {
+                                handleElevatedTrigger(snapshot)
+                            } else {
+                                accessLevel = AccessLevel.NORMAL
+                                elevatedExpiresAtMs = 0L
+                                onDetected()
+                            }
                         },
                         onFailure = { failure ->
                             failService(failureReason(failure))
@@ -134,6 +142,18 @@ class ZeroWakeWordService : Service() {
             WakeWordSettings.setActive(this, false, reason)
             stopSelf(startId)
             return START_NOT_STICKY
+        }
+        if (intent?.action == WakeWordSettings.ACTION_PAUSE_ENROLLMENT) {
+            pipeline?.pause()
+            releaseWakeLocks()
+            return START_STICKY
+        }
+        if (intent?.action == WakeWordSettings.ACTION_RESUME_ENROLLMENT) {
+            if (!callPaused && WakeWordSettings.enabled(this)) {
+                pipeline?.resume()
+                acquireCpuWakeLock()
+            }
+            return START_STICKY
         }
         if (intent?.action == WakeWordSettings.ACTION_STOP) {
             WakeWordSettings.setEnabled(this, false)
@@ -373,6 +393,58 @@ class ZeroWakeWordService : Service() {
             if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
         }
         cpuWakeLock = null
+    }
+
+    private fun handleElevatedTrigger(snapshot: FloatArray) {
+        executor.execute {
+            val result = if (!RedModeConfig.voiceMatchEnabled(this)) {
+                VoiceMatchResult.Error("Owner Voice Match is disabled.")
+            } else {
+                OwnerVoiceVerifier(this).verify(snapshot)
+            }
+            mainExecutor.execute {
+                when (result) {
+                    is VoiceMatchResult.Matched -> {
+                        RedModeConfig.setLastSimilarity(this, result.score)
+                        accessLevel = AccessLevel.ELEVATED
+                        ElevatedAccess.grantElevated(RedModeConfig.SESSION_TIMEOUT_MS)
+                        elevatedExpiresAtMs = System.currentTimeMillis() + RedModeConfig.SESSION_TIMEOUT_MS
+                        wakeScreen()
+                        pipeline?.startCommand(wakeWordDetected = true)
+                        executor.schedule({ resetElevatedAccess() }, RedModeConfig.SESSION_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    }
+                    is VoiceMatchResult.Rejected -> {
+                        RedModeConfig.setLastSimilarity(this, result.score)
+                        accessLevel = AccessLevel.LOCKED
+                        ElevatedAccess.setLocked()
+                        elevatedExpiresAtMs = 0L
+                        pipeline?.speak("Voice not recognized.")
+                        executor.schedule({
+                            accessLevel = AccessLevel.NORMAL
+                            ElevatedAccess.resetToNormal()
+                        }, 1_000L, TimeUnit.MILLISECONDS)
+                    }
+                    is VoiceMatchResult.Error -> {
+                        accessLevel = AccessLevel.LOCKED
+                        ElevatedAccess.setLocked()
+                        elevatedExpiresAtMs = 0L
+                        WakeWordSettings.setActive(this, false, result.exactReason)
+                        executor.schedule({
+                            accessLevel = AccessLevel.NORMAL
+                            ElevatedAccess.resetToNormal()
+                        }, 1_000L, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resetElevatedAccess() {
+        if (System.currentTimeMillis() >= elevatedExpiresAtMs) {
+            accessLevel = AccessLevel.NORMAL
+            ElevatedAccess.resetToNormal()
+            elevatedExpiresAtMs = 0L
+        }
     }
 
     private fun wakeScreen() {
