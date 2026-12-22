@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Build
 import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
@@ -16,15 +17,24 @@ object ZeroCallManager {
     fun placeCall(context: Context, number: String): Boolean {
         val clean = number.filter { it.isDigit() || it == '+' }.takeIf(String::isNotBlank)
             ?: return false
-        if (!isDefaultDialer(context)) return false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) !=
             PackageManager.PERMISSION_GRANTED
         ) return false
         val manager = context.getSystemService(TelecomManager::class.java) ?: return false
-        return runCatching {
-            manager.placeCall(Uri.fromParts("tel", clean, null), null)
+        val telUri = Uri.fromParts("tel", clean, null)
+        return try {
+            manager.placeCall(telUri, Bundle.EMPTY)
             true
-        }.getOrDefault(false)
+        } catch (_: SecurityException) {
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_CALL, telUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun dialerRoleIntent(context: Context): Intent? {
