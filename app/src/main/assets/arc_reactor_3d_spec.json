@@ -1,81 +1,168 @@
 {
-  "id": "iron_arc_reactor_3d",
-  "name": "3D Stipple Arc Reactor",
-  "mode": "PUMPING_3D_REACTOR",
-  "palette": {
-    "void_bg": "#06090F",
-    "core_white_mint": "#E0FFF9",
-    "plasma_teal": "#00F5D4",
-    "coil_cyan_blue": "#38BDF8",
-    "mid_indigo": "#6366F1",
-    "outer_violet": "#8B5CF6",
-    "deep_purple_rim": "#5B21B6",
-    "stipple_spark": "#67E8F9"
+  "id": "zero_stipple_arc_reactor_static",
+  "version": "1.0.0",
+  "canvas": {
+    "sizeDp": 320,
+    "radiusScale": 0.46,
+    "background": "#060A0F"
   },
-  "layers": [
-    {
-      "name": "outer_violet_chassis",
-      "radius_ratio": 0.96,
-      "inner_ratio": 0.84,
-      "segments": 24,
-      "rivet_dots": 8,
-      "stipple_density": 0.75,
-      "color_start": "#8B5CF6",
-      "color_end": "#5B21B6",
-      "rotation_deg_per_sec": 6.0,
-      "z_elevation_dp": 2.0
+  "animation": {
+    "rotationEnabled": false,
+    "outerRotationDeg": 0.0,
+    "innerRotationDeg": 0.0,
+    "zoomEnabled": false,
+    "pulseEnabled": false,
+    "scale": 1.0
+  },
+  "palette": {
+    "bgObsidian": "#060A0F",
+    "coreWhiteMint": "#A8FFEE",
+    "coreTeal": "#3CE8C3",
+    "midCyan": "#28A8C8",
+    "midBlue": "#4263EB",
+    "outerViolet": "#7058D8",
+    "deepPurple": "#4B389E",
+    "darkGroove": "#0A1018"
+  },
+  "layers": {
+    "ambientAura": {
+      "radiusMultiplier": 1.18,
+      "stops": [
+        { "color": "#3CE8C3", "alpha": 0.14 },
+        { "color": "#7058D8", "alpha": 0.08 },
+        { "color": "#000000", "alpha": 0.0 }
+      ]
     },
-    {
-      "name": "electromagnetic_coil_turbine",
-      "radius_ratio": 0.82,
-      "inner_ratio": 0.62,
-      "coil_count": 16,
-      "coil_wire_striations": 9,
-      "stipple_density": 0.9,
-      "color_start": "#38BDF8",
-      "color_end": "#8B5CF6",
-      "rotation_deg_per_sec": -14.0,
-      "z_elevation_dp": 6.0
+    "starField": {
+      "count": 140,
+      "seed": 9091,
+      "distanceRange": [0.88, 1.30],
+      "radiusRangePx": [0.7, 1.8],
+      "alphaRange": [0.25, 0.90],
+      "colors": ["#3CE8C3", "#7058D8"]
     },
-    {
-      "name": "oval_vent_ring",
-      "radius_ratio": 0.59,
-      "inner_ratio": 0.46,
-      "oval_pills_per_quadrant": 5,
-      "quadrant_anchor_nodes": 4,
-      "color_start": "#00F5D4",
-      "color_end": "#38BDF8",
-      "rotation_deg_per_sec": 20.0,
-      "z_elevation_dp": 10.0
+    "outerArmorRing": {
+      "innerRadius": 0.855,
+      "outerRadius": 0.995,
+      "gradient": [
+        { "color": "#4263EB", "alpha": 0.75 },
+        { "color": "#7058D8", "alpha": 1.0 },
+        { "color": "#4B389E", "alpha": 1.0 }
+      ],
+      "outerRimStroke": { "color": "#7058D8", "alpha": 0.9, "widthPx": 2.2 },
+      "innerRimStroke": { "color": "#4263EB", "alpha": 0.9, "widthPx": 2.2 },
+      "notches": {
+        "count": 16,
+        "angleOffsetDeg": 11.25,
+        "widthRatio": 0.58,
+        "heightRatio": 0.68,
+        "topInsetPx": 1.5,
+        "fillColor": "#0A1018",
+        "strokeColor": "#7058D8",
+        "strokeAlpha": 0.85,
+        "strokeWidthPx": 1.6
+      }
     },
-    {
-      "name": "inner_containment_clamps",
-      "radius_ratio": 0.44,
-      "inner_ratio": 0.28,
-      "radial_struts": 6,
-      "color": "#00F5D4",
-      "rotation_deg_per_sec": -10.0,
-      "z_elevation_dp": 14.0
+    "turbineCoilRing": {
+      "innerRadius": 0.565,
+      "outerRadius": 0.842,
+      "chamberColor": "#0A1018",
+      "coilCount": 16,
+      "coilWidthCircumferenceRatio": 0.64,
+      "coilHeightSpanRatio": 0.86,
+      "cornerRadiusPx": 4.0,
+      "coilGradientTopToBottom": ["#7058D8", "#4263EB", "#28A8C8", "#3CE8C3"],
+      "wireWindings": {
+        "divisions": 11,
+        "color": "#0A1018",
+        "alpha": 0.72,
+        "strokeWidthPx": 1.35
+      },
+      "coilOutline": {
+        "color": "#28A8C8",
+        "alpha": 0.75,
+        "strokeWidthPx": 1.5
+      },
+      "dividerBars": {
+        "angleOffsetDeg": 11.25,
+        "widthToCoilRatio": 0.28,
+        "gradientTopToBottom": ["#7058D8", "#28A8C8"]
+      }
     },
-    {
-      "name": "plasma_energy_core",
-      "radius_ratio": 0.26,
-      "core_center": "#E0FFF9",
-      "core_mid": "#00F5D4",
-      "core_outer_glow": "#0D9488",
-      "stipple_grain": true,
-      "z_elevation_dp": 18.0
+    "capsuleAndBullseyeTrack": {
+      "innerRadius": 0.425,
+      "outerRadius": 0.548,
+      "trackGradient": [
+        { "color": "#3CE8C3", "alpha": 0.85 },
+        { "color": "#28A8C8", "alpha": 0.75 }
+      ],
+      "rimStroke": { "color": "#3CE8C3", "alpha": 1.0, "widthPx": 2.0 },
+      "cardinalBullseyes": {
+        "anglesDeg": [0, 90, 180, 270],
+        "radiusToTrackRatio": 0.44,
+        "fillColor": "#0A1018",
+        "ringColor": "#3CE8C3",
+        "ringWidthPx": 2.2,
+        "centerDotRatio": 0.42
+      },
+      "capsuleSlots": {
+        "perQuadrant": 5,
+        "stepDeg": 15.0,
+        "totalCount": 20,
+        "widthToTrackRatio": 0.36,
+        "heightToTrackRatio": 0.72,
+        "fillColor": "#0A1018",
+        "strokeColor": "#3CE8C3",
+        "strokeAlpha": 0.9,
+        "strokeWidthPx": 1.6
+      }
+    },
+    "innerBridgeAssembly": {
+      "coreRadius": 0.235,
+      "ringInnerRadius": 0.345,
+      "ringOuterRadius": 0.412,
+      "moatColor": "#0A1018",
+      "ringFill": { "color": "#28A8C8", "alpha": 0.75 },
+      "rimStroke": { "color": "#3CE8C3", "alpha": 1.0, "widthPx": 2.0 },
+      "bridges": {
+        "count": 6,
+        "angleStepDeg": 60.0,
+        "angleOffsetDeg": 30.0,
+        "widthToCoreRatio": 0.34,
+        "heightSpanMultiplier": 1.05,
+        "cornerRadiusPx": 3.0,
+        "fillColor": "#0A1018",
+        "strokeColor": "#3CE8C3",
+        "strokeAlpha": 0.95,
+        "strokeWidthPx": 1.8
+      }
+    },
+    "centralCore": {
+      "radius": 0.235,
+      "glowRadiusMultiplier": 1.25,
+      "scale": 1.0,
+      "stops": [
+        { "color": "#A8FFEE", "alpha": 1.0 },
+        { "color": "#3CE8C3", "alpha": 1.0 },
+        { "color": "#28A8C8", "alpha": 0.65 },
+        { "color": "#000000", "alpha": 0.0 }
+      ]
+    },
+    "stippleTextureOverlay": {
+      "count": 4200,
+      "seed": 17072007,
+      "radialDistribution": "sqrt_uniform",
+      "dotSizeRangePx": [0.8, 1.95],
+      "alphaRange": [0.35, 1.0],
+      "darkGrainProbability": 0.28,
+      "darkGrainAlphaMultiplier": 0.75,
+      "radialColorBands": [
+        { "maxNormR": 0.12, "color": "#A8FFEE", "alphaMultiplier": 1.0 },
+        { "maxNormR": 0.24, "color": "#3CE8C3", "alphaMultiplier": 1.0 },
+        { "maxNormR": 0.56, "color": "#3CE8C3", "alphaMultiplier": 0.85 },
+        { "maxNormR": 0.84, "lerpFrom": "#3CE8C3", "lerpTo": "#4263EB", "alphaMultiplier": 0.85 },
+        { "maxNormR": 1.00, "lerpFrom": "#4263EB", "lerpTo": "#7058D8", "alphaMultiplier": 0.90 }
+      ]
     }
-  ],
-  "physics_3d": {
-    "perspective_camera_distance": 12.0,
-    "idle_tilt_x_deg": 10.0,
-    "idle_tilt_y_deg": 10.0,
-    "gyroscope_parallax_enabled": true,
-    "idle_pump_scale_min": 0.97,
-    "idle_pump_scale_max": 1.03,
-    "speaking_pump_scale_max": 1.11,
-    "thinking_speed_multiplier": 2.4,
-    "ambient_star_particles": 45
   }
 }

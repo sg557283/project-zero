@@ -1,6 +1,7 @@
 package com.zero.assistant
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Camera
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
@@ -30,7 +31,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.sqrt
 import kotlin.math.sin
+import kotlin.random.Random
 
 @Composable
 internal fun ArcReactor3dCanvas(
@@ -48,7 +51,7 @@ internal fun ArcReactor3dCanvas(
     var tiltX by remember { mutableFloatStateOf(0f) }
     var tiltY by remember { mutableFloatStateOf(0f) }
     DisposableEffect(context, avatar.id, reduceMotion, lifecycleOwner) {
-        if (reduceMotion || avatar.physics_3d?.gyroscope_parallax_enabled != true) {
+        if (reduceMotion || avatar.stipple_arc_reactor != null || avatar.physics_3d?.gyroscope_parallax_enabled != true) {
             tiltX = 0f
             tiltY = 0f
             onDispose { }
@@ -125,6 +128,7 @@ internal class ArcReactorTiltTracker(
 }
 
 internal class ArcReactor3dRenderer(private val avatar: BotAvatarDefinition) {
+    private val staticReactor = avatar.stipple_arc_reactor
     private val physics = avatar.physics_3d ?: ArcReactorPhysics()
     private val palette = avatar.palette
     private val layers = avatar.layers
@@ -140,6 +144,7 @@ internal class ArcReactor3dRenderer(private val avatar: BotAvatarDefinition) {
     private val path = Path()
     private val clipPath = Path()
     private val bounds = RectF()
+    private val staticBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val colors = palette.mapValues { (_, hex) -> AndroidColor.parseColor(hex) }
     private val stars = List(physics.ambient_star_particles) { index ->
         val x = ((index * 73 + 19) % 101) / 100f
@@ -155,6 +160,10 @@ internal class ArcReactor3dRenderer(private val avatar: BotAvatarDefinition) {
     private var ventGradient: Shader? = null
     private var coreGlowShader: Shader? = null
     private var coreMidShader: Shader? = null
+    private var staticBitmap: Bitmap? = null
+    private var staticBitmapWidth = 0
+    private var staticBitmapHeight = 0
+    private var staticBitmapDensity = 0f
 
     fun draw(
         canvas: AndroidCanvas,
@@ -169,6 +178,10 @@ internal class ArcReactor3dRenderer(private val avatar: BotAvatarDefinition) {
         tiltY: Float = 0f,
         alpha: Int = 255,
     ) {
+        if (staticReactor != null) {
+            drawStaticReactor(canvas, width, height, density, alpha, staticReactor)
+            return
+        }
         val diameter = minOf(width, height)
         if (diameter <= 0f || layers.isEmpty()) return
         val cx = width * 0.5f
@@ -228,6 +241,329 @@ internal class ArcReactor3dRenderer(private val avatar: BotAvatarDefinition) {
         canvas.restore()
         drawOuterAura(canvas, cx, cy, radius, density, alpha, amplitude, speaking)
         canvas.restoreToCount(canvasSave)
+    }
+
+    private fun drawStaticReactor(
+        canvas: AndroidCanvas,
+        width: Float,
+        height: Float,
+        density: Float,
+        alpha: Int,
+        spec: StaticArcReactorSpec,
+    ) {
+        val bitmapWidth = width.toInt().coerceAtLeast(1)
+        val bitmapHeight = height.toInt().coerceAtLeast(1)
+        if (staticBitmap == null || bitmapWidth != staticBitmapWidth || bitmapHeight != staticBitmapHeight || density != staticBitmapDensity) {
+            staticBitmap?.recycle()
+            staticBitmapWidth = bitmapWidth
+            staticBitmapHeight = bitmapHeight
+            staticBitmapDensity = density
+            staticBitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888).also { bitmap ->
+                drawStaticArtwork(AndroidCanvas(bitmap), bitmapWidth.toFloat(), bitmapHeight.toFloat(), density, spec)
+            }
+        }
+        staticBitmapPaint.alpha = alpha.coerceIn(0, 255)
+        canvas.drawBitmap(staticBitmap!!, null, RectF(0f, 0f, width, height), staticBitmapPaint)
+    }
+
+    private fun drawStaticArtwork(
+        canvas: AndroidCanvas,
+        width: Float,
+        height: Float,
+        density: Float,
+        spec: StaticArcReactorSpec,
+    ) {
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val radius = minOf(width, height) * spec.canvas.radiusScale
+        val layer = spec.layers
+        val colorMap = spec.palette
+        val scale = spec.animation.scale
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.scale(scale, scale)
+        canvas.translate(-cx, -cy)
+
+        fillPaint.style = Paint.Style.FILL
+        fillPaint.color = parseColor(spec.canvas.background)
+        fillPaint.alpha = 255
+        canvas.drawCircle(cx, cy, radius, fillPaint)
+        drawStaticAura(canvas, cx, cy, radius, layer.ambientAura)
+        drawStaticStars(canvas, cx, cy, radius, density, layer.starField)
+        drawStaticArmor(canvas, cx, cy, radius, density, layer.outerArmorRing)
+        drawStaticCoils(canvas, cx, cy, radius, density, layer.turbineCoilRing)
+        drawStaticCapsuleTrack(canvas, cx, cy, radius, density, layer.capsuleAndBullseyeTrack)
+        drawStaticBridgeAssembly(canvas, cx, cy, radius, density, layer.innerBridgeAssembly)
+        drawStaticCore(canvas, cx, cy, radius, layer.centralCore)
+        drawStaticStipple(canvas, cx, cy, radius, density, layer.stippleTextureOverlay, colorMap)
+        canvas.restore()
+    }
+
+    private fun drawStaticAura(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, aura: ReactorAura) {
+        if (aura.stops.isEmpty()) return
+        val colors = aura.stops.map { colorWithAlpha(it.color, it.alpha) }.toIntArray()
+        val positions = aura.stops.indices.map { it.toFloat() / (aura.stops.size - 1).coerceAtLeast(1) }.toFloatArray()
+        fillPaint.shader = RadialGradient(cx, cy, radius * aura.radiusMultiplier, colors, positions, Shader.TileMode.CLAMP)
+        fillPaint.alpha = 255
+        canvas.drawCircle(cx, cy, radius * aura.radiusMultiplier, fillPaint)
+        fillPaint.shader = null
+    }
+
+    private fun drawStaticStars(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, density: Float, field: ReactorStarField) {
+        val random = Random(field.seed)
+        val distance = field.distanceRange.floatRange(0.88f, 1.3f)
+        val size = field.radiusRangePx.floatRange(0.7f, 1.8f)
+        val alpha = field.alphaRange.floatRange(0.25f, 0.9f)
+        repeat(field.count) {
+            val angle = random.nextFloat() * (2f * PI.toFloat())
+            val radial = distance.first + random.nextFloat() * (distance.second - distance.first)
+            particlePaint.color = parseColor(field.colors.getOrElse(it % field.colors.size.coerceAtLeast(1)) { "#3CE8C3" })
+            particlePaint.alpha = (255f * (alpha.first + random.nextFloat() * (alpha.second - alpha.first))).toInt()
+            val starRadius = (size.first + random.nextFloat() * (size.second - size.first)) * density
+            canvas.drawCircle(cx + cos(angle) * radius * radial, cy + sin(angle) * radius * radial, starRadius, particlePaint)
+        }
+    }
+
+    private fun drawStaticArmor(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, density: Float, ring: ReactorOuterArmorRing) {
+        val outer = radius * ring.outerRadius
+        val inner = radius * ring.innerRadius
+        fillPaint.shader = radialGradient(cx, cy, outer, ring.gradient)
+        canvas.drawCircle(cx, cy, outer, fillPaint)
+        fillPaint.shader = null
+        fillPaint.color = parseColor("#0A1018")
+        canvas.drawCircle(cx, cy, inner, fillPaint)
+        drawStaticStrokeCircle(canvas, cx, cy, outer, ring.outerRimStroke, density)
+        drawStaticStrokeCircle(canvas, cx, cy, inner, ring.innerRimStroke, density)
+
+        val notches = ring.notches
+        val pitch = 2f * PI.toFloat() * outer / notches.count
+        val notchWidth = pitch * notches.widthRatio
+        val notchHeight = (outer - inner) * notches.heightRatio
+        repeat(notches.count) { index ->
+            canvas.save()
+            canvas.rotate(notches.angleOffsetDeg + index * 360f / notches.count, cx, cy)
+            bounds.set(cx + outer - notchHeight - notches.topInsetPx * density, cy - notchWidth * 0.5f, cx + outer - notches.topInsetPx * density, cy + notchWidth * 0.5f)
+            fillPaint.color = parseColor(notches.fillColor)
+            canvas.drawRoundRect(bounds, notchWidth * 0.18f, notchWidth * 0.18f, fillPaint)
+            strokePaint.color = parseColor(notches.strokeColor)
+            strokePaint.alpha = (notches.strokeAlpha * 255f).toInt()
+            strokePaint.strokeWidth = notches.strokeWidthPx * density
+            canvas.drawRoundRect(bounds, notchWidth * 0.18f, notchWidth * 0.18f, strokePaint)
+            canvas.restore()
+        }
+    }
+
+    private fun drawStaticCoils(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, density: Float, ring: ReactorTurbineCoilRing) {
+        val outer = radius * ring.outerRadius
+        val inner = radius * ring.innerRadius
+        fillPaint.color = parseColor(ring.chamberColor)
+        canvas.drawCircle(cx, cy, outer, fillPaint)
+        canvas.drawCircle(cx, cy, inner, fillPaint)
+        val pitch = 2f * PI.toFloat() * (outer + inner) * 0.5f / ring.coilCount
+        val coilWidth = pitch * ring.coilWidthCircumferenceRatio
+        val coilHeight = (outer - inner) * ring.coilHeightSpanRatio
+        val coilCenter = (outer + inner) * 0.5f
+        repeat(ring.coilCount) { index ->
+            canvas.save()
+            canvas.rotate(index * 360f / ring.coilCount, cx, cy)
+            bounds.set(cx + coilCenter - coilHeight * 0.5f, cy - coilWidth * 0.5f, cx + coilCenter + coilHeight * 0.5f, cy + coilWidth * 0.5f)
+            fillPaint.shader = linearGradient(bounds.left, bounds.top, bounds.left, bounds.bottom, ring.coilGradientTopToBottom)
+            canvas.drawRoundRect(bounds, ring.cornerRadiusPx * density, ring.cornerRadiusPx * density, fillPaint)
+            fillPaint.shader = null
+            strokePaint.color = parseColor(ring.wireWindings.color)
+            strokePaint.alpha = (ring.wireWindings.alpha * 255f).toInt()
+            strokePaint.strokeWidth = ring.wireWindings.strokeWidthPx * density
+            repeat(ring.wireWindings.divisions) { division ->
+                val x = bounds.left + bounds.width() * (division + 1f) / (ring.wireWindings.divisions + 1f)
+                canvas.drawLine(x, bounds.top, x, bounds.bottom, strokePaint)
+            }
+            strokePaint.color = parseColor(ring.coilOutline.color)
+            strokePaint.alpha = (ring.coilOutline.alpha * 255f).toInt()
+            strokePaint.strokeWidth = ring.coilOutline.strokeWidthPx * density
+            canvas.drawRoundRect(bounds, ring.cornerRadiusPx * density, ring.cornerRadiusPx * density, strokePaint)
+            canvas.restore()
+        }
+        val dividers = ring.dividerBars
+        val dividerWidth = coilWidth * dividers.widthToCoilRatio
+        repeat(ring.coilCount) { index ->
+            canvas.save()
+            canvas.rotate(dividers.angleOffsetDeg + index * 360f / ring.coilCount, cx, cy)
+            bounds.set(cx + inner, cy - dividerWidth * 0.5f, cx + outer, cy + dividerWidth * 0.5f)
+            fillPaint.shader = linearGradient(bounds.left, bounds.top, bounds.left, bounds.bottom, dividers.gradientTopToBottom)
+            canvas.drawRoundRect(bounds, dividerWidth * 0.3f, dividerWidth * 0.3f, fillPaint)
+            fillPaint.shader = null
+            canvas.restore()
+        }
+    }
+
+    private fun drawStaticCapsuleTrack(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, density: Float, track: ReactorCapsuleTrack) {
+        val outer = radius * track.outerRadius
+        val inner = radius * track.innerRadius
+        fillPaint.shader = radialGradient(cx, cy, outer, track.trackGradient)
+        canvas.drawCircle(cx, cy, outer, fillPaint)
+        fillPaint.shader = null
+        fillPaint.color = parseColor("#0A1018")
+        canvas.drawCircle(cx, cy, inner, fillPaint)
+        drawStaticStrokeCircle(canvas, cx, cy, outer, track.rimStroke, density)
+        drawStaticStrokeCircle(canvas, cx, cy, inner, track.rimStroke, density)
+        val trackWidth = outer - inner
+        val centerRadius = (outer + inner) * 0.5f
+        val slots = track.capsuleSlots
+        val slotRadial = trackWidth * slots.heightToTrackRatio
+        val slotTangential = trackWidth * slots.widthToTrackRatio
+        val groupSize = slots.perQuadrant.coerceAtLeast(1)
+        repeat(slots.totalCount) { index ->
+            val quadrant = index / groupSize
+            val position = index % groupSize
+            val angle = quadrant * 90f + slots.stepDeg * 0.75f + position * slots.stepDeg
+            canvas.save()
+            canvas.rotate(angle, cx, cy)
+            bounds.set(cx + centerRadius - slotRadial * 0.5f, cy - slotTangential * 0.5f, cx + centerRadius + slotRadial * 0.5f, cy + slotTangential * 0.5f)
+            fillPaint.color = parseColor(slots.fillColor)
+            canvas.drawRoundRect(bounds, slotTangential * 0.5f, slotTangential * 0.5f, fillPaint)
+            strokePaint.color = parseColor(slots.strokeColor)
+            strokePaint.alpha = (slots.strokeAlpha * 255f).toInt()
+            strokePaint.strokeWidth = slots.strokeWidthPx * density
+            canvas.drawRoundRect(bounds, slotTangential * 0.5f, slotTangential * 0.5f, strokePaint)
+            canvas.restore()
+        }
+        val bullseyes = track.cardinalBullseyes
+        val bullseyeRadius = trackWidth * bullseyes.radiusToTrackRatio
+        bullseyes.anglesDeg.forEach { degrees ->
+            val angle = degrees * PI.toFloat() / 180f
+            val x = cx + cos(angle) * centerRadius
+            val y = cy + sin(angle) * centerRadius
+            fillPaint.color = parseColor(bullseyes.fillColor)
+            canvas.drawCircle(x, y, bullseyeRadius, fillPaint)
+            strokePaint.color = parseColor(bullseyes.ringColor)
+            strokePaint.alpha = 255
+            strokePaint.strokeWidth = bullseyes.ringWidthPx * density
+            canvas.drawCircle(x, y, bullseyeRadius, strokePaint)
+            fillPaint.color = parseColor(bullseyes.ringColor)
+            canvas.drawCircle(x, y, bullseyeRadius * bullseyes.centerDotRatio, fillPaint)
+        }
+    }
+
+    private fun drawStaticBridgeAssembly(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, density: Float, assembly: ReactorInnerBridgeAssembly) {
+        val outer = radius * assembly.ringOuterRadius
+        val inner = radius * assembly.ringInnerRadius
+        fillPaint.color = colorWithAlpha(assembly.ringFill.color, assembly.ringFill.alpha)
+        canvas.drawCircle(cx, cy, outer, fillPaint)
+        fillPaint.color = parseColor(assembly.moatColor)
+        canvas.drawCircle(cx, cy, inner, fillPaint)
+        drawStaticStrokeCircle(canvas, cx, cy, outer, assembly.rimStroke, density)
+        drawStaticStrokeCircle(canvas, cx, cy, inner, assembly.rimStroke, density)
+        val bridges = assembly.bridges
+        val coreRadius = radius * assembly.coreRadius
+        val bridgeWidth = coreRadius * bridges.widthToCoreRatio
+        val bridgeLength = (inner - coreRadius) * bridges.heightSpanMultiplier
+        repeat(bridges.count) { index ->
+            val angle = bridges.angleOffsetDeg + index * bridges.angleStepDeg
+            val center = coreRadius + (inner - coreRadius) * 0.5f
+            canvas.save()
+            canvas.rotate(angle, cx, cy)
+            bounds.set(cx + center - bridgeLength * 0.5f, cy - bridgeWidth * 0.5f, cx + center + bridgeLength * 0.5f, cy + bridgeWidth * 0.5f)
+            fillPaint.color = parseColor(bridges.fillColor)
+            canvas.drawRoundRect(bounds, bridges.cornerRadiusPx * density, bridges.cornerRadiusPx * density, fillPaint)
+            strokePaint.color = parseColor(bridges.strokeColor)
+            strokePaint.alpha = (bridges.strokeAlpha * 255f).toInt()
+            strokePaint.strokeWidth = bridges.strokeWidthPx * density
+            canvas.drawRoundRect(bounds, bridges.cornerRadiusPx * density, bridges.cornerRadiusPx * density, strokePaint)
+            canvas.restore()
+        }
+    }
+
+    private fun drawStaticCore(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, core: ReactorCentralCore) {
+        val coreRadius = radius * core.radius * core.scale
+        val colors = core.stops.map { colorWithAlpha(it.color, it.alpha) }.toIntArray()
+        val positions = core.stops.indices.map { it.toFloat() / (core.stops.size - 1).coerceAtLeast(1) }.toFloatArray()
+        fillPaint.shader = RadialGradient(cx, cy, coreRadius * core.glowRadiusMultiplier, colors, positions, Shader.TileMode.CLAMP)
+        fillPaint.alpha = 255
+        canvas.drawCircle(cx, cy, coreRadius * core.glowRadiusMultiplier, fillPaint)
+        canvas.drawCircle(cx, cy, coreRadius, fillPaint)
+        fillPaint.shader = null
+    }
+
+    private fun drawStaticStipple(
+        canvas: AndroidCanvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        density: Float,
+        texture: ReactorStippleTexture,
+        palette: Map<String, String>,
+    ) {
+        val random = Random(texture.seed)
+        val size = texture.dotSizeRangePx.floatRange(0.8f, 1.95f)
+        val alpha = texture.alphaRange.floatRange(0.35f, 1f)
+        val bands = texture.radialColorBands
+        repeat(texture.count) {
+            val angle = random.nextFloat() * 2f * PI.toFloat()
+            val distance = if (texture.radialDistribution == "sqrt_uniform") sqrt(random.nextFloat()) else random.nextFloat()
+            val grain = random.nextFloat() < texture.darkGrainProbability
+            val color = if (grain) {
+                palette["darkGroove"] ?: "#0A1018"
+            } else {
+                radialBandColor(bands, distance)
+            }
+            particlePaint.color = parseColor(color)
+            val alphaMultiplier = if (grain) texture.darkGrainAlphaMultiplier else radialBandAlpha(bands, distance)
+            particlePaint.alpha = (255f * (alpha.first + random.nextFloat() * (alpha.second - alpha.first)) * alphaMultiplier).toInt().coerceIn(0, 255)
+            val dotRadius = (size.first + random.nextFloat() * (size.second - size.first)) * density * 0.5f
+            canvas.drawCircle(cx + cos(angle) * radius * distance, cy + sin(angle) * radius * distance, dotRadius, particlePaint)
+        }
+    }
+
+    private fun radialBandColor(bands: List<ReactorRadialColorBand>, distance: Float): String {
+        val bandIndex = bands.indexOfFirst { distance <= it.maxNormR }.let { if (it < 0) bands.lastIndex else it }
+        val band = bands.getOrNull(bandIndex) ?: return "#A8FFEE"
+        if (!band.lerpFrom.isNullOrBlank() && !band.lerpTo.isNullOrBlank()) {
+            val start = bands.getOrNull(bandIndex - 1)?.maxNormR ?: 0f
+            val fraction = ((distance - start) / (band.maxNormR - start).coerceAtLeast(0.001f)).coerceIn(0f, 1f)
+            return interpolateColor(band.lerpFrom, band.lerpTo, fraction)
+        }
+        return band.color ?: "#A8FFEE"
+    }
+
+    private fun radialBandAlpha(bands: List<ReactorRadialColorBand>, distance: Float): Float =
+        bands.firstOrNull { distance <= it.maxNormR }?.alphaMultiplier ?: bands.lastOrNull()?.alphaMultiplier ?: 1f
+
+    private fun drawStaticStrokeCircle(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float, stroke: ReactorStroke, density: Float) {
+        strokePaint.color = parseColor(stroke.color)
+        strokePaint.alpha = (stroke.alpha * 255f).toInt().coerceIn(0, 255)
+        strokePaint.strokeWidth = stroke.widthPx * density
+        canvas.drawCircle(cx, cy, radius, strokePaint)
+    }
+
+    private fun radialGradient(cx: Float, cy: Float, radius: Float, stops: List<ReactorColorStop>): Shader? {
+        if (stops.isEmpty()) return null
+        val colors = stops.map { colorWithAlpha(it.color, it.alpha) }.toIntArray()
+        val positions = stops.indices.map { it.toFloat() / (stops.size - 1).coerceAtLeast(1) }.toFloatArray()
+        return RadialGradient(cx, cy, radius, colors, positions, Shader.TileMode.CLAMP)
+    }
+
+    private fun linearGradient(x0: Float, y0: Float, x1: Float, y1: Float, colors: List<String>): Shader? {
+        if (colors.isEmpty()) return null
+        return LinearGradient(x0, y0, x1, y1, colors.map(::parseColor).toIntArray(), null, Shader.TileMode.CLAMP)
+    }
+
+    private fun List<Float>.floatRange(defaultMin: Float, defaultMax: Float): Pair<Float, Float> =
+        (getOrNull(0) ?: defaultMin) to (getOrNull(1) ?: defaultMax)
+
+    private fun parseColor(value: String): Int = runCatching { AndroidColor.parseColor(value) }.getOrDefault(AndroidColor.BLACK)
+
+    private fun colorWithAlpha(value: String, alpha: Float): Int {
+        val color = parseColor(value)
+        return AndroidColor.argb((alpha * 255f).toInt().coerceIn(0, 255), AndroidColor.red(color), AndroidColor.green(color), AndroidColor.blue(color))
+    }
+
+    private fun interpolateColor(from: String, to: String, fraction: Float): String {
+        val start = parseColor(from)
+        val end = parseColor(to)
+        val red = (AndroidColor.red(start) + (AndroidColor.red(end) - AndroidColor.red(start)) * fraction).toInt()
+        val green = (AndroidColor.green(start) + (AndroidColor.green(end) - AndroidColor.green(start)) * fraction).toInt()
+        val blue = (AndroidColor.blue(start) + (AndroidColor.blue(end) - AndroidColor.blue(start)) * fraction).toInt()
+        return "#%02X%02X%02X".format(red, green, blue)
     }
 
     private fun applyPerspective(

@@ -52,18 +52,23 @@ class BotAvatarSpecRepositoryTest {
     fun standaloneArcReactorSpecMatchesTheMergedCatalogDefinition() {
         val standalone = Gson().fromJson(
             File(assets, "arc_reactor_3d_spec.json").readText(),
-            BotAvatarDefinition::class.java,
+            StaticArcReactorSpec::class.java,
         )
-        val merged = BotAvatarSpecRepository.parse(File(assets, "bot_avatars_spec.json").readText())
+        val merged = BotAvatarSpecRepository.parse(
+            File(assets, "bot_avatars_spec.json").readText(),
+            File(assets, "arc_reactor_3d_spec.json").readText(),
+        )
             .avatar(BotAvatarStyle.ARC_REACTOR_3D_CORE.specId())
 
-        assertEquals("iron_arc_reactor_3d", standalone.id)
-        assertEquals("3D Stipple Arc Reactor", standalone.name)
-        assertEquals("PUMPING_3D_REACTOR", standalone.mode)
-        assertEquals("#00F5D4", standalone.palette["plasma_teal"])
-        assertEquals(5, standalone.layers.size)
-        assertEquals(16, standalone.layers[1].coil_count)
-        assertEquals(45, standalone.physics_3d?.ambient_star_particles)
-        assertEquals(standalone, merged)
+        assertEquals("zero_stipple_arc_reactor_static", standalone.id)
+        assertEquals(320f, standalone.canvas.sizeDp)
+        assertEquals(0.46f, standalone.canvas.radiusScale)
+        assertEquals(false, standalone.animation.rotationEnabled)
+        assertEquals("#3CE8C3", standalone.palette["coreTeal"])
+        assertEquals(16, standalone.layers.outerArmorRing.notches.count)
+        assertEquals(16, standalone.layers.turbineCoilRing.coilCount)
+        assertEquals(20, standalone.layers.capsuleAndBullseyeTrack.capsuleSlots.totalCount)
+        assertEquals(4200, standalone.layers.stippleTextureOverlay.count)
+        assertEquals(standalone, merged.stipple_arc_reactor)
     }
 }

@@ -24,8 +24,210 @@ internal data class BotAvatarDefinition(
     val palette: Map<String, String> = emptyMap(),
     val layers: List<ArcReactorLayer> = emptyList(),
     val physics_3d: ArcReactorPhysics? = null,
+    val stipple_arc_reactor: StaticArcReactorSpec? = null,
     val colors: BotAvatarColors = BotAvatarColors(),
     val animation: BotAvatarAnimation = BotAvatarAnimation(),
+)
+
+@Keep
+internal data class StaticArcReactorSpec(
+    val id: String = "",
+    val version: String = "",
+    val canvas: StaticReactorCanvas = StaticReactorCanvas(),
+    val animation: StaticReactorAnimation = StaticReactorAnimation(),
+    val palette: Map<String, String> = emptyMap(),
+    val layers: StaticReactorLayers = StaticReactorLayers(),
+)
+
+@Keep
+internal data class StaticReactorCanvas(
+    val sizeDp: Float = 320f,
+    val radiusScale: Float = 0.46f,
+    val background: String = "#060A0F",
+)
+
+@Keep
+internal data class StaticReactorAnimation(
+    val rotationEnabled: Boolean = false,
+    val outerRotationDeg: Float = 0f,
+    val innerRotationDeg: Float = 0f,
+    val zoomEnabled: Boolean = false,
+    val pulseEnabled: Boolean = false,
+    val scale: Float = 1f,
+)
+
+@Keep
+internal data class StaticReactorLayers(
+    val ambientAura: ReactorAura = ReactorAura(),
+    val starField: ReactorStarField = ReactorStarField(),
+    val outerArmorRing: ReactorOuterArmorRing = ReactorOuterArmorRing(),
+    val turbineCoilRing: ReactorTurbineCoilRing = ReactorTurbineCoilRing(),
+    val capsuleAndBullseyeTrack: ReactorCapsuleTrack = ReactorCapsuleTrack(),
+    val innerBridgeAssembly: ReactorInnerBridgeAssembly = ReactorInnerBridgeAssembly(),
+    val centralCore: ReactorCentralCore = ReactorCentralCore(),
+    val stippleTextureOverlay: ReactorStippleTexture = ReactorStippleTexture(),
+)
+
+@Keep
+internal data class ReactorColorStop(val color: String = "#000000", val alpha: Float = 1f)
+
+@Keep
+internal data class ReactorAura(val radiusMultiplier: Float = 1f, val stops: List<ReactorColorStop> = emptyList())
+
+@Keep
+internal data class ReactorStarField(
+    val count: Int = 0,
+    val seed: Long = 0L,
+    val distanceRange: List<Float> = emptyList(),
+    val radiusRangePx: List<Float> = emptyList(),
+    val alphaRange: List<Float> = emptyList(),
+    val colors: List<String> = emptyList(),
+)
+
+@Keep
+internal data class ReactorStroke(val color: String = "#000000", val alpha: Float = 1f, val widthPx: Float = 1f)
+
+@Keep
+internal data class ReactorNotches(
+    val count: Int = 0,
+    val angleOffsetDeg: Float = 0f,
+    val widthRatio: Float = 0f,
+    val heightRatio: Float = 0f,
+    val topInsetPx: Float = 0f,
+    val fillColor: String = "#000000",
+    val strokeColor: String = "#000000",
+    val strokeAlpha: Float = 1f,
+    val strokeWidthPx: Float = 1f,
+)
+
+@Keep
+internal data class ReactorOuterArmorRing(
+    val innerRadius: Float = 0f,
+    val outerRadius: Float = 1f,
+    val gradient: List<ReactorColorStop> = emptyList(),
+    val outerRimStroke: ReactorStroke = ReactorStroke(),
+    val innerRimStroke: ReactorStroke = ReactorStroke(),
+    val notches: ReactorNotches = ReactorNotches(),
+)
+
+@Keep
+internal data class ReactorWireWindings(
+    val divisions: Int = 0,
+    val color: String = "#000000",
+    val alpha: Float = 1f,
+    val strokeWidthPx: Float = 1f,
+)
+
+@Keep
+internal data class ReactorCoilOutline(val color: String = "#000000", val alpha: Float = 1f, val strokeWidthPx: Float = 1f)
+
+@Keep
+internal data class ReactorDividerBars(
+    val angleOffsetDeg: Float = 0f,
+    val widthToCoilRatio: Float = 0f,
+    val gradientTopToBottom: List<String> = emptyList(),
+)
+
+@Keep
+internal data class ReactorTurbineCoilRing(
+    val innerRadius: Float = 0f,
+    val outerRadius: Float = 1f,
+    val chamberColor: String = "#000000",
+    val coilCount: Int = 0,
+    val coilWidthCircumferenceRatio: Float = 0f,
+    val coilHeightSpanRatio: Float = 0f,
+    val cornerRadiusPx: Float = 0f,
+    val coilGradientTopToBottom: List<String> = emptyList(),
+    val wireWindings: ReactorWireWindings = ReactorWireWindings(),
+    val coilOutline: ReactorCoilOutline = ReactorCoilOutline(),
+    val dividerBars: ReactorDividerBars = ReactorDividerBars(),
+)
+
+@Keep
+internal data class ReactorBullseyes(
+    val anglesDeg: List<Float> = emptyList(),
+    val radiusToTrackRatio: Float = 0f,
+    val fillColor: String = "#000000",
+    val ringColor: String = "#000000",
+    val ringWidthPx: Float = 1f,
+    val centerDotRatio: Float = 0f,
+)
+
+@Keep
+internal data class ReactorCapsuleSlots(
+    val perQuadrant: Int = 0,
+    val stepDeg: Float = 0f,
+    val totalCount: Int = 0,
+    val widthToTrackRatio: Float = 0f,
+    val heightToTrackRatio: Float = 0f,
+    val fillColor: String = "#000000",
+    val strokeColor: String = "#000000",
+    val strokeAlpha: Float = 1f,
+    val strokeWidthPx: Float = 1f,
+)
+
+@Keep
+internal data class ReactorCapsuleTrack(
+    val innerRadius: Float = 0f,
+    val outerRadius: Float = 1f,
+    val trackGradient: List<ReactorColorStop> = emptyList(),
+    val rimStroke: ReactorStroke = ReactorStroke(),
+    val cardinalBullseyes: ReactorBullseyes = ReactorBullseyes(),
+    val capsuleSlots: ReactorCapsuleSlots = ReactorCapsuleSlots(),
+)
+
+@Keep
+internal data class ReactorBridges(
+    val count: Int = 0,
+    val angleStepDeg: Float = 0f,
+    val angleOffsetDeg: Float = 0f,
+    val widthToCoreRatio: Float = 0f,
+    val heightSpanMultiplier: Float = 1f,
+    val cornerRadiusPx: Float = 0f,
+    val fillColor: String = "#000000",
+    val strokeColor: String = "#000000",
+    val strokeAlpha: Float = 1f,
+    val strokeWidthPx: Float = 1f,
+)
+
+@Keep
+internal data class ReactorInnerBridgeAssembly(
+    val coreRadius: Float = 0f,
+    val ringInnerRadius: Float = 0f,
+    val ringOuterRadius: Float = 1f,
+    val moatColor: String = "#000000",
+    val ringFill: ReactorColorStop = ReactorColorStop(),
+    val rimStroke: ReactorStroke = ReactorStroke(),
+    val bridges: ReactorBridges = ReactorBridges(),
+)
+
+@Keep
+internal data class ReactorCentralCore(
+    val radius: Float = 0f,
+    val glowRadiusMultiplier: Float = 1f,
+    val scale: Float = 1f,
+    val stops: List<ReactorColorStop> = emptyList(),
+)
+
+@Keep
+internal data class ReactorRadialColorBand(
+    val maxNormR: Float = 1f,
+    val color: String? = null,
+    val lerpFrom: String? = null,
+    val lerpTo: String? = null,
+    val alphaMultiplier: Float = 1f,
+)
+
+@Keep
+internal data class ReactorStippleTexture(
+    val count: Int = 0,
+    val seed: Long = 0L,
+    val radialDistribution: String = "sqrt_uniform",
+    val dotSizeRangePx: List<Float> = emptyList(),
+    val alphaRange: List<Float> = emptyList(),
+    val darkGrainProbability: Float = 0f,
+    val darkGrainAlphaMultiplier: Float = 1f,
+    val radialColorBands: List<ReactorRadialColorBand> = emptyList(),
 )
 
 @Keep
@@ -101,20 +303,22 @@ internal data class BotAvatarAnimation(
 
 internal object BotAvatarSpecRepository {
     private const val ASSET_NAME = "bot_avatars_spec.json"
+    private const val REACTOR_ASSET_NAME = "arc_reactor_3d_spec.json"
     @Volatile private var cached: BotAvatarSpec? = null
 
     fun load(context: Context): BotAvatarSpec {
         cached?.let { return it }
         return synchronized(this) {
-            cached ?: context.applicationContext.assets.open(ASSET_NAME).bufferedReader().use {
-                parse(it.readText()).also { spec -> cached = spec }
+            cached ?: context.applicationContext.assets.open(ASSET_NAME).bufferedReader().use { avatars ->
+                val reactor = context.applicationContext.assets.open(REACTOR_ASSET_NAME).bufferedReader().use { it.readText() }
+                parse(avatars.readText(), reactor).also { spec -> cached = spec }
             }
         }
     }
 
     fun preload(context: Context): BotAvatarSpec = load(context)
 
-    fun parse(json: String): BotAvatarSpec {
+    fun parse(json: String, reactorJson: String? = null): BotAvatarSpec {
         val spec = Gson().fromJson(json, BotAvatarSpec::class.java)
             ?: throw IllegalArgumentException("Bot avatar spec is empty")
         val requiredPalette = setOf(
@@ -175,7 +379,47 @@ internal object BotAvatarSpecRepository {
         require(reactor.layers.size == 5 && reactor.physics_3d != null) {
             "Arc Reactor specification is incomplete"
         }
-        return spec
+        val staticReactor = reactorJson?.let {
+            Gson().fromJson(it, StaticArcReactorSpec::class.java)
+                ?: throw IllegalArgumentException("Static arc reactor specification is empty")
+        }
+        staticReactor?.let(::validateStaticReactor)
+        return if (staticReactor == null) {
+            spec
+        } else {
+            spec.copy(avatars = spec.avatars.map { avatar ->
+                if (avatar.id == "iron_arc_reactor_3d") avatar.copy(stipple_arc_reactor = staticReactor) else avatar
+            })
+        }
+    }
+
+    private fun validateStaticReactor(spec: StaticArcReactorSpec) {
+        require(spec.id == "zero_stipple_arc_reactor_static") { "Static arc reactor specification has an unexpected id" }
+        require(spec.canvas.sizeDp > 0f && spec.canvas.radiusScale in 0f..0.5f)
+        require(spec.animation.scale > 0f && !spec.animation.rotationEnabled && !spec.animation.zoomEnabled && !spec.animation.pulseEnabled)
+        (spec.palette.values + spec.canvas.background).forEach(::validateHex)
+        val layers = spec.layers
+        (layers.ambientAura.stops.map { it.color } +
+            layers.outerArmorRing.gradient.map { it.color } +
+            layers.turbineCoilRing.coilGradientTopToBottom +
+            layers.capsuleAndBullseyeTrack.trackGradient.map { it.color } +
+            layers.innerBridgeAssembly.ringFill.color +
+            layers.centralCore.stops.map { it.color } +
+            layers.starField.colors +
+            layers.outerArmorRing.notches.fillColor + layers.outerArmorRing.notches.strokeColor +
+            layers.turbineCoilRing.chamberColor + layers.turbineCoilRing.wireWindings.color +
+            layers.turbineCoilRing.coilOutline.color + layers.turbineCoilRing.dividerBars.gradientTopToBottom +
+            layers.capsuleAndBullseyeTrack.cardinalBullseyes.fillColor +
+            layers.capsuleAndBullseyeTrack.cardinalBullseyes.ringColor +
+            layers.capsuleAndBullseyeTrack.capsuleSlots.fillColor +
+            layers.capsuleAndBullseyeTrack.capsuleSlots.strokeColor +
+            layers.innerBridgeAssembly.moatColor + layers.innerBridgeAssembly.rimStroke.color +
+            layers.innerBridgeAssembly.bridges.fillColor + layers.innerBridgeAssembly.bridges.strokeColor +
+            layers.stippleTextureOverlay.radialColorBands.flatMap { listOfNotNull(it.color, it.lerpFrom, it.lerpTo) }
+            ).forEach(::validateHex)
+        require(layers.starField.count >= 0 && layers.stippleTextureOverlay.count >= 0)
+        require(layers.outerArmorRing.notches.count > 0 && layers.turbineCoilRing.coilCount > 0)
+        require(layers.capsuleAndBullseyeTrack.capsuleSlots.totalCount > 0 && layers.innerBridgeAssembly.bridges.count > 0)
     }
 
     private fun validateHex(value: String) {
